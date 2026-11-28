@@ -85,6 +85,15 @@ def pov_mate(pov_score):
     return pov_score.relative.mate() or 0
 
 
+def proven_mate(lo, hi, plies, white):
+    """pov_mate distance of a proven result: bounds lo == hi (white-POV),
+    plies to the end, white the side to move; 0 when not a proven mate."""
+    v = lo if white else -lo
+    if lo != hi or v == 0:
+        return 0
+    return (plies + 1) // 2 if v > 0 else -(plies // 2)
+
+
 def mate_key(m):
     """Sort key for STM-POV mate distances, best for the side to move last:
     being mated (sooner is worse), then no mate, then mating (sooner is

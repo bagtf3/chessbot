@@ -161,6 +161,8 @@ class Config(object):
     qmm_force = False
     qmm_gate = 0
     qmm_min_visits = 3
+    # proven results are exact leaves and a proven root plays its proof
+    sticky_bounds = False
     # tree mechanics
     tree_reuse = True
     tree_descent_cap = 1000     # descents per collect call; 0 = no cap

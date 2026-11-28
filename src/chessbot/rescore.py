@@ -1230,7 +1230,7 @@ class Rescorer(object):
             set_mate_distance(ply['tr'], r['mate'],
                               None if sampled else r['played_mate'],
                               'derived' if r.get('skipped') else 'sf')
-            ply['tr']['xc0_mate_distance'] = r['played_mate'] if sampled else None
+            ply['tr']['xc0_move_mate_distance'] = r['played_mate'] if sampled else None
 
         game['waiting'] = False
         self.finalize_game(self.pending.pop(gid))
@@ -1771,7 +1771,8 @@ class Rescorer(object):
                       'best_wdl', 'root_wdl_nn', 'xc0h', 'raw_visits', 'pv_len',
                       'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
-                      'xc0_mate_distance'):
+                      'xc0_move_mate_distance', 'xc0_mate_distance',
+                      'xc0_played_mate_distance'):
                 entry[k] = node.get(k)
             # search-controller check-ins, only on games run with ctrl_record
             if 'ctrl' in node:

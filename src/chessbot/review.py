@@ -102,7 +102,9 @@ class GameViewer:
                 'mate_distance':     p.get('mate_distance'),
                 'played_mate_distance': p.get('played_mate_distance'),
                 'mate_distance_source': p.get('mate_distance_source'),
+                'xc0_move_mate_distance': p.get('xc0_move_mate_distance'),
                 'xc0_mate_distance': p.get('xc0_mate_distance'),
+                'xc0_played_mate_distance': p.get('xc0_played_mate_distance'),
             }
             for i, p in enumerate(plies)
         }

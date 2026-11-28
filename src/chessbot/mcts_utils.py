@@ -14,7 +14,7 @@ from pyfastchess import SearchParams
 
 from chessbot import ENDGAME_LOC
 from chessbot.config import XC0H_K
-from chessbot.utils import rnd
+from chessbot.utils import rnd, proven_mate
 
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
@@ -145,6 +145,11 @@ class MCTSTree(fasttree):
         whether or not sampling picked a different one.
         """
         xerces_move, xerces_method = self.select_xerces_top_move()
+
+        # a proven root plays its proof, never a sample
+        r = self.root()
+        if self.config.sticky_bounds and r.lo == r.hi != 0:
+            return xerces_move, "proven", xerces_move
 
         # determine if we need to sample or not
         if self.board.piece_count() <= 20:
@@ -542,6 +547,11 @@ class ChessGame(object):
             "children_visited": visited_children,
             "total_children": total_children,
         }
+        # xc0's proven mates, pov_mate convention
+        played = next((cd for cd in details if cd.uci == mv), None)
+        data["xc0_mate_distance"] = proven_mate(root.lo, root.hi, root.end_plies, turn)
+        data["xc0_played_mate_distance"] = 0 if played is None else proven_mate(
+            played.lo, played.hi, played.end_plies + 1, turn)
         if self.is_stockfish_turn():
             # SF's tanh(cp) value and WDL head at play time, STM-POV
             data["sf_value"] = rnd(self.sf_eval, 4)

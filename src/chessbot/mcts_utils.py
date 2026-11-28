@@ -20,6 +20,19 @@ from chessbot.utils import rnd, proven_mate
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
 # set by MCTSTree.move_params each move rather than read from the config
 MOVE_FIELDS = ("c_puct", "sims_min", "sims_max")
+# flattened from the scout_plies / scout_limits dicts by scout_params
+SCOUT_FIELDS = ("scout_wide_plies", "scout_sparse_plies", "scout_time_us",
+                "scout_nodes")
+
+
+def scout_params(cfg):
+    plies, limits = cfg.scout_plies, cfg.scout_limits
+    return {
+        "scout_wide_plies": int(plies["wide"]),
+        "scout_sparse_plies": int(plies["sparse"]),
+        "scout_time_us": int(limits["time"] or 0),
+        "scout_nodes": int(limits["nodes"] or 0),
+    }
 
 POLICY_DIM = 1858
 # max_length adjudication, given at least N plies: white-POV mean resign_q over
@@ -102,7 +115,9 @@ class MCTSTree(fasttree):
 
         # every C++ search param comes from the config field of the same name;
         # c_puct and sims_min / sims_max are resolved per move
-        params = {k: getattr(cfg, k) for k in SEARCH_FIELDS if k not in MOVE_FIELDS}
+        params = {k: getattr(cfg, k) for k in SEARCH_FIELDS
+                  if k not in MOVE_FIELDS and k not in SCOUT_FIELDS}
+        params.update(scout_params(cfg))
         params.update(self.move_params())
         super().__init__(board, params)
 

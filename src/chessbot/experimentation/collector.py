@@ -48,7 +48,7 @@ from pyfastchess import (
     MCTSForest, raw_cache_bulk_insert_np)
 
 from chessbot import SF_LOC
-from chessbot.config import XC0H_K, Config
+from chessbot.config import Config
 from chessbot.effort_scale import bin_key
 from chessbot.experimentation.corpus import CORPUS_DIR
 from chessbot.experimentation.runner import (
@@ -762,7 +762,7 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
                 if filled >= macro:
                     break
 
-            keys_np, enc_np = forest.get_all_history_tokens(XC0H_K)
+            keys_np, enc_np = forest.get_all_history_tokens()
             for i in range(0, len(keys_np), macro):
                 pol, wdl = infer((enc_np[i:i + macro],))
                 raw_cache_bulk_insert_np(keys_np[i:i + macro], wdl, pol)

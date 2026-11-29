@@ -163,12 +163,11 @@ class Config(object):
     qmm_min_visits = 3
     # proven results are exact leaves and a proven root plays its proof
     sticky_bounds = False
-    # mate scout: a forced-mate search on fresh leaves whose parent |Q| is at
-    # least scout_gate; on when wide + sparse > 0. wide: full-width plies,
-    # sparse: then checks and captures. limits per call: time in us and
-    # nodes, None = no cap
+    # mate scout: a full-width forced-mate search on fresh leaves whose
+    # parent |Q| is at least scout_gate, scout_plies deep (0 = off). limits
+    # per call: time in us and nodes, None = no cap
     scout_gate = 0.92
-    scout_plies = {"wide": 0, "sparse": 0}
+    scout_plies = 0
     scout_limits = {"time": 50, "nodes": None}
     # tree mechanics
     tree_reuse = True

@@ -16,7 +16,7 @@ COUNTER_KEYS = (
     "n_groups", "s_collected", "s_fast", "s_terminals", "s_cached",
     "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
     "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
-    "s_scout_found", "n_preds",
+    "s_scout_found", "s_scout_us", "n_preds",
 )
 from collections import defaultdict, deque
 
@@ -1839,7 +1839,7 @@ class RecordKeeper(object):
 
             "s_must_visit",
             "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp",
-            "s_scout", "s_scout_found", "n_preds",
+            "s_scout", "s_scout_found", "s_scout_us", "n_preds",
 
             # priors cache (per-worker) telemetry, aggregate across workers
             "cache_size", "cache_capacity", "cache_queries", "cache_hits"
@@ -2020,6 +2020,7 @@ class RecordKeeper(object):
         s_sharp = summed.get("s_sharp", 0)
         s_scout = summed.get("s_scout", 0)
         s_scout_found = summed.get("s_scout_found", 0)
+        s_scout_us = summed.get("s_scout_us", 0)
 
         s_skipped = summed.get("s_skipped", 0)
         s_pruned = summed.get("s_pruned", 0)
@@ -2090,10 +2091,12 @@ class RecordKeeper(object):
         row("stops", [("short", f"{short_pct:.1f}%"), ("fp", f"{fp_pct:.2f}%")],
             [("2/4/8/16", "/".join(f"{x:.0f}" for x in mbs_pct))])
         found_pct = 100.0 * s_scout_found / s_scout if s_scout else 0.0
+        scout_avg_us = s_scout_us / s_scout if s_scout else 0.0
         row("cache", [("cached", f"{pct_cached_overall:.1f}%"),
                       ("terminal", f"{pct_term_overall:.1f}%")],
-            [("scout", compact_count(s_scout)),
-             ("found", f"{compact_count(s_scout_found)} ({found_pct:.1f}%)")])
+            # mates found/scout calls, found %, mean us per call
+            [("scout", f"{compact_count(s_scout_found)}/{compact_count(s_scout)} "
+                       f"{found_pct:.1f}% {scout_avg_us:.0f}us")])
         row("pred", [("fill", f"{apl:.1f}"), ("duty", f"{duty_cycle * 100:.1f}%")],
             [("preds/s",
               f"{realized_preds_per_sec:.0f} / {preds_per_sec:.0f}")])

@@ -68,8 +68,9 @@ GATE_W_FLOOR     = 5.0
 # PAIRED_Z; the IMPROVE_REL gate is logged beside it. Hb is the lowest
 # held-out loss so far, the start included. Past epoch 1 an eval is a best
 # when every in-sample tracked set beats its lowest loss so far by FIT_MIN_GAIN
-# (relative) and the held-out loss is within HELD_TOL (relative) of Hb or
-# passes the paired z gate; else a fail. The pick is the latest best past
+# (relative) and the held-out loss is under the threshold or passes the paired
+# z gate; else a fail. The threshold is HELD_TOL (relative) above Hb, and
+# each eval it is held at least HELD_TIGHTEN below the eval before's. The pick is the latest best past
 # epoch 1, else the end of epoch 1. The LR rises linearly from its floor
 # (LR_DROP_FACTOR ** LR_DROPS of the LR) to the LR over the first
 # WARMUP_BATCHES batches. An eval at FORCE_DROP_BATCH with drops left sets the
@@ -84,7 +85,8 @@ MAX_EPOCHS           = 2
 IMPROVE_REL          = 0.0005
 PAIRED_Z             = 2.0
 HELD_TOL             = 0.001
-FIT_MIN_GAIN         = 0.00025
+HELD_TIGHTEN         = 0.0001
+FIT_MIN_GAIN         = 0.0004
 EVAL_EVERY           = 120
 PATIENCE_CSV         = "patience_tracking.csv"
 CHECKIN_CSV          = "checkin_tracking.csv"
@@ -781,7 +783,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         means = set_means(vecs)
         pat = {"eval_at": set(patience_eval_batches(epoch_batches)),
                "best": None, "best_vec": None, "best_batch": 0,
-               "fails": 0, "drops": 0, "lr": lr, "stop": False,
+               "fails": 0, "drops": 0, "lr": lr, "stop": False, "thresh": None,
                "best_state": None, "epoch1_state": None,
                "best_opt": None, "epoch1_opt": None,
                "hb": vecs["held_out"].mean(), "means": {0: means},
@@ -810,6 +812,9 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         marks = None
         if nb > epoch_batches:
             thresh = pat["hb"] * (1.0 + HELD_TOL)
+            if pat["thresh"] is not None:
+                thresh = min(thresh, pat["thresh"] - HELD_TIGHTEN)
+            pat["thresh"] = thresh
             fit = {k: means[k] <= low * (1.0 - FIT_MIN_GAIN)
                    for k, low in pat["fit_low"].items()}
             held_ok = loss_now <= thresh or z > PAIRED_Z

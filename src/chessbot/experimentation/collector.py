@@ -544,7 +544,7 @@ class Trajectory:
         feats = np.asarray(self.tree.search_check_in_features(), np.float32)
         root = self.tree.root()
         if self.context is None:
-            self.context = np.asarray(root.search_context_features(), np.float32)
+            self.context = np.asarray(self.tree.search_context_features(), np.float32)
         details = self.tree.root_child_details()
         flip = 1.0 if self.fb.white_to_move() else -1.0
         n_arr = np.zeros(len(self.moves), np.int32)

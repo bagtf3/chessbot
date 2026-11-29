@@ -855,6 +855,12 @@ class SelfPlayRunner:
                   flush=True)
         self.sync_xc0_server()
 
+    def xc0_idle(self):
+        """True while the xc0 fleet is held or paused, or a retrain is in
+        flight; one flag, so overlapping windows count once."""
+        return (self.retrain_worker is not None or bool(self.holds["xc0"])
+                or "xc0" in self.paused_kinds)
+
     def describe_holds(self, kind):
         return "+".join(sorted(self.holds[kind])) or "none"
 
@@ -1627,6 +1633,7 @@ class SelfPlayRunner:
                         self.procs, self.worker_procs, request_stop=True)
                     break
 
+                self.recorder.set_idle(self.xc0_idle())
                 self.handle_commands()
                 self.procs = check_and_reap_procs(
                     self.procs, self.worker_procs,

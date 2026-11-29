@@ -51,7 +51,7 @@ class CallTotals:
     """Running column sums of the per-call rows from process_results, plus the
     number of calls, so a telemetry push never has to convert every row."""
 
-    N_COLS = 18
+    N_COLS = 20
 
     def __init__(self):
         self.reset()
@@ -603,6 +603,8 @@ class GameLooper(object):
         pen = res.total_penalty
         dp = res.total_depth
         sh = res.total_sharp
+        sc = res.total_scout
+        sf = res.total_scout_found
 
         n_leafs = nn + nc + nt
         self.lps.tick(n_leafs)
@@ -616,7 +618,7 @@ class GameLooper(object):
         step = [sched <= 2, 2 < sched <= 4, 4 < sched <= 8, sched > 8]
         counts.add((
             nn, fastpaths, nt, nc, f_stop, short,
-            bl, pu, mv, sk, pr, pen, dp, sh, *map(int, step)
+            bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, *map(int, step)
         ))
 
         return nn, n_leafs
@@ -730,7 +732,7 @@ class GameLooper(object):
 
         (s_collected, s_fast, s_terminals, s_cached, s_fast_stops,
          s_short, s_blocked, s_puct, s_must_visit, s_skipped,
-         s_pruned, s_penalty, s_depth, s_sharp,
+         s_pruned, s_penalty, s_depth, s_sharp, s_scout, s_scout_found,
          s_mbs2, s_mbs4, s_mbs8, s_mbs16) = (int(v) for v in col)
 
         # rate() is destructive, so each meter is read exactly once here
@@ -789,6 +791,8 @@ class GameLooper(object):
             "s_penalty": s_penalty,
             "s_depth": s_depth,
             "s_sharp": s_sharp,
+            "s_scout": s_scout,
+            "s_scout_found": s_scout_found,
         }
         tm = telemetry
 

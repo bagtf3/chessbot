@@ -15,7 +15,8 @@ LC0_SRV_EMA_SEED = 1.0
 COUNTER_KEYS = (
     "n_groups", "s_collected", "s_fast", "s_terminals", "s_cached",
     "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
-    "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "n_preds",
+    "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
+    "s_scout_found", "n_preds",
 )
 from collections import defaultdict, deque
 
@@ -1723,6 +1724,9 @@ class RecordKeeper(object):
         self.hold_logs = False
         self._last_stats_log = time.time()
         self._run_start = time.time()
+        # xc0 idle time (paused or retraining), set by the runner via set_idle
+        self.tot_idle_s = 0.0
+        self.idle_since = None
 
         self.total_plies = 0
         self.mcts_sims_total = 0
@@ -1810,6 +1814,19 @@ class RecordKeeper(object):
 
         self.maybe_log_results()
 
+    def set_idle(self, idle):
+        now = time.time()
+        if idle and self.idle_since is None:
+            self.idle_since = now
+        elif not idle and self.idle_since is not None:
+            self.tot_idle_s += now - self.idle_since
+            self.idle_since = None
+
+    def idle_s(self, now):
+        if self.idle_since is None:
+            return self.tot_idle_s
+        return self.tot_idle_s + now - self.idle_since
+
     def get_agg_metrics(self, print_span=None):
         # three push windows of slack: at a 60s cadence a tighter filter drops
         # a worker that is merely a second late and under-reports mps/lps
@@ -1822,7 +1839,7 @@ class RecordKeeper(object):
 
             "s_must_visit",
             "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp",
-            "n_preds",
+            "s_scout", "s_scout_found", "n_preds",
 
             # priors cache (per-worker) telemetry, aggregate across workers
             "cache_size", "cache_capacity", "cache_queries", "cache_hits"
@@ -1874,13 +1891,15 @@ class RecordKeeper(object):
         summed, avged = self.get_agg_metrics(print_span)
         avg_moves = (self.total_plies / max(1, self.games_finished))
         gph =  3600 * self.games_finished / (now - self._run_start)
-        
+        active_s = now - self._run_start - self.idle_s(now)
+        gpah = 3600 * self.games_finished / active_s if active_s > 0 else 0.0
+
         print()
         print(f" Epoch {self.n_retrains} Logging ".center(LOG_WIDTH, "~"))
         
         mps, lps = summed.get("mps", 0), summed.get("lps", 0)
         print(f"[speed stats] mps={mps:.1f}  lps={lps:.1f}  gph={gph:.2f}  "
-              f"uptime={compact_span(now - self._run_start)}")
+              f"gpah={gpah:.2f}  uptime={compact_span(now - self._run_start)}")
 
         print(
             f"[game stats]  finished={self.games_finished}  "
@@ -1999,6 +2018,8 @@ class RecordKeeper(object):
 
         s_must_visit = summed.get("s_must_visit", 0)
         s_sharp = summed.get("s_sharp", 0)
+        s_scout = summed.get("s_scout", 0)
+        s_scout_found = summed.get("s_scout_found", 0)
 
         s_skipped = summed.get("s_skipped", 0)
         s_pruned = summed.get("s_pruned", 0)
@@ -2068,8 +2089,11 @@ class RecordKeeper(object):
         # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
         row("stops", [("short", f"{short_pct:.1f}%"), ("fp", f"{fp_pct:.2f}%")],
             [("2/4/8/16", "/".join(f"{x:.0f}" for x in mbs_pct))])
+        found_pct = 100.0 * s_scout_found / s_scout if s_scout else 0.0
         row("cache", [("cached", f"{pct_cached_overall:.1f}%"),
-                      ("terminal", f"{pct_term_overall:.1f}%")])
+                      ("terminal", f"{pct_term_overall:.1f}%")],
+            [("scout", compact_count(s_scout)),
+             ("found", f"{compact_count(s_scout_found)} ({found_pct:.1f}%)")])
         row("pred", [("fill", f"{apl:.1f}"), ("duty", f"{duty_cycle * 100:.1f}%")],
             [("preds/s",
               f"{realized_preds_per_sec:.0f} / {preds_per_sec:.0f}")])

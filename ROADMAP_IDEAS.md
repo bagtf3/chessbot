@@ -2,17 +2,11 @@
 
 Less formed thoughts that are interesting but not on the agenda.
 
-## Board-less nodes
+## Board-less nodes: DONE
 
-- Nodes stop holding a board copy; each descent pushes moves onto a walk
-  board, as lc0 does.
-- Gains: far less RAM, better cache locality, cheaper `advance`. Raw CPU per
-  descent is likely a wash.
-- Matters for single-game TCEC-style play, not GPU-bound selfplay.
-- Touches everything that reads `node->board`: zobrist keys, terminal and
-  repetition checks, sharp tagging, the encoders, details and PV output.
-- One option: a pool of walk boards per tree, sized to the most in-flight
-  leaves; leaves waiting on the NN keep their board.
+Built in pyfastchess (`sticky_bounds`): one walk board per tree, nodes hold
+no board, and each NN leaf's history tokens are written during its descent.
+Results: `pyfastchess/bench/RESULTS.md`.
 
 ## Controller as an oracle, with non-blocking check-ins
 

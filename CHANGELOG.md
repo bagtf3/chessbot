@@ -3,6 +3,21 @@
 Brief notes on finished features, tracked from 2026-11-17. An entry is added
 once a feature is done developing and tuning, not while it is in progress.
 
+## 2026-11-28
+
+- **Sticky bounds.** Proven wins, losses and draws are tracked as bounds
+  with a proving move. A proven node below the root is an exact leaf that
+  skips the network; a proven root plays its shortest win or longest loss.
+  Proofs live in the priors cache, tied to the game history.
+- **Board-less nodes (pyfastchess).** One walk board per tree; nodes hold
+  no board, and each network leaf's history tokens are written during its
+  descent (K fixed at 6). Tree CPU -19%, leaves/s +23%, node size -55% in
+  the bench, with search output byte-identical.
+- **Blocked descents** give their visits back on the spot; the blocked
+  queue is gone.
+- **Scout logging.** The loop stats' `cache` row shows scout calls and how
+  many found a forced mate.
+
 ## 2026-11-17
 
 - **Search controller (C++).** A small two-head temporal model (stability,

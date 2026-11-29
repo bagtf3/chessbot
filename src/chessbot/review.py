@@ -9,6 +9,12 @@ RECENT_GAMES_CAP = 20000
 LC0_LOG_SPAN = 5
 LC0_MOVE_EMA_SEED = 1.5
 LC0_SRV_EMA_SEED = 1.0
+# scout log smoothing over prints: span and starting values for mates found
+# and calls per print, and us per call
+SCOUT_LOG_SPAN = 8
+SCOUT_FOUND_EMA_SEED = 283.0
+SCOUT_CALLS_EMA_SEED = 30000.0
+SCOUT_US_EMA_SEED = 38.0
 
 # per-window counts, as opposed to the rates and gauges alongside them in the
 # telemetry dict. Only these get scaled onto the print's span.
@@ -35,7 +41,7 @@ from chessbot.engines import lc0_analyze
 from chessbot.game_utils import reconcile_game_boards
 from chessbot.utils import (
     print_summary_from_stats, accumulate_game_stats,
-    compact_count, compact_span, LOG_WIDTH,
+    compact_count, compact_span, LOG_WIDTH, ema_step,
 )
 from chessbot.utils import (
     score_cp_stm_pov, score_cp_white_pov, score_clipped, rnd, scalar_to_wdl,
@@ -1764,6 +1770,9 @@ class RecordKeeper(object):
         self.lc0_srv_ema = LC0_SRV_EMA_SEED
         self.lc0_age_ema = None
         self.lc0_age_maxes = deque(maxlen=LC0_LOG_SPAN)
+        self.scout_found_ema = SCOUT_FOUND_EMA_SEED
+        self.scout_calls_ema = SCOUT_CALLS_EMA_SEED
+        self.scout_us_ema = SCOUT_US_EMA_SEED
         self.lc0_held = 0
         self.lc0_probes_done = 0
         # set by the runner from the rescorer's own audit state each pass
@@ -2090,13 +2099,19 @@ class RecordKeeper(object):
         # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
         row("stops", [("short", f"{short_pct:.1f}%"), ("fp", f"{fp_pct:.2f}%")],
             [("2/4/8/16", "/".join(f"{x:.0f}" for x in mbs_pct))])
-        found_pct = 100.0 * s_scout_found / s_scout if s_scout else 0.0
-        scout_avg_us = s_scout_us / s_scout if s_scout else 0.0
+        self.scout_found_ema = ema_step(self.scout_found_ema, s_scout_found,
+                                        SCOUT_LOG_SPAN)
+        self.scout_calls_ema = ema_step(self.scout_calls_ema, s_scout, SCOUT_LOG_SPAN)
+        if s_scout:
+            self.scout_us_ema = ema_step(self.scout_us_ema, s_scout_us / s_scout,
+                                         SCOUT_LOG_SPAN)
+        found_ema, calls_ema = self.scout_found_ema, self.scout_calls_ema
+        found_pct = 100.0 * found_ema / calls_ema if calls_ema else 0.0
         row("cache", [("cached", f"{pct_cached_overall:.1f}%"),
                       ("terminal", f"{pct_term_overall:.1f}%")],
-            # mates found/scout calls, found %, mean us per call
-            [("scout", f"{compact_count(s_scout_found)}/{compact_count(s_scout)} "
-                       f"{found_pct:.1f}% {scout_avg_us:.0f}us")])
+            # EMAs over prints: mates found/scout calls, found %, us per call
+            [("scout", f"{compact_count(found_ema)}/{compact_count(calls_ema)} "
+                       f"{found_pct:.1f}% {self.scout_us_ema:.0f}us")])
         row("pred", [("fill", f"{apl:.1f}"), ("duty", f"{duty_cycle * 100:.1f}%")],
             [("preds/s",
               f"{realized_preds_per_sec:.0f} / {preds_per_sec:.0f}")])

@@ -9,7 +9,7 @@ import pytest
 import pyfastchess
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 
-from chessbot.config import XC0H_K, Config
+from chessbot.config import Config
 from chessbot.experimentation import collector as C
 from chessbot.experimentation.runner import SfEval
 
@@ -172,7 +172,7 @@ class FakeTeacher:
 
 def fake_nn(forest):
     """Deterministic per position: the same leaf always gets the same output."""
-    keys, _ = forest.get_all_history_tokens(XC0H_K)
+    keys, _ = forest.get_all_history_tokens()
     if not len(keys):
         return
     wdl = np.zeros((len(keys), 3), np.float32)

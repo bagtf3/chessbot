@@ -165,7 +165,7 @@ def test_hold_out_draws_from_whole_shards(tmp_path):
         files.append(str(path))
     (val, test), spare, held, per_traj = T.hold_out(files, (8, 6), 2,
                                                     np.random.default_rng(0), 1)
-    assert len(val) == 8 and len(test) == 6 and len(held) == 2 and len(spare) == 4
+    assert len(val) == 8 and len(test) == 6 and len(held) == 2 and len(spare) == 6
     ids = [d["trajectory_id"] for d in val + test + spare]
     assert len(set(ids)) == 20
     assert {i.split(":")[0] for i in ids} == {f"s{int(p[-9:-4])}" for p in held}

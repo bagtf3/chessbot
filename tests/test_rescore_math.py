@@ -12,13 +12,13 @@ from chessbot.rescore import blend_wdl, blend_wdl_stm, z_to_wdl
 
 def test_native_stm_wdl_winning_mover():
     # A winning Black mover has the same STM target as a winning White mover.
-    target = blend_wdl_stm(1, [0.8, 0.1, 0.1])
+    target = blend_wdl_stm(np.array([1, 0, 0], np.float32), [0.8, 0.1, 0.1])
     np.testing.assert_allclose(target, [0.9, 0.05, 0.05])
     assert target.dtype == np.float32
 
 
 def test_native_stm_wdl_missing_search():
-    np.testing.assert_array_equal(blend_wdl_stm(-1, None), [0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(blend_wdl_stm(np.array([0, 0, 1], np.float32), None), [0.0, 0.0, 1.0])
 
 
 @pytest.mark.parametrize("stm_winning", [True, False])

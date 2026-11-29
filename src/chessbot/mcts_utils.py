@@ -511,13 +511,16 @@ class ChessGame(object):
 
         # IMPORTANT: read node stats and encode the board BEFORE the move is
         # pushed, otherwise the values change.
-        best_d = details[0]
-        if turn:
-            best_wdl = (rnd(best_d.win, 4), rnd(best_d.draw, 4), rnd(best_d.loss, 4))
-        else:
-            best_wdl = (rnd(best_d.loss, 4), rnd(best_d.draw, 4), rnd(best_d.win, 4))
         rw = root.nn_wdl_stm
         root_wdl_nn = (rnd(rw[0], 4), rnd(rw[1], 4), rnd(rw[2], 4))
+        best_d = details[0]
+        if best_d.n_done > 0:
+            if turn:
+                best_wdl = (rnd(best_d.win, 4), rnd(best_d.draw, 4), rnd(best_d.loss, 4))
+            else:
+                best_wdl = (rnd(best_d.loss, 4), rnd(best_d.draw, 4), rnd(best_d.win, 4))
+        else:
+            best_wdl = root_wdl_nn
 
         best_q = rnd(best_d.Q, 4)
         Q_white = best_q
@@ -534,7 +537,7 @@ class ChessGame(object):
 
         # boost- and Qmm-force-decided visits are left out of the policy target
         ucis = [cd.uci for cd in details]
-        visits = [cd.N - cd.boosted_N - cd.forced_N for cd in details]
+        visits = [max(0, cd.N - cd.boosted_N - cd.forced_N) for cd in details]
 
         data = {
             "abs_ply": self.board.history_size(),

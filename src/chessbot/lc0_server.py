@@ -16,6 +16,7 @@ that arrives anyway, or whose root has no moves, is answered with record None.
 """
 import os
 import sys
+import time
 import traceback
 from queue import Empty
 
@@ -33,6 +34,19 @@ TEACHER, VS_LEELA = "teacher", VS_LEELA_SECTION
 PRIORITY_OVERFILL = 32
 # half-second idle polls the run loop makes before returning to the outer loop
 IDLE_WAIT = 600
+
+# throttle: park before each pickup while the EMA of priority (vs_leela)
+# search time is under PARK_TARGET_S, so requests pile up and run as larger
+# batches. Blunder searches don't feed the EMA. No park when
+# PARK_LEAVES_PER_TASK x active fills macro_batch, when the last pickup hit
+# its cap, or at/over target. PARK_SHORT_S applies at PARK_NEAR_FRAC of the
+# target and up, PARK_LONG_S below it.
+PARK_TARGET_S = 1.5
+PARK_EMA_SPAN = 10
+PARK_LEAVES_PER_TASK = 4
+PARK_NEAR_FRAC = 0.7
+PARK_SHORT_S = 0.010
+PARK_LONG_S = 0.025
 
 
 def lc0_mode_configs(cfg):
@@ -74,19 +88,38 @@ class Lc0Server(GameLooper):
         self.priority_q = priority_q
         self.normal_q = normal_q
         self.reply_q = reply_q
+        self.search_s_ema = 0.0
+        self.behind = False
         super().__init__(model=None, cfg=mode_cfgs[TEACHER], recent_q=None,
                          telem_q=telem_q, msg_q=msg_q)
+
+    def park_s(self):
+        ema = self.search_s_ema
+        full = PARK_LEAVES_PER_TASK * len(self.active_games) >= self.config.macro_batch
+        if full or self.behind or ema >= PARK_TARGET_S:
+            return 0.0
+        return PARK_SHORT_S if ema >= PARK_NEAR_FRAC * PARK_TARGET_S else PARK_LONG_S
 
     def pull_from_queue(self):
         """Priority requests go in behind the last priority search and may
         overfill by PRIORITY_OVERFILL; normal requests go to the back."""
+        park = self.park_s()
+        if park:
+            time.sleep(park)
         cap = self.config.games_at_once
-        while len(self.active_games) < cap + PRIORITY_OVERFILL:
+        self.behind = False
+        while True:
+            if len(self.active_games) >= cap + PRIORITY_OVERFILL:
+                self.behind = True
+                break
             req = take(self.priority_q)
             if req is None:
                 break
             self.add_request(req, at=sum(g.priority for g in self.active_games))
-        while len(self.active_games) < cap:
+        while True:
+            if len(self.active_games) >= cap:
+                self.behind = True
+                break
             req = take(self.normal_q)
             if req is None:
                 break
@@ -97,6 +130,7 @@ class Lc0Server(GameLooper):
             self.reply(req, None)
             return
         ps = PositionSearch(req, self.mode_cfgs[req["mode"]])
+        ps.t_start = time.time()
         if at is None:
             self.active_games.append(ps)
         else:
@@ -105,6 +139,9 @@ class Lc0Server(GameLooper):
 
     def finalize_game_data(self, game):
         self.games_finished += 1
+        if game.priority:
+            dt = time.time() - game.t_start
+            self.search_s_ema += 2.0 / (PARK_EMA_SPAN + 1) * (dt - self.search_s_ema)
         self.reply(game.req, game.tree_data.get(0))
         self.update_partial_telemetry()
         game.recents.clear()

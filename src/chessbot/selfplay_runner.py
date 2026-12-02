@@ -453,8 +453,10 @@ class SelfPlayRunner:
         migrate_pretrain_progress(cfg.run_dir)
 
         self.current_epoch = next_model_epoch(cfg.progress_csv_path)
-        # an epoch already in this run's history is never validated again
-        last_val = find_last_history_entry_for_run(cfg.run_dir)
+        # an epoch already in this run's (or the previous run's) history is
+        # never validated again
+        last_val = find_last_history_entry_for_run(
+            cfg.run_dir, cfg.selfplay_dir, cfg.previous_run_tag)
         if last_val is not None:
             self.last_validated_epoch = last_val.get("model_epoch")
         self.recorder = RecordKeeper(self.current_epoch, every_sec=60.0)

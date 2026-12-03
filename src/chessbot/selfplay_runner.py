@@ -1351,6 +1351,7 @@ class SelfPlayRunner:
             "go_wait_since": None,
         }
         self.recorder.hold_logs = True
+        self.rescorer.hold_logs = True
         print(f"[retrain] launched at {len(primary)}/"
               f"{rb.PRIMARY_TRIGGER_SHARDS}", flush=True)
         self.rescorer.reset_writer()
@@ -1497,6 +1498,7 @@ class SelfPlayRunner:
         self.recorder.n_retrains = self.current_epoch
         self.retrain_worker = None
         self.recorder.hold_logs = False
+        self.rescorer.release_logs()
 
         self.save_buffers()
         self.maybe_start_validation()

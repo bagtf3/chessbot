@@ -649,6 +649,9 @@ class Rescorer(object):
         # CTRL_WINDOW_GAMES games
         self.ctrl_acc = CtrlStats()
         self.ctrl_games = 0
+        # set by the runner during retrains; due prints wait in held_prints
+        self.hold_logs = False
+        self.held_prints = []
 
         zero_blunder = lambda: {'n': 0, 'cpl': 0.0, 'lc0': 0}
         self.total_blunder = {st: zero_blunder() for st in BLUNDER_STAT_KEYS}
@@ -1708,15 +1711,30 @@ class Rescorer(object):
         if self.config.ctrl_enable:
             self.ctrl_games += 1
             if self.ctrl_games % CTRL_WINDOW_GAMES == 0:
-                self.print_ctrl_stats()
+                self.log_or_hold(self.print_ctrl_stats)
         if (self.games_processed % STATS_WINDOW_GAMES == 0
                 and self.games_processed % REPORT_EVERY != 0):
-            print()
-            self.print_blunder_stats()
+            self.log_or_hold(self.print_blunder_stats, gap=True)
         if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
             self.push_analyzed()
         if self.games_processed % REPORT_EVERY == 0:
-            self.print_report()
+            self.log_or_hold(self.print_report)
+
+    def log_or_hold(self, fn, gap=False):
+        if self.hold_logs:
+            if fn not in self.held_prints:
+                self.held_prints.append(fn)
+            return
+        if gap:
+            print()
+        fn()
+
+    def release_logs(self):
+        """Each held print once, latest windows, in first-due order."""
+        self.hold_logs = False
+        held, self.held_prints = self.held_prints, []
+        for fn in held:
+            fn()
 
     def record_report_game(self, game_data, game_plies, out_df, ply_states):
         """One finished game into its scenario row and, for selfplay, the

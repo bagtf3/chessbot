@@ -20,23 +20,13 @@ Results: `pyfastchess/bench/RESULTS.md`.
   cancelling on game end; the model would need per-search `shared_ptr`
   ownership to be reload-safe.
 
-## Lc0Server and a vs_leela game mode
+## Lc0Server and a vs_leela game mode: DONE
 
-- Same pattern as the SFServer (`ROADMAP_INFRA.md`): one process serving
-  lc0 positions, in place of today's bespoke lc0 worker with its own
-  CUDA/TRT/RAM partition.
-- Runs an lc0 network inside the xc0 search harness, for speed.
-- Unlocks vs_leela: play lc0 like vs_stockfish, for expert learning. Needs
-  two trees and two caches so each move's NN and search are clear.
+`lc0_server.py`: one process owns the lc0 model and cache and serves
+search requests on a priority queue (vs_leela moves) and a normal queue
+(blunder fixes, teacher probes), with a park throttle that batches
+priority searches. `vs_leela` is a game type played like vs_stockfish.
 
-## BRP (back burner)
-
-- Today every worker goes to BRP during a round, so selfplay stalls.
-  Option: send all BRP to one worker.
-- Redesign: about half from a static position set (tracks progress), half
-  from new blunders tried once after they are 5+ epochs old. First-try pass
-  rate is the main stat.
-- Open question: whether BRP is worth the compute at all.
 
 ## Dynamic game generation from recent games
 

@@ -50,34 +50,34 @@ Incremental tuning:
   1); every child lost proves a loss (longest + 1); otherwise tighten.
 - A proven node below the root is an exact leaf: it backs up its result
   and never reaches the network. The root always gets its network eval.
-- Proofs are cached in the priors cache entry, tied to the history
-  (`proof_sig`); a cleared or evicted entry drops the proof and search
-  re-finds it. A weaker bound never overwrites a cached proof.
+- Proofs live in MateTT (pyfastchess `mate_tt`): a fixed 2-way table keyed
+  by position and history (`proof_sig`). It survives priors-cache clears; a
+  disproof never evicts a proof, and a weaker bound never overwrites one.
 - Bounds are tracked with sticky off too; sticky only decides whether they
   are used.
 
-**Scout: DONE, in testing** (sampled in selfplay13)
+**Scout: DONE, in testing** (off by default: `scout_plies` 0)
 - Fires once on a fresh leaf whose parent |Q| is at least `scout_gate`.
-- No-NN proof search: `wide` full-width plies, then `sparse` plies of
-  checks and captures, both directions (mate and get mated), iterative
-  deepening. Caps per call: time (us) and nodes.
+- No-NN proof search, `scout_plies` deep, full width (checks, then
+  captures, then quiet moves; checks only on the last ply), both
+  directions, iterative deepening. Caps per call: time (us) and nodes.
+- Completed disproofs are stored in MateTT, so a position is not
+  re-scouted to a depth already disproved.
 - Respects repetitions and the fifty-move rule. Every proof in the tests
   is checked by brute force in python-chess; 0 unsound proofs on 1766
   no-mate plies.
 - A proof makes the leaf a pseudo-terminal and triggers MateLock like a
   real terminal.
-- Sweep (Cost A, 100 us cap): (2,2) finds every mate in its reach at about
-  56 us mean; the best settings, (2,4) and (3,3), found 26 at about 80 us.
 - Cost: each scout costs about 15 leaves of collection time (about 50 us).
   Scouting 2 / 5 / 10% of leaves slowed CPU leaf collection 1.25 / 1.7 /
   2.4x in the bench, so the gate is what keeps it affordable.
-- Known compromises: P counts plies of the scout tree, so a get-mated proof
-  gets one fewer wide attacker ply than a mate proof. A position scouted
-  with no proof is not scouted again under another history.
+- Scout calls, mates found and us per call show in the loop stats.
 
 **Move time**
 - Proven win plays the shortest proof, proven loss the longest: DONE.
 - Root proven: stop early. Not done.
+- xc0 proven mate distance is logged per ply (`xc0_mate_distance`) and
+  merged with SF's in rescore: DONE.
 - `naive_loser`: when lost, play normal MCTS until the mate is under a
   threshold distance, to avoid sac-everything survival lines.
 
@@ -85,7 +85,7 @@ Incremental tuning:
 - Training targets for proven plies: value 1/0/0 and a point-mass policy,
   tagged so the pipeline accepts a missing visit distribution.
 - Scout trigger beyond |Q| (checks, a mate-closeness head).
-- Per-game scout counts in the game logs.
+- Per-game scout counts in the game logs (loop stats only today).
 - Perpetual-check draws. Possibly fold in Syzygy if tablebase reads are
   fast enough.
 
@@ -95,13 +95,14 @@ Incremental tuning:
 - Most useful when running one game at a time (TCEC) and batches would go
   out short.
 
-## Slimmer priors cache
+## Slimmer priors cache and tree
 
-- `PriorEntry` is 12 bytes per legal move. Store `prior` / `raw_prior` as
-  fp16 and drop `move_idx` (only the miss path reads it): 6 bytes per move.
+- fp16 `prior` / `raw_prior` in `PriorEntry` (8 bytes per move) and in
+  `ChildEntry`: DONE.
+- Arena tree (pyfastchess `arena`, in progress): child stats live in a 32 B
+  `ChildEntry`, arena pools, Q_eff computed at read time.
+- Left: drop `move_idx` from `PriorEntry` (only the miss path reads it):
+  6 bytes per move.
 - Bigger win: container overhead. A flat open-addressing table with CLOCK
   eviction and inline priors instead of `unordered_map` + LRU list.
-- Same idea for the tree: fp16 priors in `ChildEntry`; accumulators stay
-  fp32.
-- Needs the C++ speed harness (`scripts/bench/speedtest/`) first, so each
-  change is measured on fixed positions.
+- Measure each change on fixed positions (`pyfastchess/bench`).

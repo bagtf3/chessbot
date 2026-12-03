@@ -19,8 +19,8 @@ Workers, orchestration, rescore, retrain, data layout and housekeeping.
   `live_buffer`.
 - One cp scale with a mate band (`CP_MAX` / `CP_MATE`, shorter mates rank
   higher), so slow and lost mates get a magnitude.
-- Record SF mates per analyzed ply (flag and distance, best and played).
-  These are the MDH labels.
+- SF mates per analyzed ply (best and played distance, merged with xc0
+  proofs) are recorded: DONE. These are the MDH labels.
 
 ## Config rework (top priority, alongside the rescore rewrite)
 
@@ -45,8 +45,7 @@ the last. Two parts:
       c_puct: 2.0
   ```
 
-- New override types follow the same pattern. BRP and lc0 keep their own
-  files.
+- New override types follow the same pattern. lc0 keeps its own file.
 - Resolution is deterministic and happens once, at game creation, the same
   way sampled params are drawn: base -> the context's overrides -> sampled
   params. The game spec carries the final config, and nothing downstream
@@ -59,8 +58,8 @@ the last. Two parts:
 - `Config.init_paths()` derives run_dir, buffer dirs, game logs, index and
   csv paths and `model_path` from `selfplay_dir` + `run_tag`, and creates
   directories. It reruns on load, `update_via` and `copy(init=True)`, which
-  can clobber `model_path` after TRT setup (the BRP and lc0 builders restore
-  it by hand).
+  can clobber `model_path` after TRT setup (the lc0 builder restores it by
+  hand).
 - Move all of that to a helper that runs once in the runner before workers
   spawn (a no-op after the first run beyond string joins). Workers get the
   computed paths and never derive them.
@@ -73,7 +72,7 @@ the last. Two parts:
 One process that owns every Stockfish engine, in place of SF threads spread
 across the loopers (vs_stockfish moves, validation) and rescore (the
 `SFRescoreThread` pool).
-- Clients (loopers, rescore, BRP) send requests and get results back over
+- Clients (loopers, rescore) send requests and get results back over
   pipes, or shared memory if pipes are too slow.
 - Request kinds: play a move (latency-critical), analyze a game (throughput,
   one engine per game for TT locality), probe a position.
@@ -83,7 +82,7 @@ across the loopers (vs_stockfish moves, validation) and rescore (the
   engine restarts on a crash.
 - Separates concerns: loopers play games, rescore scores them, and neither
   manages engines.
-- The same pattern later serves an Lc0Server (`ROADMAP_IDEAS.md`).
+- Same pattern as the existing `lc0_server.py`.
 
 ## Rescore tuning
 
@@ -96,16 +95,14 @@ across the loopers (vs_stockfish moves, validation) and rescore (the
 
 ## Retrain
 
-### Multi-epoch retraining with patience
-- Lead from a side experiment: get more out of each retrain's data when
-  the holdout shard says it is still paying off.
-- Use the holdout shard (already read only, never trained, left in
-  primary) as the patience set: score it every S steps.
-- No improvement within the patience window -> LR / sqrt(10), at most
-  twice.
-- Always run at least 1 epoch; stop when patience runs out after that,
-  hard cap 3 epochs.
-- The before/after fit check stays on the same shard.
+### Multi-epoch retraining with patience: DONE
+
+In `train_pytorch.py`: held-out shard scored every `EVAL_EVERY` batches,
+`PATIENCE` fails drop the LR (at most `LR_DROPS`), then stop; at least 1
+epoch, cap `MAX_EPOCHS`. Past epoch 1 a best needs `FIT_MIN_GAIN` on the
+tracked sets and a tightening held-out threshold.
+- Follow-up: tune the gates (`FIT_MIN_GAIN`, `HELD_TOL`, `HELD_TIGHTEN`)
+  from `patience_tracking.csv`.
 
 ### Robust worker -> runner messaging
 - Today the worker reports once, in `retrain_done`; a hard death (OOM

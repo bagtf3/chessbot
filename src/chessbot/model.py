@@ -86,6 +86,11 @@ VARIANTS: dict[str, dict] = {
         conv_filters=256, num_heads=8, ff_dim=1024, xc0h_K=6,
         n_plain=2, n_gated=6, n_ff=4, n_swiglu=4, attn_gate=True, prelu=True,
     ),
+    "m13-7-8c8t-d256-ng": dict(
+        conv_filters=256, num_heads=8, ff_dim=1024, xc0h_K=6,
+        n_plain=2, n_gated=6, n_ff=4, n_swiglu=4, attn_gate=True, prelu=True,
+        smartgate=False,
+    ),
     "m137sm_8c8t_d256": dict(
         conv_filters=256, num_heads=8, ff_dim=1024, xc0h_K=6,
         n_plain=2, n_gated=6, n_ffnsm=4, n_swiglu=4, attn_gate=True, prelu=True,
@@ -2194,6 +2199,7 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
     attn_gate = cfg.get("attn_gate", False)   # SwiGLU-block SDPA out * (1 + tanh(g(xq)))
     prelu     = cfg.get("prelu", False)       # conv leaky_relus -> per-channel PReLU
     smolgen   = cfg.get("smolgen", False)     # lc0 smolgen attention bias on every tx block
+    smartgate = cfg.get("smartgate", True)    # False: policy logits returned ungated
     SMOL_CH, SMOL_H, SMOL_GEN = 32, 256, 256
     PRELU_MIN, PRELU_MAX = -0.5, 0.5
 
@@ -2574,13 +2580,14 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
             self.promo_from = nn.Linear(PDH, 3, bias=False)
             self.promo_to = nn.Linear(PDH, 3, bias=False)
 
-            self.gate_ff1 = nn.Linear(GATE_D, SMARTGATE_H)
-            self.gate_ff2 = nn.Linear(SMARTGATE_H, GATE_D, bias=False)
-            self.gate_norm = make_norm(GATE_D)
-            self.gate_out = GateOut()
-            with torch.no_grad():
-                self.gate_ff2.weight.normal_(std=10 ** -1.5)
-            self.gate_raw = None
+            if smartgate:
+                self.gate_ff1 = nn.Linear(GATE_D, SMARTGATE_H)
+                self.gate_ff2 = nn.Linear(SMARTGATE_H, GATE_D, bias=False)
+                self.gate_norm = make_norm(GATE_D)
+                self.gate_out = GateOut()
+                with torch.no_grad():
+                    self.gate_ff2.weight.normal_(std=10 ** -1.5)
+                self.gate_raw = None
             self.dot_raw_mon = MaxMonitor()
             self.register_buffer("sl_idx", sl_idx)
             self.register_buffer("promo_idx", promo_idx, persistent=False)
@@ -2623,6 +2630,8 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
                      ).permute(0, 3, 2, 1).reshape(B, 192)
             policy = torch.cat(
                 [dots[:, self.sl_idx[:n_main]], promo[:, self.promo_idx]], dim=-1)
+            if not smartgate:
+                return policy, wdl
 
             gi   = torch.cat([x[:, 67, :], x[:, 68, :]], dim=-1)
             down = self.gate_ff2(F.gelu(self.gate_ff1(gi)))
@@ -2648,18 +2657,20 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
 
         def project_params(self):
             """Clamp constrained params back into range; call after each opt step."""
-            self.gate_out.project()
+            if smartgate:
+                self.gate_out.project()
             if not hasattr(self, "prelu_list"):
                 self.prelu_list = [m for m in self.modules() if isinstance(m, nn.PReLU)]
             with torch.no_grad():
                 for m in self.prelu_list:
                     m.weight.clamp_(PRELU_MIN, PRELU_MAX)
 
-        def gate_param_stats(self):
-            """(gate bias min, mean, max, gate scale). Host sync, print cadence only."""
-            b = self.gate_out.bias.detach().float()
-            return tuple(torch.stack(
-                [b.min(), b.mean(), b.max(), self.gate_out.scale.detach().float()]).tolist())
+        if smartgate:
+            def gate_param_stats(self):
+                """(gate bias min, mean, max, gate scale). Host sync, print cadence only."""
+                b = self.gate_out.bias.detach().float()
+                return tuple(torch.stack([b.min(), b.mean(), b.max(),
+                                          self.gate_out.scale.detach().float()]).tolist())
 
         def set_hotspot_scan(self, on):
             for mon in self.hotspot_monitors().values():
@@ -2992,6 +3003,7 @@ PT_BUILDERS: dict[str, object] = {
     "conv-shallow-mha":                      build_pt_conv_shallow_mha,
     "full-mha-smartgate":                   build_pt_full_mha_smartgate,
     "m13-7-8c8t-d256":                      build_pt_expandy_swiglu,
+    "m13-7-8c8t-d256-ng":                   build_pt_expandy_swiglu,
     "m137sm_8c8t_d256":                     build_pt_expandy_swiglu,
     "m137smg_8c8t_d256":                    build_pt_expandy_swiglu,
     "m137s_8c8t_d256_smolgen":              build_pt_expandy_swiglu,

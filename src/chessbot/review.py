@@ -36,7 +36,7 @@ from PIL import Image
 import pandas as pd
 import numpy as np
 
-from chessbot import SF_LOC
+from chessbot import SF_LOC, console
 from chessbot.engines import lc0_analyze
 from chessbot.game_utils import reconcile_game_boards
 from chessbot.utils import (
@@ -1726,8 +1726,6 @@ class RecordKeeper(object):
     def __init__(self, n_retrains, every_sec=60):
         self.n_retrains = n_retrains
         self.every_sec = every_sec
-        # set while a retrain runs so its lines print as one unbroken stream
-        self.hold_logs = False
         self._last_stats_log = time.time()
         self._run_start = time.time()
         # xc0 idle time (paused or retraining), set by the runner via set_idle
@@ -1888,7 +1886,7 @@ class RecordKeeper(object):
 
     def maybe_log_results(self, window=1500, force=False):
         now = time.time()
-        if not force and (self.hold_logs
+        if not force and (console.held
                           or now - self._last_stats_log < self.every_sec):
             return
 
@@ -1903,23 +1901,23 @@ class RecordKeeper(object):
         active_s = now - self._run_start - self.idle_s(now)
         gpah = 3600 * self.games_finished / active_s if active_s > 0 else 0.0
 
-        print()
-        print(f" Epoch {self.n_retrains} Logging ".center(LOG_WIDTH, "~"))
+        console.out()
+        console.out(f" Epoch {self.n_retrains} Logging ".center(LOG_WIDTH, "~"))
         
         mps, lps = summed.get("mps", 0), summed.get("lps", 0)
-        print(f"[speed stats] mps={mps:.1f}  lps={lps:.1f}  gph={gph:.2f}  "
+        console.out(f"[speed stats] mps={mps:.1f}  lps={lps:.1f}  gph={gph:.2f}  "
               f"gpah={gpah:.2f}  uptime={compact_span(now - self._run_start)}")
 
-        print(
+        console.out(
             f"[game stats]  finished={self.games_finished}  "
             f"W/D/L={self.white_wins}/{self.draws}/{self.black_wins}  "
             f"draw={100 * self.draws / max(1, self.games_finished):.2f}%  "
             f"avg plies={avg_moves:.1f}")
-        print("-" * LOG_WIDTH)
+        console.out("-" * LOG_WIDTH)
 
         if not self.games_finished:
-            print("(no games to break down)")
-            print("~" * LOG_WIDTH)
+            console.out("(no games to break down)")
+            console.out("~" * LOG_WIDTH)
             self.log_lc0_stats()
             self.log_loop_stats(summed, avged)
             return
@@ -1929,7 +1927,7 @@ class RecordKeeper(object):
                                  self.quality_rows)
         primary_count = (len(os.listdir(self.primary_buffer_dir))
                          if self.primary_buffer_dir else 0)
-        print(
+        console.out(
             f"live buffer: {self.training_queue}  "
             f"primary_buffer: {primary_count}/{self.primary_buffer_trigger}  "
             f"retrain number: {self.n_retrains}\n"
@@ -1964,10 +1962,10 @@ class RecordKeeper(object):
             return "".join(s.ljust(w) if len(s) < w - 1 else s + "  "
                            for s, w in zip(items, (11, 12, 17))) + items[-1]
 
-        print("[lc0 stats ] " + cells(
+        console.out("[lc0 stats ] " + cells(
             f"mps={mps:.2f}", f"lps={lps:.1f}", f"preds/s={pps:.1f}",
             f"moves/hr={mps * 3600:.0f}"))
-        print("[lc0 search] " + cells(
+        console.out("[lc0 search] " + cells(
             f"sims={spm:.0f}", f"batch={batch:.0f}", f"cache_hit={hit}",
             f"active={active}"))
 
@@ -1990,10 +1988,10 @@ class RecordKeeper(object):
         # plies per finished chain; chains still in flight skew it slightly
         chains = self.lc0_probes_done
         avg = f"{c_done / chains:.2f}" if chains else "--"
-        print(f"[lc0 queue ] done: {'vs=' + compact_count(v_done):<8}"
+        console.out(f"[lc0 queue ] done: {'vs=' + compact_count(v_done):<8}"
               f"bl={compact_count(c_done)} ({avg} avg)   "
               f"move={self.lc0_move_ema:.2f}s / {self.lc0_srv_ema:.2f}s")
-        print(f"[lc0 queue ] wait: {f'vs={v_out}':<8}bl={c_out}  "
+        console.out(f"[lc0 queue ] wait: {f'vs={v_out}':<8}bl={c_out}  "
               f"held: {self.lc0_held}  age: max={max(self.lc0_age_maxes):.0f}s "
               f"avg={self.lc0_age_ema:.0f}s  resends={self.lc0_resends}")
 
@@ -2001,13 +1999,13 @@ class RecordKeeper(object):
         if 'lc0' in E:
             if self.lc0_confirm_n:
                 pct = 100.0 * self.lc0_confirm_ok / self.lc0_confirm_n
-                print(f"[lc0 audit ] candidates={self.lc0_confirm_n}  "
+                console.out(f"[lc0 audit ] candidates={self.lc0_confirm_n}  "
                       f"confirmed blunders={self.lc0_confirm_ok} ({pct:.1f}%)")
             for name, lk, xk in (("CPL", 'lc0', 'xc0'), ("TSL", 'lc0_tsl', 'xc0_tsl')):
                 if lk not in E:
                     continue
                 lc0, xc0 = E[lk], E[xk]
-                print(f"[lc0 audit ] {name}: ema2k  n={self.lc0_audit_n:<5}"
+                console.out(f"[lc0 audit ] {name}: ema2k  n={self.lc0_audit_n:<5}"
                       f" lc0={lc0:<6.1f}vs  xc0={xc0:<7.1f}"
                       f"uplift={xc0 - lc0:+.1f}")
 
@@ -2087,9 +2085,9 @@ class RecordKeeper(object):
                      in zip(left, (8, 12), (8, 8))]
             cells += [f"{k:<11}{v:<7}" for k, v in right]
             line = f"[{tag:<5}]  " + "".join(cells[:2]) + "| " + "".join(cells[2:])
-            print(line.rstrip())
+            console.out(line.rstrip())
 
-        print("-" * LOG_WIDTH)
+        console.out("-" * LOG_WIDTH)
         row("total", [("puct", compact_count(s_puct)),
                       ("leaves", compact_count(total_overall))],
             [("new leaves", compact_count(s_collected))])
@@ -2126,4 +2124,4 @@ class RecordKeeper(object):
         row("games", [("active", f"{n_active:.0f}"), ("avg_ply", f"{avg_ply:.1f}")],
             [("sims/move", f"{sims_per_move:.0f}")]
             + ([("last50", runtime)] if runtime else []))
-        print("-" * LOG_WIDTH)
+        console.out("-" * LOG_WIDTH)

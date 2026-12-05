@@ -84,8 +84,7 @@ m137_8c8t: `build_pt_expandy_swiglu` (registry key `m13-7-8c8t-d256`):
   `RETRAIN_*_SHARDS` constants in `replay_buffer.py`. Historic can be set to 0
   (draw, validation slice and its csv row all switch off). After a successful
   retrain: primary → replay buffer, the drawn replay shards are discarded, and
-  historic shards stay in place (historic is read-only and can be redrawn; a
-  full copy lives on E:).
+  historic shards stay in place (historic is read-only and can be redrawn).
 - Historic corpus lives at `BOOTSTRAP_PKL_GZ` (pkl.gz shards, not tfrecords —
   the `BOOTSTRAP_TFREC_DIR` name survives only in legacy tfrec-era scripts).
   Mostly older xc0 selfplay plus some lc0, mixed within shards.

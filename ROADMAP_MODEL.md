@@ -3,6 +3,17 @@
 Planned and candidate work on the network, its heads, and what it trains
 on.
 
+## Masked policy CE (live in sp14 from epoch 804)
+Policy CE is masked to legal moves; the smartgate legality BCE is gone from
+the loss and the logs. Retrains from epoch 804 on use it.
+- Clean fallback: the epoch-803 model and its Adam / scaler / LW state, saved
+  in the sp14 run dir as `m137_8c8t_selfplay14_model_safe803.pt` and
+  `train_ckpts/*_safe803.pt`. Games and shards from 803 and before are
+  pre-change.
+- Back-out: revert the masked CE commit in `train_pytorch.py`, then copy the
+  `_safe803` files over the live names (drop the suffix).
+- Watch: held-out policy and value CE, grad norms and clips per retrain.
+
 ## Next-gen model
 
 - Pretrain and deploy the 25-30M model with smolgen, masked policy CE

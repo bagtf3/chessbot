@@ -23,7 +23,7 @@ import time
 import traceback
 from collections import deque
 
-from chessbot import PX_DIR, SP_DIR
+from chessbot import PX_DIR, SP_DIR, console
 from chessbot.config import Config
 from chessbot.infer_ort_trt import prepare_trt, selfplay_trt_paths
 from chessbot.game_utils import GameGenerator
@@ -144,7 +144,7 @@ def log_worker_death(w, crash_log_path=None):
     p = w["p"]
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] worker {w['id']} died unexpectedly, exitcode={p.exitcode}"
-    print(f"[worker-death] {line}", flush=True)
+    console.out(f"[worker-death] {line}", flush=True)
     if crash_log_path:
         with open(crash_log_path, "a") as f:
             f.write(line + '\n')
@@ -241,11 +241,11 @@ def stdin_listener(controls, worker_procs):
         parts = cmd.split()
 
         if cmd == 'stop':
-            print("[cmd] stopping -- saving data and exiting", flush=True)
+            console.out("[cmd] stopping -- saving data and exiting", flush=True)
             controls.stop.set()
 
         elif cmd == 'stop now':
-            print("[cmd] hard stop", flush=True)
+            console.out("[cmd] hard stop", flush=True)
             for w in worker_procs:
                 try:
                     w.kill()
@@ -254,25 +254,25 @@ def stdin_listener(controls, worker_procs):
             os._exit(1)
 
         elif cmd == 'no new games':
-            print("[cmd] no new games -- draining what is in flight",
+            console.out("[cmd] no new games -- draining what is in flight",
                   flush=True)
             controls.no_new_games.set()
 
         elif parts[0] == 'pause':
             kinds, dur = parse_kinds_and_dur(parts[1:])
             if kinds is None:
-                print(f"[cmd] unknown pause kind: {' '.join(parts[1:])!r}",
+                console.out(f"[cmd] unknown pause kind: {' '.join(parts[1:])!r}",
                       flush=True)
                 continue
             suffix = f" for {dur}s" if dur else ""
-            print(f"[cmd] pausing {'+'.join(sorted(kinds))}{suffix}",
+            console.out(f"[cmd] pausing {'+'.join(sorted(kinds))}{suffix}",
                   flush=True)
             controls.pause_kinds |= kinds
             controls.pause.set()
             if dur:
                 def auto_unpause(d=dur, k=set(kinds)):
                     time.sleep(d)
-                    print("[cmd] auto-unpause", flush=True)
+                    console.out("[cmd] auto-unpause", flush=True)
                     controls.unpause_kinds |= k
                     controls.unpause.set()
                 threading.Thread(target=auto_unpause, daemon=True).start()
@@ -280,53 +280,53 @@ def stdin_listener(controls, worker_procs):
         elif parts[0] == 'unpause':
             kinds, _ = parse_kinds_and_dur(parts[1:])
             if kinds is None:
-                print(f"[cmd] unknown pause kind: {' '.join(parts[1:])!r}",
+                console.out(f"[cmd] unknown pause kind: {' '.join(parts[1:])!r}",
                       flush=True)
                 continue
-            print(f"[cmd] unpausing {'+'.join(sorted(kinds))}", flush=True)
+            console.out(f"[cmd] unpausing {'+'.join(sorted(kinds))}", flush=True)
             controls.unpause_kinds |= kinds
             controls.unpause.set()
 
         elif ' '.join(parts[:3]) == 'add sf worker':
             controls.add_sf_n += 1
-            print("[cmd] add sf worker requested", flush=True)
+            console.out("[cmd] add sf worker requested", flush=True)
 
         elif ' '.join(parts[:3]) == 'kill sf worker':
             controls.kill_sf_n += 1
-            print("[cmd] kill sf worker requested", flush=True)
+            console.out("[cmd] kill sf worker requested", flush=True)
 
         elif cmd == 'respawn lc0':
             controls.respawn_lc0.set()
-            print("[cmd] respawn lc0 requested", flush=True)
+            console.out("[cmd] respawn lc0 requested", flush=True)
 
         elif cmd == 'respawn xc0':
             controls.respawn_xc0.set()
-            print("[cmd] respawn xc0 requested", flush=True)
+            console.out("[cmd] respawn xc0 requested", flush=True)
 
         elif cmd == 'end validation':
             controls.end_validation.set()
-            print("[cmd] end validation requested", flush=True)
+            console.out("[cmd] end validation requested", flush=True)
 
         elif cmd == 'full clear':
-            print("[cmd] full clear -- dropping pauses, sf back to config",
+            console.out("[cmd] full clear -- dropping pauses, sf back to config",
                   flush=True)
             controls.full_clear.set()
 
         elif cmd in ('help', '?'):
-            print(HELP_TEXT, flush=True)
+            console.out(HELP_TEXT, flush=True)
 
         elif parts[0] == 'save' and ' '.join(parts[1:3]) == 'training data':
             n = int(parts[3]) if len(parts) > 3 else None
             controls.save_training_data_n = n
             controls.save_training_data.set()
-            print(f"[cmd] save training data requested"
+            console.out(f"[cmd] save training data requested"
                   f"{f' (n={n})' if n else ''}", flush=True)
 
         elif cmd == 'status':
             controls.status.set()
 
         else:
-            print(f"[cmd] unknown command: {cmd!r}", flush=True)
+            console.out(f"[cmd] unknown command: {cmd!r}", flush=True)
 
 
 class Controls:
@@ -478,7 +478,7 @@ class SelfPlayRunner:
         self.total_queued = self.games_at_start
         if self.games_at_start:
             left = max(0, self.cfg.n_games - self.games_at_start)
-            print(f"[runner] resuming: {self.games_at_start:,} games already "
+            console.out(f"[runner] resuming: {self.games_at_start:,} games already "
                   f"on disk, {left:,} of {self.cfg.n_games:,} left",
                   flush=True)
 
@@ -508,7 +508,7 @@ class SelfPlayRunner:
         rs = self.rescorer
         flushed = rs.load_buffered_records(
             rb.read_live_buffer(path), rb.read_correction_buffer(cfg.run_dir))
-        print(f"[runner] loaded from {os.path.basename(path)}: "
+        console.out(f"[runner] loaded from {os.path.basename(path)}: "
               f"{len(rs.live_buffer)} live, {len(rs.correction_buffer)} "
               f"correction samples after flushing {len(flushed)} shards",
               flush=True)
@@ -589,7 +589,7 @@ class SelfPlayRunner:
             "kill_sent_at": None,
         })
         if sf_owner:
-            print(f"[runner] {c.id} is the vs_stockfish worker", flush=True)
+            console.out(f"[runner] {c.id} is the vs_stockfish worker", flush=True)
         return c.id
 
     def sf_owner(self):
@@ -599,7 +599,7 @@ class SelfPlayRunner:
         """After each retrain: the SF worker must still be alive. If it is
         gone, the next respawn picks up sf_q (see spawn_worker)."""
         if self.sf_q is not None and self.sf_owner() is None:
-            print("[runner] WARNING no live vs_stockfish worker; the next "
+            console.out("[runner] WARNING no live vs_stockfish worker; the next "
                   "respawned worker takes sf_q", flush=True)
 
     def sync_sf_depth(self):
@@ -612,7 +612,7 @@ class SelfPlayRunner:
                     SF_DEPTH_MAX_DROP)
         depth = max(1, self.val_cfg.sf_validation_depth - drop)
         if depth != self.game_gen.sf_depth:
-            print(f"[runner] vs_stockfish depth -> {depth} "
+            console.out(f"[runner] vs_stockfish depth -> {depth} "
                   f"(score ema {ema:.3f})", flush=True)
         self.game_gen.sf_depth = depth
 
@@ -648,7 +648,7 @@ class SelfPlayRunner:
         })
         n = r.resend_outstanding()
         if n:
-            print(f"[runner] {wid} took over {n} outstanding lc0 requests",
+            console.out(f"[runner] {wid} took over {n} outstanding lc0 requests",
                   flush=True)
         return wid
 
@@ -684,12 +684,12 @@ class SelfPlayRunner:
             self.start_xc0_server()
         for _ in range(max(1, self.cfg.n_workers)):
             self.spawn_worker()
-        print(f"[runner] spawned {len(self.procs)} workers", flush=True)
+        console.out(f"[runner] spawned {len(self.procs)} workers", flush=True)
 
         if self.lc0_router is not None:
             self.load_lc0_backlog()
             self.spawn_lc0_server()
-            print(f"[runner] spawned lc0 server "
+            console.out(f"[runner] spawned lc0 server "
                   f"({self.lc0_cfg.lc0_distill_model_name})", flush=True)
 
     def lc0_backlog_path(self):
@@ -703,7 +703,7 @@ class SelfPlayRunner:
             specs = pickle.load(f)
         os.remove(path)
         self.lc0_hold.extend(specs)
-        print(f"[runner] reloaded {len(specs)} lc0 probes from "
+        console.out(f"[runner] reloaded {len(specs)} lc0 probes from "
               f"{LC0_BACKLOG_FILE}", flush=True)
 
     def save_lc0_backlog(self):
@@ -715,7 +715,7 @@ class SelfPlayRunner:
         with open(self.lc0_backlog_path(), "wb") as f:
             pickle.dump(specs, f, protocol=pickle.HIGHEST_PROTOCOL)
         self.lc0_hold = []
-        print(f"[runner] saved {len(specs)} lc0 probes to "
+        console.out(f"[runner] saved {len(specs)} lc0 probes to "
               f"{LC0_BACKLOG_FILE}", flush=True)
 
     def drain_lc0_specs(self):
@@ -790,7 +790,7 @@ class SelfPlayRunner:
             wid = spawn()
             if wid is None:
                 return 0
-            print(f"[runner] respawned {kind} worker {wid} "
+            console.out(f"[runner] respawned {kind} worker {wid} "
                   f"(fleet {len(self.procs_of(kind))}/{target})", flush=True)
             return 1
         return 0
@@ -815,7 +815,7 @@ class SelfPlayRunner:
             return False
         self.broadcast("pause", todo)
         self.paused_kinds |= todo
-        print(f"[runner] paused {'+'.join(sorted(todo))} ({why})", flush=True)
+        console.out(f"[runner] paused {'+'.join(sorted(todo))} ({why})", flush=True)
         return True
 
     def unpause_workers(self, why, kinds=None, epoch=None):
@@ -830,7 +830,7 @@ class SelfPlayRunner:
             epoch = self.current_epoch
         self.broadcast({"cmd": "unpause", "epoch": epoch}, todo)
         self.paused_kinds -= todo
-        print(f"[runner] unpaused {'+'.join(sorted(todo))} ({why})", flush=True)
+        console.out(f"[runner] unpaused {'+'.join(sorted(todo))} ({why})", flush=True)
         return True
 
     def hold(self, kinds, reason):
@@ -853,7 +853,7 @@ class SelfPlayRunner:
         self.unpause_workers(why, set(WORKER_KINDS) - held, epoch=epoch)
         if EXTERNAL in self.holds["lc0"] and self.procs_of("lc0"):
             self.tear_down_fleet("lc0")
-            print("[runner] lc0 workers torn down, probes held in the runner",
+            console.out("[runner] lc0 workers torn down, probes held in the runner",
                   flush=True)
         self.sync_xc0_server()
 
@@ -886,7 +886,7 @@ class SelfPlayRunner:
         server. Any other hold on lc0 survives: the rebuilt server comes up
         when that clears."""
         if self.lc0_router is None:
-            print("[runner] respawn lc0: no lc0 server configured", flush=True)
+            console.out("[runner] respawn lc0: no lc0 server configured", flush=True)
             return
         self.hold({"lc0"}, RESPAWN)
         self.tear_down_fleet("lc0")
@@ -895,14 +895,14 @@ class SelfPlayRunner:
         self.rescorer.lc0_cfg = self.lc0_cfg
         self.holds["lc0"].discard(RESPAWN)
         if self.holds["lc0"]:
-            print(f"[runner] lc0 rebuilt from yaml, still held "
+            console.out(f"[runner] lc0 rebuilt from yaml, still held "
                   f"({self.describe_holds('lc0')}); it comes up on release",
                   flush=True)
             return
         # torn down, so there is nothing to unpause: the fleet starts fresh
         self.paused_kinds.discard("lc0")
         self.spawn_lc0_server()
-        print(f"[runner] respawned lc0 server ({why})", flush=True)
+        console.out(f"[runner] respawned lc0 server ({why})", flush=True)
 
     def respawn_xc0_workers(self, why="operator"):
         """Pause, tear down and rebuild the xc0 fleet and its inference server
@@ -916,7 +916,7 @@ class SelfPlayRunner:
         self.holds["xc0"].discard(RESPAWN)
         if self.holds["xc0"]:
             # sync_xc0_server brings server and fleet up on release
-            print(f"[runner] xc0 rebuilt from yaml, still held "
+            console.out(f"[runner] xc0 rebuilt from yaml, still held "
                   f"({self.describe_holds('xc0')}); it comes up on release",
                   flush=True)
             return
@@ -925,7 +925,7 @@ class SelfPlayRunner:
             self.start_xc0_server()
         for _ in range(max(1, self.cfg.n_workers)):
             self.spawn_worker()
-        print(f"[runner] respawned xc0 fleet ({why})", flush=True)
+        console.out(f"[runner] respawned xc0 fleet ({why})", flush=True)
 
     def server_enabled(self):
         return bool(self.cfg.infer_server_threads)
@@ -985,7 +985,7 @@ class SelfPlayRunner:
                            "release_ev": release_ev, "loaded": True}
         self.xc0_slots = [{**d, "req": rq[1], "rep": rp[0], "owner": None}
                           for d, rq, rp in zip(descs, reqs, reps)]
-        print(f"[runner] xc0 server up, {cfg.infer_server_threads} sessions, "
+        console.out(f"[runner] xc0 server up, {cfg.infer_server_threads} sessions, "
               f"{n} slots", flush=True)
 
     def stop_xc0_server(self):
@@ -1016,7 +1016,7 @@ class SelfPlayRunner:
             if slot["owner"] not in live:
                 slot["owner"] = wid
                 return {k: v for k, v in slot.items() if k != "owner"}
-        print("[runner] no free inference-server slot (n_workers grew?); "
+        console.out("[runner] no free inference-server slot (n_workers grew?); "
               "respawn xc0 to resize", flush=True)
         return None
 
@@ -1045,7 +1045,7 @@ class SelfPlayRunner:
             try:
                 self.start_xc0_server()
             except RuntimeError as e:
-                print(f"{e}; retrying in {RESPAWN_COOLDOWN_S:.0f}s", flush=True)
+                console.out(f"{e}; retrying in {RESPAWN_COOLDOWN_S:.0f}s", flush=True)
                 return
             missing = max(1, self.cfg.n_workers) - len(self.procs_of("xc0"))
             for _ in range(missing):
@@ -1064,7 +1064,7 @@ class SelfPlayRunner:
             if s["release_ev"].is_set():
                 return True
             time.sleep(0.1)
-        print("[runner] xc0 server did not release in time", flush=True)
+        console.out("[runner] xc0 server did not release in time", flush=True)
         return False
 
     def check_xc0_server(self):
@@ -1073,7 +1073,7 @@ class SelfPlayRunner:
         s = self.xc0_server
         if s is None or s["p"].is_alive():
             return
-        print(f"[runner] xc0 server died (exitcode={s['p'].exitcode}), "
+        console.out(f"[runner] xc0 server died (exitcode={s['p'].exitcode}), "
               f"restarting it and the xc0 fleet", flush=True)
         self.tear_down_fleet("xc0")
         self.stop_xc0_server()
@@ -1106,7 +1106,7 @@ class SelfPlayRunner:
         self.total_queued += added
 
         if self.total_queued >= self.cfg.n_games:
-            print(f"[runner] games budget {self.cfg.n_games} queued, draining",
+            console.out(f"[runner] games budget {self.cfg.n_games} queued, draining",
                   flush=True)
             self.broadcast("drain_and_stop", {"xc0"})
             self.stop_signal_sent = True
@@ -1133,7 +1133,7 @@ class SelfPlayRunner:
         specs = self.game_gen.validation_games(
             cfg=self.val_cfg, n_pairs=n_pairs)
         if not specs:
-            print("[validation] no specs generated, skipping", flush=True)
+            console.out("[validation] no specs generated, skipping", flush=True)
             return
 
         # validation starts on a clean TT; the SF worker keeps its engine
@@ -1151,7 +1151,7 @@ class SelfPlayRunner:
         # finish, and every row in the batch belongs to this epoch
         self.val_batch_epoch = self.current_epoch
         self.last_validated_epoch = self.current_epoch
-        print(f"[validation] batch of {len(specs)} queued at epoch "
+        console.out(f"[validation] batch of {len(specs)} queued at epoch "
               f"{self.current_epoch}, sf_depth "
               f"{self.val_cfg.sf_validation_depth}",
               flush=True)
@@ -1179,7 +1179,7 @@ class SelfPlayRunner:
         score is biased and consec_over_50 may be reset by a truncated
         result -- accepted rather than losing the reading entirely. Nothing
         came back at all means there is nothing to summarise."""
-        print(f"[validation] closing partial batch ({why}), "
+        console.out(f"[validation] closing partial batch ({why}), "
               f"{self.val_pending} never returned, "
               f"summarising {len(self.val_rows)}", flush=True)
         if not self.val_rows:
@@ -1263,7 +1263,7 @@ class SelfPlayRunner:
         self.next_sf_id += 1
         t.start()
         self.sf_rescore_threads.append(t)
-        print(f"[sf] added {t.id} ({why}), now "
+        console.out(f"[sf] added {t.id} ({why}), now "
               f"{len(self.sf_rescore_threads)} threads", flush=True)
         return t.id
 
@@ -1273,12 +1273,12 @@ class SelfPlayRunner:
         per game, so joining here would block the run loop for the length of a
         full analysis."""
         if len(self.sf_rescore_threads) <= 1:
-            print("[sf] refusing to retire the last thread", flush=True)
+            console.out("[sf] refusing to retire the last thread", flush=True)
             return None
         t = self.sf_rescore_threads.pop()
         t.stop_ev.set()
         self.sf_retiring.append(t)
-        print(f"[sf] retiring {t.id} ({why}), finishing its current game; "
+        console.out(f"[sf] retiring {t.id} ({why}), finishing its current game; "
               f"{len(self.sf_rescore_threads)} threads left", flush=True)
         return t.id
 
@@ -1296,7 +1296,7 @@ class SelfPlayRunner:
             if t.eng is not None:
                 t.eng.quit()
                 t.eng = None
-            print(f"[sf] {t.id} finished and gone", flush=True)
+            console.out(f"[sf] {t.id} finished and gone", flush=True)
         self.sf_retiring = still
 
     def scale_sf(self):
@@ -1350,9 +1350,8 @@ class SelfPlayRunner:
             "p": p, "msg_q": msg_q, "result_q": result_q,
             "go_wait_since": None,
         }
-        self.recorder.hold_logs = True
-        self.rescorer.hold_logs = True
-        print(f"[retrain] launched at {len(primary)}/"
+        console.hold()
+        console.out(f"[retrain] launched at {len(primary)}/"
               f"{rb.PRIMARY_TRIGGER_SHARDS}", flush=True)
         self.rescorer.reset_writer()
 
@@ -1385,7 +1384,7 @@ class SelfPlayRunner:
                 os.remove(path)
             except FileNotFoundError:
                 pass
-        print(f"[cmd] playxerces {'paused' if on else 'released'} "
+        console.out(f"[cmd] playxerces {'paused' if on else 'released'} "
               f"(external)", flush=True)
 
     def playxerces_holds_gpu(self):
@@ -1417,10 +1416,10 @@ class SelfPlayRunner:
         if held and waited < RETRAIN_RELEASE_TIMEOUT_S:
             return
         if held:
-            print(f"[retrain] {', '.join(held)} still holding the GPU after "
+            console.out(f"[retrain] {', '.join(held)} still holding the GPU after "
                   f"{waited:.0f}s, training anyway", flush=True)
         else:
-            print(f"[retrain] fleet released GPU in {waited:.1f}s", flush=True)
+            console.out(f"[retrain] fleet released GPU in {waited:.1f}s", flush=True)
         rw["msg_q"].put({"cmd": "go"})
         rw["go_wait_since"] = None
 
@@ -1456,11 +1455,11 @@ class SelfPlayRunner:
             return
 
         ok = result.get("ok")
-        print(f"[retrain] done ok={ok}", flush=True)
+        console.out(f"[retrain] done ok={ok}", flush=True)
         p.join(timeout=15.0)
         if p.is_alive():
             p.terminate()
-            print("[retrain] worker did not exit, terminated", flush=True)
+            console.out("[retrain] worker did not exit, terminated", flush=True)
 
         # reload_config deletes and rebuilds the .engine file, so the fleet
         # and the xc0 server must have dropped their sessions first.
@@ -1490,15 +1489,14 @@ class SelfPlayRunner:
         self.unpause_playxerces()
 
         if not ok:
-            print(f"[retrain] failed: {result.get('error')} -- epoch stays "
+            console.out(f"[retrain] failed: {result.get('error')} -- epoch stays "
                   f"{self.current_epoch}, no csv rows written", flush=True)
 
         # disk is the one source of truth for the epoch
         self.current_epoch = next_model_epoch(self.cfg.progress_csv_path)
         self.recorder.n_retrains = self.current_epoch
         self.retrain_worker = None
-        self.recorder.hold_logs = False
-        self.rescorer.release_logs()
+        console.release()
 
         self.save_buffers()
         self.maybe_start_validation()
@@ -1511,7 +1509,7 @@ class SelfPlayRunner:
                 self.broadcast("drain_and_stop", {"xc0"})
                 self.stop_signal_sent = True
                 dropped = len(drain_queue(self.game_q))
-                print(f"[cmd] no new games -- dropped {dropped} queued, "
+                console.out(f"[cmd] no new games -- dropped {dropped} queued, "
                       f"queue frozen", flush=True)
 
         if c.pause.is_set():
@@ -1525,12 +1523,12 @@ class SelfPlayRunner:
             if kinds:
                 self.hold(kinds, EXTERNAL)
             for k in sorted(already):
-                print(f"[cmd] {k} already paused, operator hold added "
+                console.out(f"[cmd] {k} already paused, operator hold added "
                       f"(now {self.describe_holds(k)})", flush=True)
             if "retrain" in kinds:
                 note = (" (the one in flight finishes)"
                         if self.retrain_worker is not None else "")
-                print(f"[cmd] retraining held{note}", flush=True)
+                console.out(f"[cmd] retraining held{note}", flush=True)
 
         # cleared whether or not anything was paused: left set it would latch
         # and cancel the next pause on the following pass
@@ -1543,11 +1541,11 @@ class SelfPlayRunner:
             if kinds:
                 self.release(kinds, EXTERNAL)
             if "retrain" in kinds:
-                print("[cmd] retraining released", flush=True)
+                console.out("[cmd] retraining released", flush=True)
             # only the operator's reason goes; anything else keeps it held
             for k in sorted(kinds & set(WORKER_KINDS)):
                 if self.holds[k]:
-                    print(f"[cmd] {k} operator hold dropped, still held by "
+                    console.out(f"[cmd] {k} operator hold dropped, still held by "
                           f"{self.describe_holds(k)}", flush=True)
 
         if c.respawn_lc0.is_set():
@@ -1562,10 +1560,10 @@ class SelfPlayRunner:
             c.end_validation.clear()
             if self.val_pending:
                 self.broadcast("end_validation", kinds={"xc0"})
-                print(f"[validation] wrapping up {self.val_pending} pending "
+                console.out(f"[validation] wrapping up {self.val_pending} pending "
                       f"games", flush=True)
             else:
-                print("[validation] no batch live", flush=True)
+                console.out("[validation] no batch live", flush=True)
 
         if c.full_clear.is_set():
             c.full_clear.clear()
@@ -1598,7 +1596,7 @@ class SelfPlayRunner:
         self.release(held, EXTERNAL)
         for k in sorted(set(WORKER_KINDS) & held):
             if self.holds[k]:
-                print(f"[cmd] full clear: {k} still held by "
+                console.out(f"[cmd] full clear: {k} still held by "
                       f"{self.describe_holds(k)}", flush=True)
 
         while len(self.sf_rescore_threads) > self.sf_target():
@@ -1616,7 +1614,7 @@ class SelfPlayRunner:
         name = f"training_snapshot_{int(time.time())}.pkl"
         with open(os.path.join(self.base_cfg.run_dir, name), "wb") as f:
             pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
-        print(f"[cmd] saved {len(data)} samples to {name}", flush=True)
+        console.out(f"[cmd] saved {len(data)} samples to {name}", flush=True)
 
     def run(self):
         self.setup()
@@ -1676,7 +1674,7 @@ class SelfPlayRunner:
         r.prune_clients(live)
         n = r.resend_stale()
         if n:
-            print(f"[runner] resent {n} stale lc0 requests", flush=True)
+            console.out(f"[runner] resent {n} stale lc0 requests", flush=True)
 
     def initial_fill(self):
         """Seed the queue in priority order: probes, validation, selfplay.
@@ -1705,7 +1703,7 @@ class SelfPlayRunner:
         # so using it would divide a whole run's output by one session's clock
         this_run = self.total_games - self.games_at_start
         gph = 3600 * this_run / elapsed if elapsed else 0.0
-        print(f"[runner] {format_time(elapsed)} | {this_run:,} games this "
+        console.out(f"[runner] {format_time(elapsed)} | {this_run:,} games this "
               f"session ({gph:.1f}/hr) | {self.total_games:,} of "
               f"{self.cfg.n_games:,} budget", flush=True)
 
@@ -1721,13 +1719,13 @@ class SelfPlayRunner:
             fleets.append(f"xc0 server {loaded}")
         px = "paused(external)" if self.px_external() else "free"
         fleets.append(f"px {px}")
-        print(f"[status]  {' | '.join(fleets)}", flush=True)
+        console.out(f"[status]  {' | '.join(fleets)}", flush=True)
 
         retiring = f" +{len(self.sf_retiring)} retiring" if self.sf_retiring \
             else ""
         ids = ",".join(t.id for t in self.sf_rescore_threads)
         backlog = len(self.rescorer.intake) + len(self.rescorer.pending)
-        print(f"[status]  sf {len(self.sf_rescore_threads)}/"
+        console.out(f"[status]  sf {len(self.sf_rescore_threads)}/"
               f"{self.sf_target()}{retiring} [{ids}] at "
               f"{self.rescorer.current_movetime_ms}ms | backlog {backlog}",
               flush=True)
@@ -1738,7 +1736,7 @@ class SelfPlayRunner:
             retrain = "blocked by operator pause"
         else:
             retrain = "idle"
-        print(f"[status]  retrain {retrain} | epoch {self.current_epoch}",
+        console.out(f"[status]  retrain {retrain} | epoch {self.current_epoch}",
               flush=True)
 
     def shutdown(self):
@@ -1765,7 +1763,7 @@ class SelfPlayRunner:
         n = self.rescorer.training_data_size
         if n:
             path = self.save_buffers()
-            print(f"[runner] saved {n} samples to "
+            console.out(f"[runner] saved {n} samples to "
                   f"{os.path.basename(path)} and {rb.CORRECTION_BUFFER_PKL}",
                   flush=True)
         self.rescorer.close()
@@ -1792,7 +1790,7 @@ class SelfPlayRunner:
             if not outstanding:
                 return True
             if time.monotonic() > deadline:
-                print(f"[runner] rescore drain timed out, {outstanding} "
+                console.out(f"[runner] rescore drain timed out, {outstanding} "
                       f"games unfinished", flush=True)
                 return False
             time.sleep(0.1)
@@ -1869,7 +1867,7 @@ def run_runner(run_tag):
     # an installed handler stops SIGINT from raising KeyboardInterrupt, so
     # these are what make Ctrl-C reach the runner at all
     def on_signal(signum=None, frame=None):
-        print("[signal] stop requested", flush=True)
+        console.out("[signal] stop requested", flush=True)
         controls.stop.set()
 
     signal.signal(signal.SIGINT, on_signal)

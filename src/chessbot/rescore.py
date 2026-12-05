@@ -15,7 +15,7 @@ import numpy as np
 
 from pyfastchess import Board
 
-from chessbot import SF_LOC
+from chessbot import SF_LOC, console
 from chessbot.config import XC0H_K
 from chessbot.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
@@ -604,7 +604,7 @@ class Rescorer(object):
         self.opening_counts = OpeningCounts(os.path.join(cfg.run_dir, COUNTS_FILE))
         loaded = self.opening_counts.load()
         n = self.opening_counts.occupancy()
-        print(f"{RS} opening counts: {'loaded' if loaded else 'cold start'}, "
+        console.out(f"{RS} opening counts: {'loaded' if loaded else 'cold start'}, "
               f"{n} slots occupied")
 
         self.live_buffer = LiveBuffer(cfg.primary_buffer_dir, counts=self.opening_counts)
@@ -649,9 +649,6 @@ class Rescorer(object):
         # CTRL_WINDOW_GAMES games
         self.ctrl_acc = CtrlStats()
         self.ctrl_games = 0
-        # set by the runner during retrains; due prints wait in held_prints
-        self.hold_logs = False
-        self.held_prints = []
 
         zero_blunder = lambda: {'n': 0, 'cpl': 0.0, 'lc0': 0}
         self.total_blunder = {st: zero_blunder() for st in BLUNDER_STAT_KEYS}
@@ -704,7 +701,7 @@ class Rescorer(object):
             return
         self.closed = True
         path = self.opening_counts.save()
-        print(f"{RS} opening counts saved to {os.path.basename(path)} "
+        console.out(f"{RS} opening counts saved to {os.path.basename(path)} "
               f"({self.opening_counts.occupancy()} slots)")
 
     def __enter__(self):
@@ -820,7 +817,7 @@ class Rescorer(object):
             unprocessed_games.append(rec)
 
         if len(unprocessed_games):
-            print(f"[rescore] {len(unprocessed_games)} unprocessed game(s) currently in queue")
+            console.out(f"[rescore] {len(unprocessed_games)} unprocessed game(s) currently in queue")
 
         return unprocessed_games
 
@@ -1643,7 +1640,7 @@ class Rescorer(object):
                     scw['lc0_queued'] += 1
                     self.count_lc0_send(aux['stat_keys'])
                     continue
-                print(f"{RS} lc0 queue refused blunder {gid} ply {ply_i}, "
+                console.out(f"{RS} lc0 queue refused blunder {gid} ply {ply_i}, "
                       f"left to the training path")
 
             sent = False
@@ -1711,30 +1708,14 @@ class Rescorer(object):
         if self.config.ctrl_enable:
             self.ctrl_games += 1
             if self.ctrl_games % CTRL_WINDOW_GAMES == 0:
-                self.log_or_hold(self.print_ctrl_stats)
+                console.report(self.print_ctrl_stats)
         if (self.games_processed % STATS_WINDOW_GAMES == 0
                 and self.games_processed % REPORT_EVERY != 0):
-            self.log_or_hold(self.print_blunder_stats, gap=True)
+            console.report(self.print_blunder_gap)
         if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
             self.push_analyzed()
         if self.games_processed % REPORT_EVERY == 0:
-            self.log_or_hold(self.print_report)
-
-    def log_or_hold(self, fn, gap=False):
-        if self.hold_logs:
-            if fn not in self.held_prints:
-                self.held_prints.append(fn)
-            return
-        if gap:
-            print()
-        fn()
-
-    def release_logs(self):
-        """Each held print once, latest windows, in first-due order."""
-        self.hold_logs = False
-        held, self.held_prints = self.held_prints, []
-        for fn in held:
-            fn()
+            console.report(self.print_report)
 
     def record_report_game(self, game_data, game_plies, out_df, ply_states):
         """One finished game into its scenario row and, for selfplay, the
@@ -1895,6 +1876,10 @@ class Rescorer(object):
             for key in keys:
                 acc[key]['lc0'] += 1
 
+    def print_blunder_gap(self):
+        console.out()
+        self.print_blunder_stats()
+
     def print_blunder_stats(self):
         acc = self.window_blunder
         cfg = self.config
@@ -1911,10 +1896,10 @@ class Rescorer(object):
                 return
             pct = n / total_n if total_n else 0.0
             lc0 = acc[k]['lc0']
-            print(f"{RS}  {label:<24} n={n:>6}  {pct:>7.2%}  cpl={avg(k):>8.2f}"
+            console.out(f"{RS}  {label:<24} n={n:>6}  {pct:>7.2%}  cpl={avg(k):>8.2f}"
                   f"  lc0={lc0:>5} ({lc0 / n:>6.1%})")
 
-        print(f"{RS} blunder types (last {STATS_WINDOW_GAMES}):")
+        console.out(f"{RS} blunder types (last {STATS_WINDOW_GAMES}):")
         row("total", "total")
         row(f"ESL {cfg.rescore_esl_inaccuracy:.2f}"
             f"-{cfg.rescore_esl_blunder:.2f}", "inaccuracy")
@@ -1942,15 +1927,15 @@ class Rescorer(object):
                     f"{cpl / k:7.2f}{bl / k:8.2%}")
 
         old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
-        print(f"{RS} controller, all {self.ctrl_games} games since start "
+        console.out(f"{RS} controller, all {self.ctrl_games} games since start "
               f"({n} ctrl{old_n} moves)")
-        print(f"{RS}  {'stop':<9}{'share':>7}{'sims':>7}{'TSL':>7}{'CPL':>7}{'blund':>8}")
+        console.out(f"{RS}  {'stop':<9}{'share':>7}{'sims':>7}{'TSL':>7}{'CPL':>7}{'blund':>8}")
         for g in CtrlStats.GROUPS[:-1]:
-            print(line(g, a.groups[g], a.groups[g][0] / n))
-        print(line("all", a.all, 1.0))
+            console.out(line(g, a.groups[g], a.groups[g][0] / n))
+        console.out(line("all", a.all, 1.0))
         if a.old[0]:
             # old rules: share is of all xc0 moves
-            print(line("old", a.old, a.old[0] / (n + a.old[0])))
+            console.out(line("old", a.old, a.old[0] / (n + a.old[0])))
 
         saved = 1 - a.sims / a.sched if a.sched else float("nan")
         old_txt = (f"   old {a.old_sims / 1e6:.2f}M/{a.old_sched / 1e6:.2f}M "
@@ -1958,18 +1943,18 @@ class Rescorer(object):
         n_ext = a.n_ext
         extra = a.ext_extra / n_ext if n_ext else 0.0
         changed = a.ext_changed / n_ext if n_ext else 0.0
-        print(f"{RS}  sims     {a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M "
+        console.out(f"{RS}  sims     {a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M "
               f"saved {saved:.1%}{old_txt}")
-        print(f"{RS}  extend   {n_ext} ({n_ext / n:.1%})   2+ {a.n_multi} "
+        console.out(f"{RS}  extend   {n_ext} ({n_ext / n:.1%})   2+ {a.n_multi} "
               f"({a.n_multi / n:.1%})   {extra:+.0f} sims   changed {changed:.0%}")
         sk, st = a.ext_same
         ck, ct, cr = a.ext_chg
         same = st / sk if sk else 0.0
         chg = ct / ck if ck else 0.0
         rej = cr / ck if ck else 0.0
-        print(f"{RS}  ext TSL  same {same:.2f} | changed {chg:.2f} | "
+        console.out(f"{RS}  ext TSL  same {same:.2f} | changed {chg:.2f} | "
               f"rejected {rej:.2f} | gain {rej - chg:+.2f} ({ck})")
-        print(f"{RS}  ctrl     {a.ms / n:.1f} ms/mv   {a.checkins / n:.1f} ci/mv"
+        console.out(f"{RS}  ctrl     {a.ms / n:.1f} ms/mv   {a.checkins / n:.1f} ci/mv"
               f"   stab {a.stab / n:.3f}   qual {a.qual / n:.3f}"
               f"   ties {a.ties / max(1, a.checkins):.2%}")
 
@@ -1986,12 +1971,12 @@ class Rescorer(object):
         W = 78
 
         def out(s=""):
-            print(f"{RS} {s}")
+            console.out(f"{RS} {s}")
 
         def cols(label, cells, w=10):
             return f"{label:<16}" + "".join(f"{c:>{w}}" for c in cells)
 
-        print()
+        console.out()
         out("-" * W)
         out(f"{'trend (game EMA)':<16}{'CPL':>7}{'TSL':>7}{'KLv':>7}{'KLp':>6}"
             f"{f'TSL>{TSL_MISTAKE}':>9}{f'TSL>{TSL_BLUNDER}':>9}")
@@ -2021,11 +2006,11 @@ class Rescorer(object):
         # are due
         if self.games_processed % STATS_WINDOW_GAMES == 0:
             out("-" * W)
-            print()
+            console.out()
             self.print_blunder_stats()
-            print()
+            console.out()
         else:
-            print()
+            console.out()
         out("-" * W)
 
         if self.start_time is not None:
@@ -2084,7 +2069,7 @@ class Rescorer(object):
         out("-" * W)
         out(f"training samples this round: {self.written_this_round} | "
             f"total: {self.written_total}")
-        print()
+        console.out()
 
         self.sf_compute_time = 0.0
         self.sf_compute_count = 0
@@ -2280,13 +2265,13 @@ def combine_analysis_staging(run_dir):
 
     # nothing to do if staging doesn't exist
     if not os.path.isdir(staging):
-        print("[combine] no /analysis_staging dir")
+        console.out("[combine] no /analysis_staging dir")
         return None
 
     # list chunk files
     fns = sorted([fn for fn in os.listdir(staging) if fn.endswith(".pkl")])
     if not fns:
-        print("[combine] no chunk files in /analysis_staging dir")
+        console.out("[combine] no chunk files in /analysis_staging dir")
         return None
 
     # load existing combined (if any)
@@ -2335,14 +2320,14 @@ def combine_analysis_staging(run_dir):
 
     # persist atomically using existing helper
     save_pickle_atomic(combined_new, out_pkl)
-    print(f"[combine] wrote combined ANALYZE_PKL -> {Path(out_pkl).name} "
+    console.out(f"[combine] wrote combined ANALYZE_PKL -> {Path(out_pkl).name} "
           f"({df_all['game_id'].nunique()} games)")
 
     # delete the chunk files that we just combined
     for fn in fns:
         path = os.path.join(staging, fn)
         os.remove(path)
-    print(f"[combine] removed {len(fns)} chunk files from {Path(staging).name}")
+    console.out(f"[combine] removed {len(fns)} chunk files from {Path(staging).name}")
 
     return combined_new
 

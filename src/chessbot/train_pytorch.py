@@ -52,9 +52,10 @@ MAX_STEP_RETRIES = 4
 # a batch with a non-finite loss is saved here (in the run dir) and skipped
 INF_LOSS_DIR = "inf_loss_batches"
 
-# Same recipe as the pretrainer. Smartgate illegality BCE on model.gate_raw
-# (legal = policy target > 0; every legal move carries a 1-visit floor), pinned
-# to GATE_SHARE * (weighted policy + value) while above GATE_W_FLOOR.
+# Policy CE is masked to legal moves (legal = policy target > 0; every legal
+# move carries a 1-visit floor). The smartgate has no loss of its own. The
+# GATE_* constants are the retired illegality BCE, kept for retrain_sim.
+MASK_LOGIT = -1e4
 GATE_LEGAL_POS_W = 5.0
 GATE_SHARE       = 0.05
 GATE_W_FLOOR     = 5.0
@@ -375,7 +376,7 @@ def print_patience_row(tag, nb, ep, means, best, z, thresh, action, lr, marks=No
           f"{action:<6}  {lr:.1e}{'**' if drop else ''}")
 
 
-def print_pt_grad_stats(epoch_grad_stats, gate, skips, label=""):
+def print_pt_grad_stats(epoch_grad_stats, skips, label=""):
     if not epoch_grad_stats:
         return
     tag     = f"[retrain{(' ' + label) if label else ''}]"
@@ -386,7 +387,7 @@ def print_pt_grad_stats(epoch_grad_stats, gate, skips, label=""):
     maxs    = [gs['gn_max']    for gs in epoch_grad_stats]
     print(f"{tag} grad mean {np.mean(means):.2f} med {np.mean(medians):.2f} "
           f"max {max(maxs):.2f} clips {sum(clips)}/{sum(steps)}  "
-          f"gate {gate:.3f}  skips {skips}")
+          f"skips {skips}")
 
 
 def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
@@ -445,6 +446,11 @@ def write_csv_row(cfg, name, row):
         w.writerow(row)
 
 
+def legal_log_softmax(logits, target):
+    """log_softmax over the moves with target > 0."""
+    return F.log_softmax(logits.float().masked_fill(target <= 0, MASK_LOGIT), dim=-1)
+
+
 def prep_eval_set(arrays):
     """Dense policies and bounded-mean record weights for eval_set_losses."""
     X, P, Y, vw, pw = arrays
@@ -484,9 +490,9 @@ def start_pass(model, X, P, Y, batch_size, encoding_type, keep=()):
             pb = torch.from_numpy(stack_policies(P[i:j], index=None)
                                   .astype(np.float16)).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
-            for k, t, logit in (("p", pb, pol), ("v", yb, val)):
-                out["l" + k][i:j] = (-(t * F.log_softmax(logit, dim=-1)).sum(dim=-1)
-                                     ).double().cpu().numpy()
+            for k, t, logp in (("p", pb, legal_log_softmax(pol, pb)),
+                               ("v", yb, F.log_softmax(val, dim=-1))):
+                out["l" + k][i:j] = (-(t * logp).sum(dim=-1)).double().cpu().numpy()
                 out["h" + k][i:j] = (-(t * torch.log(t.clamp_min(1e-12))).sum(dim=-1)
                                      ).double().cpu().numpy()
             a, b = np.searchsorted(keep, i), np.searchsorted(keep, j)
@@ -521,7 +527,7 @@ def eval_set_ce(model, s, batch_size, encoding_type):
             pol, val = model(x_to_device(X[i:j], encoding_type, device))
             pb = torch.from_numpy(P[i:j]).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
-            lp[i:j] = (-(pb * F.log_softmax(pol.float(), dim=-1)).sum(dim=-1)
+            lp[i:j] = (-(pb * legal_log_softmax(pol, pb)).sum(dim=-1)
                        ).double().cpu().numpy()
             lv[i:j] = (-(yb * F.log_softmax(val.float(), dim=-1)).sum(dim=-1)
                        ).double().cpu().numpy()
@@ -745,9 +751,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
           f"LW p {policy_lw:.3f} v {value_lw:.3f}  scale {scaler.get_scale():.0f}  "
           f"warmup {lr_floor:.1e}->{lr:.1e} over {WARMUP_BATCHES}")
 
-    has_gate = hasattr(model, "gate_raw")
     has_proj = hasattr(model, "project_params")
-    g_losses = []
 
     def set_train_mode():
         model.train()
@@ -871,28 +875,14 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         with autocast("cuda"):
             policy_logits, value_out = model(xb)
 
-            log_probs   = F.log_softmax(policy_logits, dim=-1)
+            log_probs   = legal_log_softmax(policy_logits, pb)
             policy_loss = (-(pb * log_probs).sum(dim=-1) * pwb).mean()
 
             log_wdl    = F.log_softmax(value_out, dim=-1)
             value_loss = (-(yb * log_wdl).sum(dim=-1) * vwb).mean()
 
             loss = policy_lw * policy_loss + value_lw * value_loss
-            g_loss = None
-            if has_gate:
-                legal = pb > 0
-                g_w = torch.where(legal, GATE_LEGAL_POS_W, 1.0)
-                g_w = g_w * (g_w.shape[-1] / g_w.sum(-1, keepdim=True))
-                g_loss = F.binary_cross_entropy_with_logits(
-                    model.gate_raw.float(),
-                    (~legal).float(),
-                    weight=g_w,
-                    reduction="none",
-                ).sum(-1).mean()
-                gate_w = GATE_SHARE * loss.detach() / g_loss.detach().clamp(
-                    min=GATE_W_FLOOR)
-                loss = loss + gate_w * g_loss
-        return loss, policy_loss, value_loss, g_loss
+        return loss, policy_loss, value_loss
 
     epoch_losses     = []
     epoch_grad_stats = []
@@ -944,7 +934,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                 retries = 0
                 while True:
                     opt.zero_grad()
-                    loss, policy_loss, value_loss, g_loss = forward_loss(
+                    loss, policy_loss, value_loss = forward_loss(
                         xb, pb, yb, vwb, pwb)
                     scaler.scale(loss).backward()
                     scaler.unscale_(opt)
@@ -978,8 +968,6 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                         scaler.update()
                     opt.zero_grad()
                 else:
-                    if g_loss is not None:
-                        g_losses.append(g_loss.detach())
                     grad_norms.append(raw_norm)
                     if raw_norm > clip_norm:
                         clip_count += 1
@@ -1076,9 +1064,8 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             print(f"{tag} failed to backup existing model:", e)
 
     save_pt_model(model, model_path, arch, trace=False, quiet=True)
-    gate = torch.stack(g_losses).mean().item() if g_losses else float("nan")
     print()
-    print_pt_grad_stats(epoch_grad_stats, gate, nan_skips, label=label)
+    print_pt_grad_stats(epoch_grad_stats, nan_skips, label=label)
     if overflows:
         inf = [b for b, _, ok, _ in overflows if not ok]
         print(f"{tag} overflow {len(overflows)}: "

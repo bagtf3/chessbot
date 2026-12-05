@@ -207,10 +207,6 @@ class Config(object):
     lc0_distill_model_name = ''   # e.g. 't1-large'; trt cache path via LC0_DISTILL_TRT_CACHE env
     lc0_distill_batch_size = 64   # positions per ORT inference call
 
-    # Prior temperature scaling in C++ tree (0 = disabled)
-    tempscale_entropy_target = 0.0   # normed entropy target; 0 = disabled
-    tempscale_trigger_q      = -2.0  # STM-POV Q floor; -2 = always; 0.5 = winning only
-
     # board encoding fed to the model; selfplay and retrain must agree.
     encoding_type            = "xc0"        # "xc0" | "xc0h" | "lc0"
 

@@ -538,6 +538,7 @@ class ChessGame(object):
         # boost- and Qmm-force-decided visits are left out of the policy target
         ucis = [cd.uci for cd in details]
         visits = [max(0, cd.N - cd.boosted_N - cd.forced_N) for cd in details]
+        cwdl_checks, cwdl_writes = self.tree.cache_wdl_stats()
 
         data = {
             "abs_ply": self.board.history_size(),
@@ -561,6 +562,8 @@ class ChessGame(object):
             "sharp_by_depth": list(self.tree.sharp_by_depth()),
             "children_visited": visited_children,
             "total_children": total_children,
+            "cache_wdl_checks": cwdl_checks,
+            "cache_wdl_writes": cwdl_writes,
         }
         # xc0's proven mates, pov_mate convention
         played = next((cd for cd in details if cd.uci == mv), None)

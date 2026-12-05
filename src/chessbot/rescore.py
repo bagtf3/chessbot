@@ -1771,7 +1771,8 @@ class Rescorer(object):
                       'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
-                      'xc0_played_mate_distance'):
+                      'xc0_played_mate_distance', 'cache_wdl_checks',
+                      'cache_wdl_writes'):
                 entry[k] = node.get(k)
             # search-controller check-ins, only on games run with ctrl_record
             if 'ctrl' in node:

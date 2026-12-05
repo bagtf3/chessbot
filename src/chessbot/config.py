@@ -169,6 +169,10 @@ class Config(object):
     scout_gate = 0.92
     scout_plies = 0
     scout_limits = {"time": 50, "nodes": None}
+    # every N completed backups a node's search WDL is EMA'd into its cache
+    # entry, which later trees back up in place of the NN WDL (0 = off)
+    update_cache_wdl_every = 0
+    update_cache_wdl_ema_span = 4
     # tree mechanics
     tree_reuse = True
     tree_descent_cap = 1000     # descents per collect call; 0 = no cap

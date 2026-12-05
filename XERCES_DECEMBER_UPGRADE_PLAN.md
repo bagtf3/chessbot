@@ -165,8 +165,7 @@ notes chances to simplify. Read-only; nothing was run.
 - About 30 keys are forwarded to C++ generically through `SEARCH_FIELDS`.
   Keep one list in C++ (`SEARCH_PARAMS`, `mcts.hpp:126-175`) as the source
   of truth.
-- Off-by-default knobs to cut or move to experimental: tempscale, plus the
-  Qmm params, `dynamic_mbs*` and `value_bootstrap_at_sample` if unused.
+- Off-by-default knobs to cut or move to experimental: the Qmm params, `dynamic_mbs*` and `value_bootstrap_at_sample` if unused.
   Sharp and contempt are live, so keep them.
 
 **Prod vs experimental (not locked):**
@@ -176,7 +175,7 @@ notes chances to simplify. Read-only; nothing was run.
   plus the `sampleable` sweep machinery become the experimental side.
 - A lighter alternative to two builds: one build, with experimental
   features in clearly marked modules/flags that prod config never sets.
-  Decide once Qmm/tempscale are gone and the remainder is visible.
+  Decide once Qmm is gone and the remainder is visible.
 
 **Working-knowledge aids:**
 - One short ARCHITECTURE.md replacing `docs/`: the process diagram, data

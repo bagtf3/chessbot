@@ -26,14 +26,15 @@ Incremental tuning:
 
 ## Cache as a transposition table: update cached W/D/L (and maybe priors)
 
-- During backprop, every ~100 visits, fold the node's backed-up W/D/L into
-  its cache entry with an EMA (span 4-5).
-- Track how many visits inform each entry, so an n=100 update never
-  overwrites an n=800 one.
+- W/D/L: built, in a sampled sweep (`update_cache_wdl_every`). Every N
+  completed backups, at any depth, a node's search W/D/L is EMA'd into its
+  cache entry; only a write from more visits replaces an older one. Cache
+  hits back up the blend; nodes and `root_wdl_nn` keep the raw NN W/D/L.
+  Firing is logged per ply (`cache_wdl_checks` / `cache_wdl_writes`).
 - Priors: a slower schedule (every 200, 400, 800, ...) and EMA (span 8-10),
   possibly only when a KL divergence is detected.
 - Updating priors was tried before and was worse, but that was before the
-  rep-aware salted cache, and W/D/L was never tested.
+  rep-aware salted cache.
 
 ## MateLock++: mate scout + MateLock + sticky bounds
 
@@ -97,12 +98,15 @@ Incremental tuning:
 
 ## Slimmer priors cache and tree
 
-- fp16 `prior` / `raw_prior` in `PriorEntry` (8 bytes per move) and in
-  `ChildEntry`: DONE.
+- fp16 `prior` / `raw_prior` in `ChildEntry`: DONE.
 - Arena tree (pyfastchess `arena`, in progress): child stats live in a 32 B
   `ChildEntry`, arena pools, Q_eff computed at read time.
-- Left: drop `move_idx` from `PriorEntry` (only the miss path reads it):
-  6 bytes per move.
-- Bigger win: container overhead. A flat open-addressing table with CLOCK
-  eviction and inline priors instead of `unordered_map` + LRU list.
+- Flat priors cache: DONE. `FlatCache` replaces the `unordered_map` + LRU
+  list: preallocated 192 B entries in 8-way buckets with two candidate
+  buckets per key, the top 41 raw priors plus the left-out mass, age-stamp
+  eviction (ties keep the entry with more search behind its blend), O(1)
+  clear. Each tree sets its search priors from the raw priors at expansion.
+  About 2x faster cache operations at the LRU's hit rate.
+- Left: the raw cache holds full 1858 f32 logits per entry; fp16 or
+  legal-move logits only would cut most of it.
 - Measure each change on fixed positions (`pyfastchess/bench`).

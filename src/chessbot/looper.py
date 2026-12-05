@@ -35,7 +35,7 @@ RATE_SEED_MPS = 31.0
 RATE_SEED_LPS = 37962.5
 
 # priors-cache fields that accumulate in C++ rather than reading as a gauge
-CACHE_COUNTERS = ("queries", "hits", "evictions")
+CACHE_COUNTERS = ("queries", "hits", "evictions", "trunc_hits", "invariant_fails")
 
 # matches try_break in pyfastchess collect_many_leaves: one leaf per descent,
 # so a call that returns this many leaves was cut off by the descent cap

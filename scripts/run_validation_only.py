@@ -20,7 +20,8 @@ import time
 from chessbot.game_utils import GameGenerator
 from chessbot.rescore import Rescorer, SFRescoreThread
 from chessbot.review import RecordKeeper
-from chessbot.selfplay_runner import child_looper, drain_queue, parse_paths
+from chessbot.looper import child_looper
+from chessbot.selfplay_runner import drain_queue, parse_paths
 from chessbot.utils import make_jsonable
 from chessbot.validation import (
     build_validation_summary_from_rows, create_validation_config,

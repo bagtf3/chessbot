@@ -53,9 +53,9 @@ off. `add_root_noise` is dropped for `dirichlet_eps = 0`.
 Python sets params once per move (in `advance` / `reset_for_new_move`), never
 per leaf; the hot path reads `params_` members directly.
 
-Config side (Python): `sims_floor` and `sims_ceiling` (scalar) plus an optional
+Config side (Python): `sims_ceiling` (scalar) plus an optional
 `sims_schedule` (`{ply: ceiling}`). Each move Python evaluates the schedule at
-the current ply, applies the effort scale, and sets `sims_min` / `sims_max`.
+the current ply, applies the effort scale, and sets `sims_max`.
 c_puct keeps its scalar-or-dict form.
 
 ## Cache policy

@@ -34,6 +34,8 @@ import chess.engine
 from PIL import Image
 
 import pandas as pd
+pd.set_option('display.width', None)
+pd.set_option('display.max_columns', None)
 import numpy as np
 
 from chessbot import SF_LOC, console

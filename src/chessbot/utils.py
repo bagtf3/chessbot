@@ -1,20 +1,14 @@
 import os
+import csv
 import json
 import numpy as np
-import pandas as pd
-pd.set_option('display.width', None)
-pd.set_option('display.max_columns', None)
 
 import math, random, time, pickle
 from pathlib import Path
 from time import time as _now
 
-import matplotlib.pyplot as plt
 import chess
 import chess.engine
-import chess.svg
-import chess.pgn
-from IPython.display import SVG, display, clear_output
 
 from pyfastchess import Board as fastboard
 
@@ -189,6 +183,8 @@ def maybe_random_from_list(item):
 
 
 def show_board(board, flipped=False, sleep=0.1):
+    import chess.svg
+    from IPython.display import SVG, display, clear_output
     clear_output(wait=True)
     display(SVG(chess.svg.board(board=board, flipped=flipped)))
     time.sleep(sleep)
@@ -316,6 +312,7 @@ def kl_divergence_bits(p, q, eps=1e-12):
 
 
 def ensure_df(df_or_dicts):
+    import pandas as pd
     if isinstance(df_or_dicts, pd.DataFrame):
         return df_or_dicts.copy()
     return pd.DataFrame(df_or_dicts).copy()
@@ -339,6 +336,7 @@ def plot_sf_simple(df):
     black_draws  = df.get("black_draws",  0).fillna(0).astype(int).values
     avg_ply      = df.get("avg_ply",    np.nan).values / 5
 
+    import matplotlib.pyplot as plt
     fig, ax1 = plt.subplots(figsize=(10,4))
 
     # counts (left axis)
@@ -452,11 +450,10 @@ def next_model_epoch(progress_csv_path):
     if not os.path.exists(progress_csv_path):
         return 0
 
-    df = pd.read_csv(progress_csv_path)
-    if not len(df) or 'model_epoch' not in df.columns:
-        return 0
-
-    return int(df['model_epoch'].max()) + 1
+    with open(progress_csv_path, newline="") as f:
+        epochs = [float(r["model_epoch"]) for r in csv.DictReader(f)
+                  if r.get("model_epoch") not in (None, "")]
+    return int(max(epochs)) + 1 if epochs else 0
 
 
 def policy_metric_rows(logits, labels, mask):
@@ -544,6 +541,7 @@ def print_validation(epoch, stats, mass_on_legal=None, mol_coverage=None):
 
 def score_game_data(model, X, M, Y, epoch, save_path=None, preds=None):
     """ Run model.predict -> plot -> metrics -> return a single-row """
+    import pandas as pd
     if preds is None:
         preds = model.predict(X, verbose=0, batch_size=128)
     value_preds = preds[1].ravel()  # (B,) numpy from model.predict
@@ -576,6 +574,7 @@ def score_game_data(model, X, M, Y, epoch, save_path=None, preds=None):
 
 
 def moving_average_pd(arr, window=15):
+    import pandas as pd
     s = pd.Series(arr)
     return s.rolling(window, center=True, min_periods=1).mean().values
 

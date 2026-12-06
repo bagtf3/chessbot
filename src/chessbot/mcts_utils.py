@@ -19,7 +19,7 @@ from chessbot.utils import rnd, proven_mate
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
 # set by MCTSTree.move_params each move rather than read from the config
-MOVE_FIELDS = ("c_puct", "sims_min", "sims_max")
+MOVE_FIELDS = ("c_puct", "sims_max")
 # flattened from the scout_limits dict by scout_params
 SCOUT_FIELDS = ("scout_time_us", "scout_nodes")
 
@@ -111,7 +111,7 @@ class MCTSTree(fasttree):
         self.n_moves_played = 0
 
         # every C++ search param comes from the config field of the same name;
-        # c_puct and sims_min / sims_max are resolved per move
+        # c_puct and sims_max are resolved per move
         params = {k: getattr(cfg, k) for k in SEARCH_FIELDS
                   if k not in MOVE_FIELDS and k not in SCOUT_FIELDS}
         params.update(scout_params(cfg))
@@ -248,12 +248,11 @@ class MCTSTree(fasttree):
         self.reset_early_stop()
 
     def move_params(self, scale=1.0):
-        """c_puct, sims_min and sims_max for the current ply."""
+        """c_puct and sims_max for the current ply."""
         cfg = self.config
         ceiling = scheduled(cfg.sims_schedule, self.n_plies, cfg.sims_ceiling)
         return {
             "c_puct": float(scheduled(self.c_puct_schedule, self.n_plies, cfg.c_puct)),
-            "sims_min": int(round(cfg.sims_floor * scale)),
             "sims_max": int(round(ceiling * scale)),
         }
 
@@ -424,7 +423,6 @@ class ChessGame(object):
             "history_uci": self.board.history_uci(),
             "encoding": cfg.encoding_type,
             "c_puct": cfg.c_puct,
-            "sims_floor": cfg.sims_floor,
             "sims_ceiling": cfg.sims_ceiling,
             "sims_schedule": cfg.sims_schedule,
             "dirichlet_alpha": cfg.dirichlet_alpha,
@@ -489,7 +487,7 @@ class ChessGame(object):
             return
         
         sp = self.tree.get_params(
-            "c_puct", "sims_min", "sims_max", "ctrl_enable", "ctrl_record")
+            "c_puct", "sims_max", "ctrl_enable", "ctrl_record")
         c_puct = sp["c_puct"]
 
         # timing
@@ -552,7 +550,6 @@ class ChessGame(object):
             # move played. None on xc0 plies
             "expert_move_time": None,
             "sims": sims,
-            "sims_min": int(sp["sims_min"]),
             "sims_max": int(sp["sims_max"]),
             "best_wdl": best_wdl,
             "root_wdl_nn": root_wdl_nn,

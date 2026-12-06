@@ -82,7 +82,7 @@ DEFAULTS = {
     # over the two above) and cap (over global_cap); any other key is a search
     # param set on its trees, over the run config's
     "strata": {},
-    "min_decision_visits": None,   # None: the run config's sims_floor
+    "min_decision_visits": None,   # None: the run config's ctrl_min_stop
     "global_cap": 16000,
     # SF depth per worker, steered by its eval backlog with hysteresis:
     # over high -> min; over mid -> at most min + 1; under mid -> at least
@@ -489,10 +489,10 @@ class Trajectory:
         ceiling = -(-int(ceiling) // self.interval) * self.interval
         self.cap = stratum.pop("cap", coll["global_cap"])
         self.ceiling = min(ceiling, self.cap)
-        self.min_decision = coll["min_decision_visits"] or mp_["sims_min"]
+        self.min_decision = coll["min_decision_visits"] or self.cfg.ctrl_min_stop
         self.c_puct = mp_["c_puct"]
         self.search_params = stratum
-        self.tree.set_params(sims_min=int(self.min_decision), sims_max=self.ceiling,
+        self.tree.set_params(sims_max=self.ceiling,
                              **self.search_params)
         self.tree.reset_early_stop()
         forest.add_tree(self.tree)

@@ -70,8 +70,8 @@ m137_8c8t: `build_pt_expandy_swiglu` (registry key `m13-7-8c8t-d256`):
   root visits). Stops are `ctrl` (heads agree) or `lock` (visit dominance); a
   low-quality lock is extended up to `ctrl_ext_max` times. It is the only stop
   rule; without it a search runs to `sims_max`. Design: `SEARCH_CONTROLLER.md`.
-- Sims: `sims_floor` / `sims_ceiling`, `sims_schedule` by ply, scaled per move by
-  the effort table
+- Sims: `sims_ceiling`, `sims_schedule` by ply, scaled per move by
+  the effort table; the controller's `ctrl_min_stop` is the floor
 - c_puct scalar or `{ply: value}`; dirichlet noise per move
 
 ## Training Loop

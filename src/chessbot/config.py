@@ -51,12 +51,12 @@ class Config(object):
 
     pruning_factor = 1.33
     
-    # Simulation schedule. Each move the tree gets sims_min = sims_floor and
-    # sims_max = sims_schedule at the current ply (the entry with the largest
-    # start ply at or below it), else sims_ceiling; both times the effort scale.
+    # Simulation schedule. Each move the tree gets sims_max = sims_schedule at
+    # the current ply (the entry with the largest start ply at or below it),
+    # else sims_ceiling, times the effort scale. The controller's
+    # ctrl_min_stop is the floor.
     # xc0's search on an expert's (SF or lc0) turn, before the expert's move
     expert_move_sims = 400
-    sims_floor = 400
     sims_ceiling = 800
     sims_schedule = None   # {start_ply: ceiling}
 
@@ -173,6 +173,9 @@ class Config(object):
     # entry, which later trees back up in place of the NN WDL (0 = off)
     update_cache_wdl_every = 0
     update_cache_wdl_ema_span = 4
+    # a node whose most-visited move differs from its top raw prior writes its
+    # top-4 visit shares to its cache entry; later expansions blend toward them
+    update_cache_priors = False
     # tree mechanics
     tree_reuse = True
     tree_descent_cap = 1000     # descents per collect call; 0 = no cap

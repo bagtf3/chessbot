@@ -886,6 +886,20 @@ def init_selfplay(config, queues, remote=None, lc0_link=None):
     return looper
 
 
+def child_looper(cfg, stop_ev, recent_games_q, telemetry_q, msg_q, game_queue,
+                 release_ev=None, sf_queue=None, remote=None, lc0_link=None):
+    """mp.Process target. Selfplay and validation share game_queue and are
+    told apart by spec.meta. Only the SF worker also gets
+    sf_queue, which carries the vs_stockfish games and is drained first.
+    remote is an xc0 inference-server slot; without one the worker builds its
+    own TRT session. lc0_link is (client id, router in_q, reply queue)."""
+    queues = {"recent": recent_games_q, "telemetry": telemetry_q,
+              "msg": msg_q, "game": game_queue, "sf": sf_queue}
+    with init_selfplay(cfg, queues, remote=remote, lc0_link=lc0_link) as looper:
+        looper.release_ev = release_ev
+        looper.run(stop_ev, wait_time=600)
+
+
 # SF opening explorer (vs_stockfish only): below game ply SF_EXPLORE_PLIES, SF
 # samples its move from softmax(cp / SF_EXPLORE_TEMP_CP) over its top
 # SF_EXPLORE_MULTIPV lines within SF_EXPLORE_MAX_DELTA_CP of the best. Positions with this many

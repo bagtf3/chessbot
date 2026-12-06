@@ -40,7 +40,7 @@ the last. Two parts:
     pruning_factor: 1.0
 
   validation_overrides:
-    sims_floor: 5000
+    sims_ceiling: 10000
     extension_overrides:
       c_puct: 2.0
   ```

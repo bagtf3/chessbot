@@ -5,6 +5,7 @@ import random
 import re
 from collections import deque, namedtuple
 from copy import deepcopy
+from functools import cache
 
 import chess
 import chess.pgn
@@ -13,14 +14,12 @@ import numpy as np
 from pyfastchess import Board as fastboard
 
 
-with open(os.getenv("PRE_OPENED_UCI_PATHS", ""), "rb") as f:
-    PATHS = pickle.load(f)
-
-with open(os.getenv("PRE_OPENED_UCI_PATHS_MINI", ""), "rb") as f:
-    MINI_PATHS = pickle.load(f)
-
-with open(os.getenv("UHO_PGN_PATH", ""), "r", encoding="utf-8", errors="replace") as f:
-    PGN_TEXT = f.read()
+# opening books load on first use; only the game generator needs them
+@cache
+def opening_lines(mini=False):
+    key = "PRE_OPENED_UCI_PATHS_MINI" if mini else "PRE_OPENED_UCI_PATHS"
+    with open(os.getenv(key, ""), "rb") as f:
+        return pickle.load(f)
 
 
 # GameSpec carries everything a worker needs to start a game.
@@ -205,7 +204,7 @@ def random_piece_training_fen():
 
 def get_pre_opened_game(index=None, mini=False):
     """Returns (start_fen, moves_list)."""
-    path_list = MINI_PATHS if mini else PATHS
+    path_list = opening_lines(mini)
     if index is None:
         moves_to_play = random.choice(path_list)
     else:
@@ -529,8 +528,11 @@ def scenario_cfg(cfg, scenario):
     return c
 
 
-# vs_leela plays xc0's side exactly as vs_stockfish does
-SCENARIO_OVERRIDES["vs_leela"] = SCENARIO_OVERRIDES["vs_stockfish"]
+# vs_leela plays xc0's side as vs_stockfish does, without the cache updates
+SCENARIO_OVERRIDES["vs_leela"] = {
+    **SCENARIO_OVERRIDES["vs_stockfish"],
+    "update_cache_wdl_every": 0, "update_cache_priors": False,
+}
 # game types that need an expert engine to be up before they can be drawn
 EXPERT_GAME_TYPES = ("vs_leela",)
 
@@ -547,7 +549,9 @@ class GameGenerator:
         # duplicate anyway. FIFO eviction keeps dedup useful over a window.
         self.used_fens = set()
         self.used_fens_order = deque()
-        self.uho_sampler = UhoPgnSampler(PGN_TEXT)
+        with open(os.getenv("UHO_PGN_PATH", ""), "r", encoding="utf-8",
+                  errors="replace") as f:
+            self.uho_sampler = UhoPgnSampler(f.read())
 
         self.games_queued = 0
         # SF depth for vs_stockfish games, set by the runner; None = engine default

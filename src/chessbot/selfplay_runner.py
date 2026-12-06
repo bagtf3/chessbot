@@ -6,9 +6,7 @@ spawn once and only come down at the end or to be replaced after a crash;
 validation is a batch of specs dropped into the same queue everything else
 uses, not a mode the whole fleet switches into.
 
-Lives here rather than in scripts/ so it can be imported and exercised, and
-so the mp children import a real module instead of re-importing the entry
-script under spawn. scripts/run_selfplay.py is a shim over run_roundless.
+Lives here rather than in scripts/ so it can be imported and exercised.
 """
 import multiprocessing as mp
 import os
@@ -28,7 +26,7 @@ from chessbot.config import Config
 from chessbot.infer_ort_trt import prepare_trt, selfplay_trt_paths
 from chessbot.game_utils import GameGenerator
 from chessbot.infer_server import server_main
-from chessbot.looper import init_selfplay
+from chessbot.looper import child_looper
 
 from chessbot.lc0_confirm import Lc0Confirmer
 from chessbot.lc0_replay import create_lc0_replay_config
@@ -59,6 +57,8 @@ SF_QUEUE_TARGET = GAME_QUEUE_MIN
 # mapped to how many plies below the validation depth SF plays
 SF_DEPTH_BANDS = ((0.45, 0), (0.35, 1))
 SF_DEPTH_MAX_DROP = 2
+# vs_stockfish results a new drop holds before it may change again
+SF_DEPTH_COOLDOWN = 10
 WORKER_PAUSE_SETTLE_S = 10.0
 # longest the runner holds a retrain waiting on the fleet to drop its GPU
 # sessions; kept under the retrain worker's own GO_TIMEOUT_S
@@ -94,20 +94,6 @@ LC0_BACKLOG_FILE = "lc0_backlog.pkl"
 LC0_REQUEST_TIMEOUT_S = 1800.0
 # the router client id for requests the runner itself makes
 LC0_RUNNER_CLIENT = "runner"
-
-
-def child_looper(cfg, stop_ev, recent_games_q, telemetry_q, msg_q, game_queue,
-                 release_ev=None, sf_queue=None, remote=None, lc0_link=None):
-    """mp.Process target. Selfplay and validation share game_queue and are
-    told apart by spec.meta. Only the SF worker also gets
-    sf_queue, which carries the vs_stockfish games and is drained first.
-    remote is an xc0 inference-server slot; without one the worker builds its
-    own TRT session. lc0_link is (client id, router in_q, reply queue)."""
-    queues = {"recent": recent_games_q, "telemetry": telemetry_q,
-              "msg": msg_q, "game": game_queue, "sf": sf_queue}
-    with init_selfplay(cfg, queues, remote=remote, lc0_link=lc0_link) as looper:
-        looper.release_ev = release_ev
-        looper.run(stop_ev, wait_time=600)
 
 
 def drain_queue(q):
@@ -483,6 +469,8 @@ class SelfPlayRunner:
                   flush=True)
 
         self.game_gen = GameGenerator(self.cfg)
+        self.sf_drop = None
+        self.sf_drop_n = 0
         self.sync_sf_depth()
         self.started_at = time.time()
 
@@ -605,12 +593,18 @@ class SelfPlayRunner:
     def sync_sf_depth(self):
         """vs_stockfish depth: validation depth minus 0-2 from the score EMA
         the recorder keeps for the console line, never above validation depth.
-        Called after each finished vs_stockfish game and each ladder rebuild."""
-        ema = self.recorder.sf_overall.get("vs_stockfish", {}).get(
-            "ema", score_ema_start("vs_stockfish"))
+        Called after each finished vs_stockfish game and each ladder rebuild.
+        The drop holds for SF_DEPTH_COOLDOWN vs_stockfish results after it is
+        set, the first setting at startup included."""
+        o = self.recorder.sf_overall.get("vs_stockfish", {})
+        ema = o.get("ema", score_ema_start("vs_stockfish"))
+        n = o.get("N", 0)
         drop = next((d for lo, d in SF_DEPTH_BANDS if ema >= lo),
                     SF_DEPTH_MAX_DROP)
-        depth = max(1, self.val_cfg.sf_validation_depth - drop)
+        if self.sf_drop is None or (
+                drop != self.sf_drop and n - self.sf_drop_n >= SF_DEPTH_COOLDOWN):
+            self.sf_drop, self.sf_drop_n = drop, n
+        depth = max(1, self.val_cfg.sf_validation_depth - self.sf_drop)
         if depth != self.game_gen.sf_depth:
             console.out(f"[runner] vs_stockfish depth -> {depth} "
                   f"(score ema {ema:.3f})", flush=True)

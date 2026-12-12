@@ -145,9 +145,18 @@ PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5,
 
 
 def ctrl_shaky(tr):
-    """The controller extended this move or rejected one of its locks."""
+    """The controller extended or rebuilt this move or rejected one of its
+    locks."""
     cs = tr.get('ctrl_sum') or {}
-    return bool(cs.get('ext') or cs.get('rejections'))
+    return bool(cs.get('ext') or cs.get('rejections') or cs.get('rb'))
+
+
+def side_moves(tr):
+    """The leaders the controller threw away on this move, as (extension's
+    rejected, rebuild's rejected), or None when it threw neither away."""
+    cs = tr.get('ctrl_sum') or {}
+    side = (cs.get('rejected') or None, cs.get('rb_rejected') or None)
+    return side if any(side) else None
 
 
 def material(board):
@@ -159,7 +168,7 @@ def material(board):
 class CtrlStats:
     """Running sums of the search controller's per-move outcomes. Each group
     is [moves, sims, TSL, CPL, blunders]."""
-    GROUPS = ("ctrl", "lock", "ext ctrl", "ext lock", "other")
+    GROUPS = ("ctrl", "lock", "ext ctrl", "ext lock", "rb ctrl", "rb lock", "other")
 
     def __init__(self):
         self.groups = {g: [0, 0.0, 0.0, 0.0, 0] for g in self.GROUPS}
@@ -176,6 +185,12 @@ class CtrlStats:
         # pair search
         self.ext_same = [0, 0.0]
         self.ext_chg = [0, 0.0, 0.0]
+        # rebuilt moves, the same way against the leader the rebuild threw
+        # away; rb_extra is the root visits thrown away
+        self.n_rb = 0
+        self.rb_extra = self.rb_changed = 0.0
+        self.rb_same = [0, 0.0]
+        self.rb_chg = [0, 0.0, 0.0]
         self.ms = self.checkins = self.stab = self.qual = self.ties = 0.0
 
     @staticmethod
@@ -186,8 +201,9 @@ class CtrlStats:
         g[3] += cpl
         g[4] += esl >= blunder
 
-    def add_ctrl(self, c, reason, sims, cpl, esl, played, blunder, pair_esl=None):
-        group = ("ext " if c['ext'] else "") + reason
+    def add_ctrl(self, c, reason, sims, cpl, esl, played, blunder, pair_esl=None,
+                 rb_pair_esl=None):
+        group = ("rb " if c.get('rb') else "ext " if c['ext'] else "") + reason
         if group not in self.GROUPS:
             group = "other"
         if c['ext']:
@@ -202,6 +218,17 @@ class CtrlStats:
                 self.ext_chg[0] += 1
                 self.ext_chg[1] += 1000 * pair_esl[0]
                 self.ext_chg[2] += 1000 * pair_esl[1]
+        if c.get('rb'):
+            self.n_rb += 1
+            self.rb_extra += c['rb_sims']
+            self.rb_changed += played != c['rb_rejected']
+            if played == c['rb_rejected']:
+                self.rb_same[0] += 1
+                self.rb_same[1] += 1000 * esl
+            elif rb_pair_esl is not None:
+                self.rb_chg[0] += 1
+                self.rb_chg[1] += 1000 * rb_pair_esl[0]
+                self.rb_chg[2] += 1000 * rb_pair_esl[1]
         self.bump(self.groups[group], sims, cpl, esl, blunder)
         self.bump(self.all, sims, cpl, esl, blunder)
         self.n += 1
@@ -381,10 +408,11 @@ class SFRescoreThread:
             self.eng.quit()
             self.eng = None
 
-    def search(self, ply_idx, board, xerces_uci, limits, rejected=None):
-        """Best move and xc0's move under limits, a (pass1, pass2) pair. When
-        xc0 played something other than the controller's rejected leader, both
-        moves are also scored side by side at PAIR_TIME_MULT of the movetime."""
+    def search(self, ply_idx, board, xerces_uci, limits, side=None):
+        """Best move and xc0's move under limits, a (pass1, pass2) pair. side
+        is (extension's rejected leader, rebuild's rejected leader), either
+        None; those that differ from xc0's move are scored side by side with
+        it in one search at PAIR_TIME_MULT of the movetime."""
         pass1_limit, pass2_limit = limits
         elapsed = 0.0
         depths = []
@@ -416,22 +444,26 @@ class SFRescoreThread:
             played_mate = best_mate
             depths.append(depth)
 
-        pair_cp = None
-        if rejected and rejected != xerces_uci:
+        pairs = [None, None]
+        others = [m for m in dict.fromkeys(side or ()) if m and m != xerces_uci]
+        if others:
+            moves = [xerces_uci] + others
             t0 = time.time()
             infos = self.eng.analyse(
                 board, chess.engine.Limit(time=self.movetime_ms * PAIR_TIME_MULT / 1000.0,
                                           depth=self.max_depth),
-                multipv=2,
-                root_moves=[chess.Move.from_uci(m) for m in (xerces_uci, rejected)])
+                multipv=len(moves),
+                root_moves=[chess.Move.from_uci(m) for m in moves])
             elapsed += time.time() - t0
             cps = {str(i['pv'][0]): score_cp_stm_pov(i['score'])
                    for i in infos if i.get('pv')}
-            if xerces_uci in cps and rejected in cps:
-                pair_cp = (cps[xerces_uci], cps[rejected])
+            for j, m in enumerate(side):
+                if m in others and xerces_uci in cps and m in cps:
+                    pairs[j] = (cps[xerces_uci], cps[m])
 
         return {
-            'pair_cp':    pair_cp,    # (xc0's move, rejected leader)
+            'pair_cp':    pairs[0],   # (xc0's move, extension's rejected leader)
+            'rb_pair_cp': pairs[1],   # (xc0's move, rebuild's rejected leader)
             'ply_idx':    ply_idx,
             'white':      board.turn == chess.WHITE,
             'best_uci':   best_uci,
@@ -536,18 +568,18 @@ class SFRescoreThread:
             chain.clear()
 
         for pos in positions:
-            k, board, xerces_uci, tier, rejected = pos
+            k, board, xerces_uci, tier, side = pos
             if board.legal_moves.count() == 1:
                 out[k] = (self.unsearched(k, board, xerces_uci, last, [], "forced")
                           if last is not None else
                           self.search(k, board, xerces_uci, tiers[tier]))
                 continue
             # a rejected leader needs its own score, so it is never skipped
-            if (origin is not None and not rejected and len(chain) < PV_SKIP_MAX
+            if (origin is not None and not side and len(chain) < PV_SKIP_MAX
                     and on_pv(k, xerces_uci)):
                 chain.append(pos)
                 continue
-            r = self.search(k, board, xerces_uci, tiers[tier], rejected)
+            r = self.search(k, board, xerces_uci, tiers[tier], side)
             settle(k, r)
             out[k] = r
             last = r
@@ -1143,8 +1175,8 @@ class Rescorer(object):
                 tier = "busy"
             else:
                 tier = None
-            rejected = (tr.get('ctrl_sum') or {}).get('rejected') or None
-            to_sf_positions.append((i, board_ch.copy(), xerces_uci, tier, rejected))
+            to_sf_positions.append((i, board_ch.copy(), xerces_uci, tier,
+                                    side_moves(tr)))
 
             game_state['ply_states'].append(ply)
             board_ch.push(move_ch)
@@ -1220,6 +1252,7 @@ class Rescorer(object):
             ply['best_depth'] = r.get('best_depth')
             ply['depth']      = r.get('depth')
             ply['pair_cp']    = r.get('pair_cp')
+            ply['rb_pair_cp'] = r.get('rb_pair_cp')
             ply['sf_best_wdl']   = r.get('best_wdl')
             ply['sf_played_wdl'] = r.get('played_wdl')
             ply['resolved']   = True
@@ -1461,14 +1494,21 @@ class Rescorer(object):
 
             eval_trace.append((i, best_abs))
             if 'ctrl_sum' in tr:
-                pair = ply.get('pair_cp')
-                pair_esl = None
-                if pair is not None:
+                # (xc0's move, thrown-away leader) ESL from the side-by-side
+                # search, and on the ply the gain over the leader: TSL, CPL
+                pair_esl = {}
+                for key, gain in (('pair_cp', 'ext_gain'), ('rb_pair_cp', 'rb_gain')):
+                    pair = ply.get(key)
+                    if pair is None:
+                        continue
                     ref = max(best_cp, *pair)
-                    pair_esl = tuple(expected_score_loss(ref, cp) for cp in pair)
+                    pair_esl[key] = tuple(expected_score_loss(ref, cp) for cp in pair)
+                    tr[gain] = (rnd(1000 * (pair_esl[key][1] - pair_esl[key][0]), 2),
+                                int(round(pair[0] - pair[1])))
                 self.ctrl_acc.add_ctrl(tr['ctrl_sum'], tr.get('stop_reason', ''),
                                        tr.get('sims', 0), loss_this, esl, xerces_uci,
-                                       self.config.rescore_esl_blunder, pair_esl)
+                                       self.config.rescore_esl_blunder,
+                                       pair_esl.get('pair_cp'), pair_esl.get('rb_pair_cp'))
             elif tr.get('sel_method') != 'stockfish':
                 # xc0 moves searched without the controller
                 self.ctrl_acc.add_old(tr.get('sims', 0), loss_this, esl,
@@ -1771,8 +1811,7 @@ class Rescorer(object):
                       'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
-                      'xc0_played_mate_distance', 'cache_wdl_checks',
-                      'cache_wdl_writes'):
+                      'xc0_played_mate_distance'):
                 entry[k] = node.get(k)
             # search-controller check-ins, only on games run with ctrl_record
             if 'ctrl' in node:
@@ -1786,15 +1825,18 @@ class Rescorer(object):
                 entry['ctrl_ext'] = cs['ext']
                 entry['ctrl_rej'] = [(m, *(round(x, 4) for x in v))
                                      for m, *v in cs.get('rejections', [])]
+                entry['ctrl_rb'] = cs.get('rb', 0)
+                entry['ctrl_rb_rej'] = cs.get('rb_rejected', '')
+                entry['ctrl_rb_sims'] = cs.get('rb_sims', 0)
+                entry['policy_writes'] = cs.get('policy_writes', 0)
+            # (TSL, CPL) the move played gained over a thrown-away leader
+            for k in ('ext_gain', 'rb_gain'):
+                if k in node:
+                    entry[k] = node[k]
 
             hit = cpl_by_ply.get(i)
             if hit is not None:
                 entry['cpl'], entry['cpl_depth'], entry['esl'] = hit
-            elif (node.get('sel_method') == 'stockfish'
-                  and node.get('xc0_move') == node.get('move_played')):
-                entry['cpl'] = 0
-                entry['cpl_depth'] = None
-                entry['esl'] = 0.0
 
             if reviewable:
                 for k in ('sims', 'time', 'expert_move_time', 'avg_depth', 'max_depth',
@@ -1923,14 +1965,23 @@ class Rescorer(object):
         def line(label, g, share):
             k, sims, tsl, cpl, bl = g
             if not k:
-                return f"{RS}  {label:<9}{'-':>7}{'-':>7}{'-':>7}{'-':>7}{'-':>8}"
-            return (f"{RS}  {label:<9}{share:7.1%}{sims / k:7.0f}{tsl / k:7.2f}"
+                return f"{RS}  {label:<12}{'-':>7}{'-':>7}{'-':>7}{'-':>7}{'-':>8}"
+            return (f"{RS}  {label:<12}{share:7.1%}{sims / k:7.0f}{tsl / k:7.2f}"
                     f"{cpl / k:7.2f}{bl / k:8.2%}")
+
+        def tsl_line(label, same, chg):
+            sk, st = same
+            ck, ct, cr = chg
+            same = st / sk if sk else 0.0
+            chg = ct / ck if ck else 0.0
+            rej = cr / ck if ck else 0.0
+            console.out(f"{RS}  {label:<12}same {same:.2f} | changed {chg:.2f} | "
+                        f"rejected {rej:.2f} | gain {rej - chg:+.2f} ({ck})")
 
         old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
         console.out(f"{RS} controller, all {self.ctrl_games} games since start "
               f"({n} ctrl{old_n} moves)")
-        console.out(f"{RS}  {'stop':<9}{'share':>7}{'sims':>7}{'TSL':>7}{'CPL':>7}{'blund':>8}")
+        console.out(f"{RS}  {'stop':<12}{'share':>7}{'sims':>7}{'TSL':>7}{'CPL':>7}{'blund':>8}")
         for g in CtrlStats.GROUPS[:-1]:
             console.out(line(g, a.groups[g], a.groups[g][0] / n))
         console.out(line("all", a.all, 1.0))
@@ -1944,18 +1995,18 @@ class Rescorer(object):
         n_ext = a.n_ext
         extra = a.ext_extra / n_ext if n_ext else 0.0
         changed = a.ext_changed / n_ext if n_ext else 0.0
-        console.out(f"{RS}  sims     {a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M "
+        n_rb = a.n_rb
+        rb_extra = a.rb_extra / n_rb if n_rb else 0.0
+        rb_changed = a.rb_changed / n_rb if n_rb else 0.0
+        console.out(f"{RS}  {'sims':<12}{a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M "
               f"saved {saved:.1%}{old_txt}")
-        console.out(f"{RS}  extend   {n_ext} ({n_ext / n:.1%})   2+ {a.n_multi} "
+        console.out(f"{RS}  {'extend':<12}{n_ext} ({n_ext / n:.1%})   2+ {a.n_multi} "
               f"({a.n_multi / n:.1%})   {extra:+.0f} sims   changed {changed:.0%}")
-        sk, st = a.ext_same
-        ck, ct, cr = a.ext_chg
-        same = st / sk if sk else 0.0
-        chg = ct / ck if ck else 0.0
-        rej = cr / ck if ck else 0.0
-        console.out(f"{RS}  ext TSL  same {same:.2f} | changed {chg:.2f} | "
-              f"rejected {rej:.2f} | gain {rej - chg:+.2f} ({ck})")
-        console.out(f"{RS}  ctrl     {a.ms / n:.1f} ms/mv   {a.checkins / n:.1f} ci/mv"
+        tsl_line("ext TSL", a.ext_same, a.ext_chg)
+        console.out(f"{RS}  {'rebuild':<12}{n_rb} ({n_rb / n:.1%})   "
+              f"{rb_extra:+.0f} sims   changed {rb_changed:.0%}")
+        tsl_line("rb TSL", a.rb_same, a.rb_chg)
+        console.out(f"{RS}  {'ctrl':<12}{a.ms / n:.1f} ms/mv   {a.checkins / n:.1f} ci/mv"
               f"   stab {a.stab / n:.3f}   qual {a.qual / n:.3f}"
               f"   ties {a.ties / max(1, a.checkins):.2%}")
 

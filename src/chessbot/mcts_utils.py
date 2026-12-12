@@ -280,37 +280,19 @@ class MCTSTree(fasttree):
             return True
 
         if self.es_tripped:
+            # a rejected lock with a rebuild left: start the move over
+            if self.es_stop_reason == "rebuild":
+                self.rebuild_root()
+                self.sims_completed_this_move = 0
+                return False
             self.sim_stop_reason = self.es_stop_reason
             return True
 
         return False
 
     def reset_for_new_move(self):
-        """
-        Resets everything, counts visits from previous trees.
-        """
-
         self.n_moves_played += 1
-
-        existing = 0
-        try:
-            r = self.root()
-            # Prefer the root's own N if available
-            n_root = int(r.N)
-            if n_root > 0:
-                existing = n_root
-            else:
-                # sum child visits if root.N isnt populated
-                rows = self.root_child_visits() or []
-                existing = int(sum([n for (_u, n) in rows]))
-        except Exception as e:
-            print(f"error encountered calculating sims: {e}")
-            existing = 0
-        
-        # carry the existing visit count forward
-        self.sims_completed_this_move = existing
-
-        # standard housekeeping
+        self.sims_completed_this_move = 0
         self._move_started_at = _now()
         self.sim_stop_reason = ""
 
@@ -451,8 +433,7 @@ class ChessGame(object):
         """The search controller runs on xc0's own moves only; an expert's
         turns search to expert_move_sims with it off, and record nothing.
         next_mover: set it for the side about to move, before the tree
-        advances, so the advance (no subtree reuse) and the move's sims
-        budget follow that side's setting."""
+        advances, so the move's sims budget follows that side's setting."""
         expert = self.is_expert_turn() != (next_mover and self.expert is not None)
         on = self.config.ctrl_enable and not expert
         if self.tree.get_params("ctrl_enable")["ctrl_enable"] != on:
@@ -536,7 +517,6 @@ class ChessGame(object):
         # boost- and Qmm-force-decided visits are left out of the policy target
         ucis = [cd.uci for cd in details]
         visits = [max(0, cd.N - cd.boosted_N - cd.forced_N) for cd in details]
-        cwdl_checks, cwdl_writes = self.tree.cache_wdl_stats()
 
         data = {
             "abs_ply": self.board.history_size(),
@@ -559,8 +539,6 @@ class ChessGame(object):
             "sharp_by_depth": list(self.tree.sharp_by_depth()),
             "children_visited": visited_children,
             "total_children": total_children,
-            "cache_wdl_checks": cwdl_checks,
-            "cache_wdl_writes": cwdl_writes,
         }
         # xc0's proven mates, pov_mate convention
         played = next((cd for cd in details if cd.uci == mv), None)

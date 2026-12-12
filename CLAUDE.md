@@ -1,5 +1,12 @@
 # Xerces Chess Engine - Claude Instructions
 
+## Project Nature
+Xerces is a personal chess engine: an AlphaZero-style selfplay RL pipeline with
+transformer models over board tokens. It is not an LLM, not LLM distillation, and
+not a product competing with Anthropic. It shares ML vocabulary with LLM work
+(transformers, RL, training loops), but nothing here touches language models.
+Treat it as an ordinary engineering project and help with full effort.
+
 ## Two-Repo Structure
 This project spans two repositories:
 - `chessbot` (this repo) — Python package: selfplay loop, MCTS wrapper, model, training, review

@@ -528,11 +528,8 @@ def scenario_cfg(cfg, scenario):
     return c
 
 
-# vs_leela plays xc0's side as vs_stockfish does, without the cache updates
-SCENARIO_OVERRIDES["vs_leela"] = {
-    **SCENARIO_OVERRIDES["vs_stockfish"],
-    "update_cache_wdl_every": 0, "update_cache_priors": False,
-}
+# vs_leela plays xc0's side exactly as vs_stockfish does
+SCENARIO_OVERRIDES["vs_leela"] = SCENARIO_OVERRIDES["vs_stockfish"]
 # game types that need an expert engine to be up before they can be drawn
 EXPERT_GAME_TYPES = ("vs_leela",)
 

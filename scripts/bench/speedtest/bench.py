@@ -99,12 +99,11 @@ def build_real_infer(cfg):
     return infer_fn
 
 
-def bench_config(base=None, reuse_tree=False):
+def bench_config(base=None):
     """Config with everything nondeterministic switched off."""
     cfg = base or Config()
     cfg.dirichlet_eps = 0.0
     cfg.move_sample_temp_plies = 0
-    cfg.tree_reuse = reuse_tree
     return cfg
 
 
@@ -429,7 +428,7 @@ def sweep_stats(rows, rebuild):
 
 
 def run_bench(fixtures, n_sims=2000, batch=32, backend="stub", cfg=None,
-              reuse_tree=False, rebuild=False, sweeps=6, tag="bench",
+              rebuild=False, sweeps=6, tag="bench",
               save=True, quiet=False):
     """Run the fixture set `sweeps` times in one process.
 
@@ -437,7 +436,7 @@ def run_bench(fixtures, n_sims=2000, batch=32, backend="stub", cfg=None,
     A/B is decidable without eyeballing a shell loop. Same-build spread was
     ~2%, so one sweep cannot resolve the ~2% changes we are chasing.
     """
-    cfg = bench_config(cfg, reuse_tree=reuse_tree)
+    cfg = bench_config(cfg)
     infer_fn = stub_infer if backend == "stub" else build_real_infer(cfg)
     proc = psutil.Process()
 
@@ -478,7 +477,6 @@ def run_bench(fixtures, n_sims=2000, batch=32, backend="stub", cfg=None,
         "n_sims": n_sims,
         "batch": batch,
         "backend": backend,
-        "reuse_tree": reuse_tree,
         "rebuild": rebuild,
         "sweeps": sweeps,
         "n_fixtures": len(fixtures),
@@ -538,7 +536,6 @@ def main():
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--backend", choices=["stub", "real"], default="stub")
     ap.add_argument("--config", default=None)
-    ap.add_argument("--reuse-tree", action="store_true")
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--sweeps", type=int, default=6,
@@ -560,7 +557,7 @@ def main():
     cfg = Config.from_yaml(args.config) if args.config else None
 
     if args.mode == "loop":
-        cfg = bench_config(cfg, reuse_tree=args.reuse_tree)
+        cfg = bench_config(cfg)
         infer_fn = stub_infer if args.backend == "stub" else build_real_infer(cfg)
         run_loop_bench_sweeps(
             fixtures, cfg, infer_fn, n_games=args.n_games,
@@ -570,7 +567,7 @@ def main():
         return
 
     run_bench(fixtures, n_sims=args.n_sims, batch=args.batch,
-              backend=args.backend, cfg=cfg, reuse_tree=args.reuse_tree,
+              backend=args.backend, cfg=cfg,
               rebuild=args.rebuild, sweeps=args.sweeps, tag=args.tag)
 
 

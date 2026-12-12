@@ -26,11 +26,8 @@ Incremental tuning:
 
 ## Cache as a transposition table: update cached W/D/L (and maybe priors)
 
-- W/D/L: built, in a sampled sweep (`update_cache_wdl_every`). Every N
-  completed backups, at any depth, a node's search W/D/L is EMA'd into its
-  cache entry; only a write from more visits replaces an older one. Cache
-  hits back up the blend; nodes and `root_wdl_nn` keep the raw NN W/D/L.
-  Firing is logged per ply (`cache_wdl_checks` / `cache_wdl_writes`).
+- W/D/L: built and swept (`update_cache_wdl_every` 0 vs 100, ~17k games),
+  a dead heat on TSL, CPL and sims; removed.
 - Priors: a slower schedule (every 200, 400, 800, ...) and EMA (span 8-10),
   possibly only when a KL divergence is detected.
 - Updating priors was tried before and was worse, but that was before the
@@ -110,3 +107,89 @@ Incremental tuning:
 - Left: the raw cache holds full 1858 f32 logits per entry; fp16 or
   legal-move logits only would cut most of it.
 - Measure each change on fixed positions (`pyfastchess/bench`).
+
+### 128 B node (`alignas(64)`, 2 cache lines)
+
+`MCTSNode` is 160 B. Most of the excess is data only the root, its children
+or the whole tree needs. Move it to the tree; nothing is lost.
+
+| Moves to | Fields | Saves |
+|---|---|---|
+| `RootChildStats`, on the tree | `Qema`, `Qdelta_sign`, `last_visit`, `visit_share`, `forced_N`, `boosted_N` | 24 B |
+| Tree constants | `visit_share_span`, `vs_alpha`, `vs_decay` | 12 B |
+| Tree (one pool per tree) | `pool` | 8 B |
+
+- That gives about 116 B after a reorder, with room left under 128.
+- `RootChildStats` is indexed by a `uint8_t root_slot` on the node (0 = not a
+  root child; 218 legal moves at most). It is set when a root child is
+  created.
+- `forced_N` / `boosted_N` are then counted for root children only. Check
+  first that nothing deeper reads them.
+- The tree also owns:
+  - the pristine root board and the player board
+  - root stats and root noise state
+  - the root's NN WDL and each root child's NN WDL, kept so the root never
+    needs a second NN call and the data ships cleanly with training data
+- On tree reuse, a new root's children seed their `RootChildStats` from
+  their nodes, with `Qema` taken from Q. That matches how they are seeded
+  today.
+- Stays on the node:
+  - `proof_move`: `update_bounds` sets it on inner nodes and it goes to
+    MateTT.
+  - `value` (NN WDL), shrunk to 2x f16 W / L with D derived (saves 8 B).
+    Tree reuse needs it to seed the new root children.
+- Mate closeness (NN output), f16, 2 B: `sign(d) / (1 + (|d| / k)^p)`, in
+  [-1, 1]. f16 keeps short mates distinct (M1 / M2 / M3 round apart). Also
+  copied into `RootChildStats` for training data.
+- Spare room if needed later:
+  - the 7 bools packed into one flags byte (+6 B)
+  - `stm_pov` as a flag bit (+4 B)
+  - `cache_misses` as a `u8`, or moved to tree counters
+
+### `expand_with_uniform_priors` becomes `expand`
+
+- A miss leaf gets its children before the NN result only to hold the legal
+  move list (for `build_priors`, the scout and proofs) and to mark the leaf
+  pending (`is_expanded && !children_have_priors` blocks descents).
+- Its uniform priors are never read. `expand` stores the moves and leaves
+  the prior slots at 0 until the NN result fills them.
+
+### 128 B `FlatEntry` (2 cache lines instead of 3)
+
+Today: 28 B header + 40 slots x 4 B (packed move + f16 prior) = 188 B, padded
+to 192.
+
+- **Priors stay f16.**
+- **To explore: slots hold a `u8` index into the legal move list**, not the
+  packed move. `expand_from_cache` already has the list
+  (`terminal_or_legal_moves` runs before the lookup), and movegen order is
+  fixed per position. Slot = `u8` index + f16 prior, 3 B, kept as two
+  arrays for alignment.
+- **Override moves are `u8` indexes too** (saves 5 B).
+- **`tail_mass` is derived** as 1 - sum of stored priors (saves 2 B).
+- **A u16 move-list signature replaces `n_legal` / `n_stored`.**
+  - It is a hash of the legal move list, mixed in movegen order.
+  - `n_legal` comes from the list size and `n_stored` from min(n_legal, K).
+  - A hit must match the 64-bit key and the signature. That checks the
+    moves themselves, not just their count, so a colliding entry can no
+    longer put illegal moves into the tree.
+  - It costs about 40 multiply-XORs per lookup, on a list already in hand.
+- **Search W/D/L for the cache**, as 2x f16 W / L with D derived. `prior_n`
+  doubles as its write weight. uint8 is too coarse: its ~0.004 steps blur
+  the near +-1 differences vscale relies on.
+
+| Field | Bytes |
+|---|---|
+| NN W, L (f16) | 4 |
+| Search W, L (f16) | 4 |
+| NN mate closeness (f16) | 2 |
+| move-list signature, `prior_n` | 4 |
+| Override: 5 indexes + 5 shares | 10 |
+| 34 slots x 3 B | 102 |
+| Total | 126 |
+
+- 34 slots is plenty: runs keeping only the top 16 worked fine. Left-out
+  moves are kept and share the tail mass uniformly, and the search's policy
+  update corrects them.
+- Gain: 1.5x more entries in the same memory, and one less cache line read
+  per hit.

@@ -76,6 +76,13 @@ class Config(object):
     ctrl_q_thresh = 0.98
     ctrl_agree_consec = 2
     ctrl_ext_max = 2            # extensions per move; 0 = locks are never extended
+    # rebuilds per move: a tree's first rejected lock (any lock with
+    # ctrl_rebuild_lock), or a tree still running at ctrl_rebuild_deadline
+    # (0 = no deadline), starts the move over on the cache it left, before any
+    # extension; 0 = never
+    ctrl_ext_rebuilds = 0
+    ctrl_rebuild_deadline = 800
+    ctrl_rebuild_lock = False
     ctrl_ext_sims = 2000        # sims per extension
     ctrl_ext_d_max = 0.9
     ctrl_ext_q0 = 0.7
@@ -169,15 +176,13 @@ class Config(object):
     scout_gate = 0.92
     scout_plies = 0
     scout_limits = {"time": 50, "nodes": None}
-    # every N completed backups a node's search WDL is EMA'd into its cache
-    # entry, which later trees back up in place of the NN WDL (0 = off)
-    update_cache_wdl_every = 0
-    update_cache_wdl_ema_span = 4
-    # a node whose most-visited move differs from its top raw prior writes its
-    # top-4 visit shares to its cache entry; later expansions blend toward them
-    update_cache_priors = False
+    # a node whose most-visited move differs from its top raw prior, or whose
+    # visit shares stray far from its raw priors, writes the visit shares of
+    # its most-deviating moves to its cache entry; later expansions blend
+    # toward them. Check-ins at S, 2S, 4S and, from S on, every 100 to 1000,
+    # every 200 to 2000 and every 400 after; 0 = off
+    cache_priors_start = 0
     # tree mechanics
-    tree_reuse = True
     tree_descent_cap = 1000     # descents per collect call; 0 = no cap
     tree_resort_thresholds = [250, 1500, 5000]
     # randomness. dirichlet_eps = 0 turns root noise off;

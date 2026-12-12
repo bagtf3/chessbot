@@ -61,7 +61,7 @@ c_puct keeps its scalar-or-dict form.
 ## Cache policy
 
 The NN caches (`raw_policy_cache`, `priors_cache`) are per worker process.
-Trees are always fresh per position (`reuse_tree` off).
+Trees are always fresh per position.
 
 ## Corpus
 

@@ -41,7 +41,7 @@ a crash mid-run does not lose the whole thing.
 per-node board copying (perf_review Part 3) is worth touching.
 
 `--rebuild` additionally advances the root on a cache-warm tree and re-times
-reaching the same sim count. Under `reuse_tree: false` the rebuild path is
+reaching the same sim count. Every move starts a fresh tree, so the rebuild path is
 the hot path, so that number is the one Phases 1-2 actually move.
 
 ## Determinism

@@ -3,20 +3,17 @@
 
 PT eager and ORT+TensorRT fp16 speed tests for xc0h policy+value models.
 
-Models (CONV_MODELS, built from model.VARIANTS):
-  m13-7-8c8t-d256   -- prod: build_pt_expandy_swiglu
-  m137sm_8c8t_d256  -- prod with the 4 FF blocks as FFN_SM (grouped softmax
-                       activation, 64 groups of 16)
-  m137smg_8c8t_d256 -- m137sm with the 4 SwiGLU blocks as SwiGLU_SM (grouped
-                       softmax gate x up, scaled by the group width)
-  m137f_8c8t_d256_d512 -- build_pt_m137_franken: 64 tokens only, 6 smolgen tx
-                       blocks at 256 then 2 at 512, split from / to policy,
-                       gated spatial WDL, no smartgate
-  m137f_8c8t_4d256_4d512 -- same, 4 smolgen tx blocks at 256 then 4 at 512
-  m137f_4c8t_4d256_4d512 -- 2 plain + 2 gated convs, 4 smolgen FF tx blocks at
-                       256 then 4 SwiGLU at 512
-  m137f_4g_6d256_4d512 -- 4 end-split gated convs, 6 smolgen FF tx blocks at
-                       256 then 4 SwiGLU at 512
+Models (CONV_MODELS): model.VARIANTS names, each on its cfg "encoding".
+  m13-7-8c8t-d256          -- prod, xc0h
+  m137f_*, m137s_*         -- build_pt_m137_franken: 64 tokens, smolgen
+                              tx blocks, split from / to policy, gated
+                              spatial WDL + tanh MCH, no smartgate; m137s
+                              stays at 256 (head_proj)
+PT eager runs too but only ORT TRT goes in the summary table.
+Encodings, fed in their smallest working dtype:
+  xc0h     -- int32 (B, 393): history tokens, rep, castling, stm, hmc
+  xc0ha    -- uint8 (B, 1161): the xc0h row then 12x64 attack counts
+  xc0-bpa  -- uint8 (B, 1349): byte-packed piece bit planes, attack counts, meta
 
 Flags:
   --dry-run              Build models, print param counts + shape checks, skip speed test
@@ -36,7 +33,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import math
-from chessbot.model import VARIANTS, build_pt_expandy_swiglu, build_pt_m137_franken
+from chessbot.model import VARIANTS, PT_BUILDERS, ATTACK_WIDTH, encoding_width
 
 SEQ_LEN    = 64
 ENC_VOCAB  = 21
@@ -44,34 +41,32 @@ POLICY_DIM = 4288
 
 N_WARMUP = 50
 N_ITERS  = 100
+SEED     = 0
 
 TRT_CACHE    = os.path.join(os.path.expanduser("~"), ".cache", "conv_chess_trt", "speed_test_cache")
 CSV_RESULTS  = os.path.join(TRT_CACHE, "speed_results.csv")
 
 DEFAULT_BATCH_SIZES = [16, 32, 64, 256]
 
-# flat width of board.history_tokens(K): K*64 slim tokens + K rep flags
-# + castling + stm + hmc. Matches random_xc0h_tokens.
-XC0H_IN_LEN = 6 * 64 + 6 + 3
-
-# (label, builder, cfg, onnx stem) -- all take the xc0h K=6 input and emit
-# the same 1858/3 heads, so one loop covers them.
-CONV_MODELS = [
-    ("m13-7-8c8t-d256",  build_pt_expandy_swiglu, VARIANTS["m13-7-8c8t-d256"],
-     "m137_8c8t_d256"),
-    ("m137sm_8c8t_d256", build_pt_expandy_swiglu, VARIANTS["m137sm_8c8t_d256"],
-     "m137sm_8c8t_d256"),
-    ("m137smg_8c8t_d256", build_pt_expandy_swiglu, VARIANTS["m137smg_8c8t_d256"],
-     "m137smg_8c8t_d256"),
-    ("m137f_8c8t_d256_d512", build_pt_m137_franken,
-     VARIANTS["m137f_8c8t_d256_d512"], "m137f_8c8t_d256_d512"),
-    ("m137f_8c8t_4d256_4d512", build_pt_m137_franken,
-     VARIANTS["m137f_8c8t_4d256_4d512"], "m137f_8c8t_4d256_4d512"),
-    ("m137f_4c8t_4d256_4d512", build_pt_m137_franken,
-     VARIANTS["m137f_4c8t_4d256_4d512"], "m137f_4c8t_4d256_4d512"),
-    ("m137f_4g_6d256_4d512", build_pt_m137_franken,
-     VARIANTS["m137f_4g_6d256_4d512"], "m137f_4g_6d256_4d512"),
+MODEL_NAMES = [
+    "m13-7-8c8t-d256",
+    "m137s_8c8t_d256_smolgen",
+    "m137s_4g10t_d256s",
+    "m137f_4g_8d256_2d512s",
+    "m12t_10d256_2d512s",
 ]
+# pyfastchess leaf rows are uint8; xc0h tokens go in as int32
+ENC_DTYPES = {"xc0h": np.int32, "xc0ha": np.uint8, "xc0-bpa": np.uint8}
+
+# (label, builder, cfg, onnx stem, input dtype) -- all emit 1858/3 heads
+# (m137f adds a 1-wide MCH), so one loop covers them.
+CONV_MODELS = []
+for name in MODEL_NAMES:
+    enc = VARIANTS[name].get("encoding", "xc0h")
+    dt = ENC_DTYPES[enc]
+    tag = f"{enc}-{np.dtype(dt).name}"
+    CONV_MODELS.append((f"{name} {tag}", PT_BUILDERS[name], VARIANTS[name],
+                        f"{name}_{tag}", dt))
 
 # rough targets from the design spec; reported alongside the real count
 EXPECTED_PARAMS = {}
@@ -84,7 +79,8 @@ def parse_args():
     )
     p.add_argument("--dry-run",       action="store_true")
     p.add_argument("--clear-cache",   nargs="?", const="soft", default=None,
-                   metavar="hard", help="Clear engine/ONNX cache (bare) or everything incl. CSV (hard)")
+                   choices=["soft", "all"], metavar="all",
+                   help="Delete .engine/.onnx files (bare) or everything incl. CSV (all)")
     p.add_argument("--skip-trt",      action="store_true")
     p.add_argument("--skip-convpure", action="store_true", default=False)
     p.add_argument("--batch-sizes",   nargs="+", type=int, default=DEFAULT_BATCH_SIZES, metavar="B")
@@ -127,6 +123,28 @@ def random_xc0h_tokens(batch_size, K):
     out[:, K * 64 + K + 1]    = np.random.randint(0, 2, batch_size)
     out[:, K * 64 + K + 2]    = np.random.randint(0, 100, batch_size)
     return out
+
+
+def random_xc0ha_row(batch_size, K):
+    """(B, K*65+3+768): the xc0h row then attack counts."""
+    atk = np.random.randint(0, 4, (batch_size, ATTACK_WIDTH))
+    return np.concatenate([random_xc0h_tokens(batch_size, K), atk], axis=1)
+
+
+def random_xc0bpa_row(batch_size, K):
+    """(B, K*96+768+5), pyfastchess xc0-bpa layout: packed bit planes, attack
+    counts, hmc, ep square (64 = none), rep/stm bits, castling, frames present."""
+    P = K * 96
+    out = np.zeros((batch_size, P + ATTACK_WIDTH + 5), dtype=np.uint8)
+    out[:, :P] = np.random.randint(0, 256, (batch_size, P))
+    out[:, P:P + ATTACK_WIDTH] = np.random.randint(0, 4, (batch_size, ATTACK_WIDTH))
+    for i, hi in enumerate((100, 65, 1 << (K + 1), 16, 1 << (K - 1))):
+        out[:, P + ATTACK_WIDTH + i] = np.random.randint(0, hi, batch_size)
+    return out
+
+
+INPUT_FNS = {"xc0h": random_xc0h_tokens, "xc0ha": random_xc0ha_row,
+             "xc0-bpa": random_xc0bpa_row}
 
 
 def load_results_csv():
@@ -246,58 +264,57 @@ def make_pt_eager_infer(model, device, is_lc0=False):
                 x[:, 109] /= 99.0
                 x = x.half()
             else:
-                x = torch.from_numpy(enc_np).long().to(device)
-            p, v = model(x)
-            return p.float().cpu().numpy(), v.float().cpu().numpy()
+                x = torch.from_numpy(enc_np).to(device)
+            return tuple(o.float().cpu().numpy() for o in model(x))
 
     return infer
 
 
 POLICY_1858 = 1858
+OUTPUT_NAMES = ["policy_logits", "value_out", "mch_out"]
+OUTPUT_WIDTHS = [POLICY_1858, 3, 1]
 
 
 def verify_outputs(model, device, label, batch=4, input_fn=None):
     """Forward a small batch and check the head shapes.
 
-    Returns (ok, policy_np, value_np, enc_np) so the caller can reuse the same
-    inputs for the PT-vs-export comparison.
+    Returns (ok, outs_np, enc_np) so the caller can reuse the same inputs for
+    the PT-vs-export comparison.
     """
     input_fn = input_fn or random_tokens
     enc_np = input_fn(batch)
     m = model.half().to(device).eval()
     with torch.no_grad():
-        p, v = m(torch.from_numpy(enc_np).long().to(device))
-    p_np = p.float().cpu().numpy()
-    v_np = v.float().cpu().numpy()
+        outs = m(torch.from_numpy(enc_np).to(device))
+    outs_np = [o.float().cpu().numpy() for o in outs]
 
     ok = True
-    if p_np.shape != (batch, POLICY_1858):
-        print(f"  [SHAPE] {label}: policy {p_np.shape}, expected {(batch, POLICY_1858)}")
-        ok = False
-    if v_np.shape != (batch, 3):
-        print(f"  [SHAPE] {label}: value {v_np.shape}, expected {(batch, 3)}")
-        ok = False
-    if not (np.isfinite(p_np).all() and np.isfinite(v_np).all()):
+    for name, width, o in zip(OUTPUT_NAMES, OUTPUT_WIDTHS, outs_np):
+        if o.shape != (batch, width):
+            print(f"  [SHAPE] {label}: {name} {o.shape}, expected {(batch, width)}")
+            ok = False
+    if not all(np.isfinite(o).all() for o in outs_np):
         print(f"  [NAN] {label}: non-finite outputs")
         ok = False
     if ok:
-        print(f"  shapes ok: policy {p_np.shape}  value {v_np.shape}  (finite)")
-    return ok, p_np, v_np, enc_np
+        shapes = "  ".join(f"{n} {o.shape}" for n, o in zip(OUTPUT_NAMES, outs_np))
+        print(f"  shapes ok: {shapes}  (finite)")
+    return ok, outs_np, enc_np
 
 
-def compare_pt_vs_export(pt_policy, pt_value, infer_fn, enc_np, label):
+def compare_pt_vs_export(pt_outs, infer_fn, enc_np, label):
     """Max/mean absolute difference between the eager and exported paths."""
     try:
-        ep, ev = infer_fn(enc_np)
+        e_outs = infer_fn(enc_np)
     except Exception as e:
         print(f"  [ERROR] {label} export comparison: {e}")
         return None
-    dp = np.abs(ep - pt_policy)
-    dv = np.abs(ev - pt_value)
-    print(f"  PT vs export  policy: max {dp.max():.4e}  mean {dp.mean():.4e}")
-    print(f"                value : max {dv.max():.4e}  mean {dv.mean():.4e}")
-    return {"policy_max": float(dp.max()), "policy_mean": float(dp.mean()),
-            "value_max": float(dv.max()), "value_mean": float(dv.mean())}
+    out = {}
+    for name, po, eo in zip(OUTPUT_NAMES, pt_outs, e_outs):
+        d = np.abs(eo - po)
+        print(f"  PT vs export  {name:<13}: max {d.max():.4e}  mean {d.mean():.4e}")
+        out[f"{name}_max"], out[f"{name}_mean"] = float(d.max()), float(d.mean())
+    return out
 
 
 def export_to_onnx(model, device, onnx_path, dummy=None):
@@ -311,15 +328,15 @@ def export_to_onnx(model, device, onnx_path, dummy=None):
     else:
         dummy = dummy.to(device)
     with torch.no_grad():
-        model(dummy)
+        names = OUTPUT_NAMES[:len(model(dummy))]
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', message='Constant folding in symbolic shape inference')
         torch.onnx.export(
             model, dummy, onnx_path,
             opset_version=18,
             input_names=["enc_in"],
-            output_names=["policy_logits", "value_out"],
-            dynamic_axes={"enc_in": {0: "batch"}, "policy_logits": {0: "batch"}, "value_out": {0: "batch"}},
+            output_names=names,
+            dynamic_axes={n: {0: "batch"} for n in ["enc_in"] + names},
             do_constant_folding=False,
         )
     proto = onnx.load(onnx_path)
@@ -455,14 +472,12 @@ def main():
 
     if args.clear_cache:
         if os.path.exists(TRT_CACHE):
-            if args.clear_cache == "hard":
+            if args.clear_cache == "all":
                 shutil.rmtree(TRT_CACHE)
             else:
                 for fname in os.listdir(TRT_CACHE):
-                    if fname != os.path.basename(CSV_RESULTS):
-                        fpath = os.path.join(TRT_CACHE, fname)
-                        if os.path.isfile(fpath):
-                            os.remove(fpath)
+                    if fname.endswith((".engine", ".onnx")):
+                        os.remove(os.path.join(TRT_CACHE, fname))
             print(f"Cleared cache ({args.clear_cache}): {TRT_CACHE}")
     os.makedirs(TRT_CACHE, exist_ok=True)
 
@@ -480,12 +495,15 @@ def main():
         save_results_csv(lbl, params, result)
         return result
 
-    # everything in CONV_MODELS: same xc0h stem, same 1858/3 output, so one
-    # loop covers them all
+    # everything in CONV_MODELS: same xc0h stem, same 1858/3 heads (plus MCH
+    # on m137f), so one loop covers them all
     if not args.skip_convpure:
-        for label, builder, cfg, stem in CONV_MODELS:
+        for label, builder, cfg, stem, in_dtype in CONV_MODELS:
             print(f"\n{'='*60}")
             print(f"  {label}")
+            # same seed for the eager and export builds, so the PT vs export
+            # check compares identical weights
+            torch.manual_seed(SEED)
             model = builder(cfg)
             params = sum(q.numel() for q in model.parameters())
             trainable = sum(q.numel() for q in model.parameters() if q.requires_grad)
@@ -496,8 +514,10 @@ def main():
                 print(f"  spec estimate: ~{exp:,}  "
                       f"(delta {params - exp:+,}, {100.0 * (params - exp) / exp:+.2f}%)")
 
-            conv_input_fn = lambda b: random_xc0h_tokens(b, cfg["xc0h_K"])
-            ok, pt_p, pt_v, enc_np = verify_outputs(
+            gen = INPUT_FNS[cfg.get("encoding", "xc0h")]
+            conv_input_fn = lambda b: gen(b, cfg["xc0h_K"]).astype(in_dtype)
+            width = encoding_width(cfg)
+            ok, pt_outs, enc_np = verify_outputs(
                 model, device, label, input_fn=conv_input_fn)
             if not ok:
                 print(f"  [SKIP] {label}: output verification failed")
@@ -525,15 +545,15 @@ def main():
                 lbl = f"{label}  ORT TRT"
                 onnx_path = os.path.join(TRT_CACHE, f"{stem}_{params}.onnx")
                 if not os.path.exists(onnx_path):
-                    dummy = torch.zeros(
-                        1, XC0H_IN_LEN, dtype=torch.long, device=device)
+                    dummy = torch.from_numpy(conv_input_fn(1))
+                    torch.manual_seed(SEED)
                     export_to_onnx(builder(cfg), device, onnx_path, dummy=dummy)
                 else:
                     print(f"  [TRT] ONNX cached: {onnx_path}")
                 trt_fn, trt_sess = make_trt_infer(
                     onnx_path, TRT_CACHE, max_bs=max(bs),
-                    input_shape=str(XC0H_IN_LEN))
-                compare_pt_vs_export(pt_p, pt_v, trt_fn, enc_np, label)
+                    input_shape=str(width), preprocess_fn=lambda x: x)
+                compare_pt_vs_export(pt_outs, trt_fn, enc_np, label)
                 all_results[lbl] = run_or_cached(
                     lbl, trt_fn, params, input_fn=conv_input_fn)
                 del trt_sess; gc.collect()
@@ -544,7 +564,8 @@ def main():
         print("\n  Dry run complete.")
         return
 
-    print_summary_table(all_results, bs)
+    print_summary_table(
+        {k: v for k, v in all_results.items() if "PT eager" not in k}, bs)
     print("\nDone.")
 
 

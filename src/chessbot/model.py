@@ -100,30 +100,90 @@ VARIANTS: dict[str, dict] = {
         n_plain=2, n_gated=6, n_ffnsm=4, n_swiglusm=4, attn_gate=True, prelu=True,
     ),
     "m137s_8c8t_d256_smolgen": dict(
-        conv_filters=256, num_heads=8, ff_dim=1024, xc0h_K=6,
-        n_plain=2, n_gated=6, n_ff=4, n_swiglu=4, attn_gate=True, prelu=True,
-        smolgen=True,
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=2, n_gated=6, n_ff=0, n_swiglu=8, n_wide=0, head_proj=True,
+        prelu=True,
     ),
     "m137f_8c8t_d256_d512": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
         n_plain=2, n_gated=6, n_ff=4, n_swiglu=2, n_wide=2, prelu=True,
     ),
     "m137f_8c8t_4d256_4d512": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
         n_plain=2, n_gated=6, n_ff=3, n_swiglu=1, n_wide=4, prelu=True,
     ),
     "m137f_8c8t_5d256_3d512": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
         n_plain=2, n_gated=6, n_ff=4, n_swiglu=1, n_wide=3, prelu=True,
     ),
     "m137f_4c8t_4d256_4d512": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
         n_plain=2, n_gated=2, n_ff=4, n_swiglu=0, n_wide=4, prelu=True,
     ),
     "m137f_4g_6d256_4d512": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
         n_plain=0, n_gated=4, end_split=True, n_ff=6, n_swiglu=0, n_wide=4,
         prelu=True,
+    ),
+    "m137f_2g_4d256_4d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=2, end_split=True, n_ff=4, n_swiglu=0, n_wide=4,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m137f_2g_6d256_4d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=2, end_split=True, n_ff=6, n_swiglu=0, n_wide=4,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m137f_4g_8d256_2d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=4, end_split=True, n_ff=6, n_swiglu=2, n_wide=2,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m137f_4g8t_4d256_4d512": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=4, end_split=True, n_ff=4, n_swiglu=0, n_wide=4,
+        prelu=True,
+    ),
+    "m137f_4g_4d256_4d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=4, end_split=True, n_ff=4, n_swiglu=0, n_wide=4,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m12t_10d256_2d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=0, n_ff=6, n_swiglu=4, n_wide=2,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m137s_4g10t_d256s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=4, end_split=True, n_ff=0, n_swiglu=10, n_wide=0,
+        prelu=True,
+    ),
+    "m137f_2g_2d256_6d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=2, end_split=True, n_ff=2, n_swiglu=0, n_wide=6,
+        wide_smolgen=True, prelu=True,
+    ),
+    "m137f_2g_8d512s": dict(
+        conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=2, end_split=True, n_ff=0, n_swiglu=0, n_wide=8,
+        wide_smolgen=True, prelu=True,
     ),
 }
 
@@ -1630,19 +1690,80 @@ XC0H_VOCAB = 15   # 0=empty, 1-6 us P/N/B/R/Q/K, 7-12 them P/N/B/R/Q/K, 13=EP, 1
 XC0H_DEMB  = 18
 
 
-def attach_xc0h_stem(m, CF, K, norm_type="layernorm"):
-    """Attach the xc0h history-token stem (input (B, K*64+K+3)) onto `m`; pair
-    with xc0h_stem_forward. norm_type ("layernorm", "rms", "l1", "l1p5")
-    changes xc0h_proj_ln's state dict keys."""
-    import torch
+ATTACK_WIDTH = 12 * 64   # pyfastchess attack_counts: us P..K, them P..K per square
+ATK_SCALE_INIT = 0.25
+
+
+def make_stem_norm(norm_type, dim):
     import torch.nn as nn
 
     norms = {"layernorm": nn.LayerNorm, "rms": make_rms1d, "l1": make_l1norm,
              "l1p5": make_l1p5norm}
     if norm_type not in norms:
         raise ValueError(f"norm_type must be one of {sorted(norms)}, got {norm_type!r}")
+    return norms[norm_type](dim)
 
-    in_ch = K * XC0H_DEMB + K + 3      # frames + rep + castle + stm + hmc
+
+def encoding_width(cfg):
+    """Flat input row width for cfg's encoding (xc0h | xc0ha | xc0-bpa)."""
+    enc, K = cfg.get("encoding", "xc0h"), cfg["xc0h_K"]
+    return {"xc0h": K * 65 + 3, "xc0ha": K * 65 + 3 + ATTACK_WIDTH,
+            "xc0-bpa": K * 96 + ATTACK_WIDTH + 5}[enc]
+
+
+def unpack_bits(x, bit_scale):
+    """All 8 bits of x (float tensor of integers in [0, 255]) as 0/1 on a new
+    last dim, bit 0 first; bit_scale is the [8] buffer of 2**-i. Floor only, so
+    it exports to TRT without bitwise ops, and is exact in fp16."""
+    import torch
+
+    y = x.unsqueeze(-1) * bit_scale
+    return torch.floor(y) - 2 * torch.floor(y * 0.5)
+
+
+def attach_spatial_planes(m):
+    """4 spatial planes (ones, checkerboard, rank, file), each with a free
+    learnable scale; appended after the stem norm so LN can't destroy them."""
+    import torch
+    import torch.nn as nn
+
+    m.xc0h_ones_scale    = nn.Parameter(torch.tensor(1.0))
+    m.xc0h_checker_scale = nn.Parameter(torch.tensor(1.0))
+    m.xc0h_rank_scale    = nn.Parameter(torch.tensor(1.0))
+    m.xc0h_file_scale    = nn.Parameter(torch.tensor(1.0))
+
+    sqs = torch.arange(64).float()
+    ranks_sq = sqs // 8
+    files_sq = sqs % 8
+    m.register_buffer("xc0h_spatial", torch.stack([
+        torch.ones(64),
+        ((ranks_sq + files_sq) % 2) * 2 - 1,
+        ranks_sq / 7.0 * 2 - 1,
+        files_sq / 7.0 * 2 - 1,
+    ], dim=-1).unsqueeze(0))                                        # [1, 64, 4]
+
+
+def spatial_stem_out(m, projected, CF):
+    """[B, 64, CF-4] -> spatial planes appended -> (B, CF, 8, 8)."""
+    import torch
+
+    B = projected.shape[0]
+    scales  = torch.stack([m.xc0h_ones_scale, m.xc0h_checker_scale,
+                           m.xc0h_rank_scale, m.xc0h_file_scale])
+    spatial = m.xc0h_spatial.to(projected.dtype).expand(B, -1, -1) * scales  # [B, 64, 4]
+    x = torch.cat([projected, spatial], dim=-1)                          # [B, 64, CF]
+    return x.reshape(B, 8, 8, CF).permute(0, 3, 1, 2).contiguous()       # [B, CF, 8, 8]
+
+
+def attach_xc0h_stem(m, CF, K, norm_type="layernorm", n_extra=0):
+    """Attach the xc0h history-token stem (input (B, K*64+K+3)) onto `m`; pair
+    with xc0h_stem_forward. norm_type ("layernorm", "rms", "l1", "l1p5")
+    changes xc0h_proj_ln's state dict keys. n_extra widens the projection
+    for per-square features passed to xc0h_stem_forward as `extra`."""
+    import torch
+    import torch.nn as nn
+
+    in_ch = K * XC0H_DEMB + K + 3 + n_extra   # frames + rep + castle + stm + hmc
     m.xc0h_tok_emb = nn.Embedding(XC0H_VOCAB, XC0H_DEMB)
     with torch.no_grad():
         d = XC0H_DEMB
@@ -1678,30 +1799,18 @@ def attach_xc0h_stem(m, CF, K, norm_type="layernorm"):
     # values. Each gets its own learnable scale so convs can attenuate any
     # plane toward zero if the geometry isn't useful.
     m.xc0h_proj    = nn.Linear(in_ch, CF - 4)
-    m.xc0h_proj_ln = norms[norm_type](CF - 4)
+    m.xc0h_proj_ln = make_stem_norm(norm_type, CF - 4)
 
-    # free learnable scales (init 1.0): 3 for rep/stm/hmc, 4 for spatial planes
+    # free learnable scales (init 1.0) for rep/stm/hmc
     m.xc0h_rep_scale     = nn.Parameter(torch.tensor(1.0))
     m.xc0h_stm_scale     = nn.Parameter(torch.tensor(1.0))
     m.xc0h_hmc_scale     = nn.Parameter(torch.tensor(1.0))
-    m.xc0h_ones_scale    = nn.Parameter(torch.tensor(1.0))
-    m.xc0h_checker_scale = nn.Parameter(torch.tensor(1.0))
-    m.xc0h_rank_scale    = nn.Parameter(torch.tensor(1.0))
-    m.xc0h_file_scale    = nn.Parameter(torch.tensor(1.0))
-
-    sqs = torch.arange(64).float()
-    ranks_sq = sqs // 8
-    files_sq = sqs % 8
-    m.register_buffer("xc0h_spatial", torch.stack([
-        torch.ones(64),
-        ((ranks_sq + files_sq) % 2) * 2 - 1,
-        ranks_sq / 7.0 * 2 - 1,
-        files_sq / 7.0 * 2 - 1,
-    ], dim=-1).unsqueeze(0))                                        # [1, 64, 4]
+    attach_spatial_planes(m)
 
 
-def xc0h_stem_forward(m, x_in, CF, K):
-    """Run the stem attached by attach_xc0h_stem. Returns (B, CF, 8, 8)."""
+def xc0h_stem_forward(m, x_in, CF, K, extra=None):
+    """Run the stem attached by attach_xc0h_stem; `extra` [B, 64, n_extra] is
+    concatenated before the projection. Returns (B, CF, 8, 8)."""
     import torch
 
     B = x_in.shape[0]
@@ -1727,14 +1836,86 @@ def xc0h_stem_forward(m, x_in, CF, K):
     stm_plane  = (stm * 2.0 - 1.0).view(B, 1, 1).expand(B, 64, 1) * m.xc0h_stm_scale
     hmc_plane  = (hmc / 99.0 * 2.0 - 1.0).view(B, 1, 1).expand(B, 64, 1) * m.xc0h_hmc_scale
 
-    fused = torch.cat(
-        [tok_emb, rep_planes, cast_plane, stm_plane, hmc_plane], dim=-1)  # [B,64,in_ch]
+    parts = [tok_emb, rep_planes, cast_plane, stm_plane, hmc_plane]
+    if extra is not None:
+        parts.append(extra)
+    fused = torch.cat(parts, dim=-1)                                     # [B,64,in_ch]
     projected = m.xc0h_proj_ln(m.xc0h_proj(fused))                      # [B, 64, CF-4]
-    scales  = torch.stack([m.xc0h_ones_scale, m.xc0h_checker_scale,
-                           m.xc0h_rank_scale, m.xc0h_file_scale])
-    spatial = m.xc0h_spatial.to(projected.dtype).expand(B, -1, -1) * scales  # [B, 64, 4]
-    x = torch.cat([projected, spatial], dim=-1)                          # [B, 64, CF]
-    return x.reshape(B, 8, 8, CF).permute(0, 3, 1, 2).contiguous()       # [B, CF, 8, 8]
+    return spatial_stem_out(m, projected, CF)
+
+
+def attach_xc0bpa_stem(m, CF, K, norm_type="layernorm"):
+    """Attach the xc0-bpa stem (uint8 input (B, K*96 + 768 + 5), layout in
+    pyfastchess backend.hpp). Per square: K*12 piece bits, 12 attack counts,
+    an ep flag, and the broadcast rep / stm / hmc / castling / frame-present
+    values. Pair with xc0bpa_stem_forward."""
+    import torch
+    import torch.nn as nn
+
+    in_ch = K * 12 + 12 + 1 + K + 1 + 1 + 4 + (K - 1)
+    m.xc0bpa_proj    = nn.Linear(in_ch, CF - 4)
+    m.xc0bpa_proj_ln = make_stem_norm(norm_type, CF - 4)
+    m.atk_scale   = nn.Parameter(torch.tensor(ATK_SCALE_INIT))
+    m.register_buffer("xc0bpa_sq", torch.arange(64).float().unsqueeze(0), persistent=False)
+    m.register_buffer(
+        "bit_scale", torch.tensor([2.0 ** -i for i in range(8)]), persistent=False)
+    attach_spatial_planes(m)
+
+
+def xc0bpa_stem_forward(m, x_in, CF, K):
+    """Run the stem attached by attach_xc0bpa_stem. Returns (B, CF, 8, 8)."""
+    import torch
+
+    B = x_in.shape[0]
+    dtype = m.xc0bpa_proj.weight.dtype
+    x = x_in.to(dtype)                       # uint8 -> float is the cast TRT takes
+    P = K * 96
+    bs = m.bit_scale
+    planes = unpack_bits(x[:, :P].view(B, K * 12, 8), bs)               # [B, K*12, r, f]
+    planes = planes.view(B, K * 12, 64).transpose(1, 2)                 # [B, 64, K*12]
+    atk = x[:, P:P + ATTACK_WIDTH].view(B, 12, 64).transpose(1, 2) * m.atk_scale
+    meta = x[:, P + ATTACK_WIDTH:]
+    ep = (meta[:, 1:2] == m.xc0bpa_sq.to(dtype)).to(dtype).unsqueeze(-1)  # [B, 64, 1]
+    glob = torch.cat([
+        unpack_bits(meta[:, 2], bs)[:, :K + 1],                         # rep x K, stm
+        meta[:, 0:1] / 99.0 * 2.0 - 1.0,                                # hmc
+        unpack_bits(meta[:, 3], bs)[:, :4],                             # castling
+        unpack_bits(meta[:, 4], bs)[:, :K - 1],                         # frames present
+    ], dim=-1).unsqueeze(1).expand(B, 64, -1)
+    fused = torch.cat([planes, atk, ep, glob], dim=-1)                  # [B, 64, in_ch]
+    return spatial_stem_out(m, m.xc0bpa_proj_ln(m.xc0bpa_proj(fused)), CF)
+
+
+def attach_stem(m, CF, cfg, norm_type="layernorm"):
+    """Input stem for cfg["encoding"] (xc0h default, xc0ha, xc0-bpa); pair with
+    stem_forward. xc0ha is xc0h plus attack counts, both read from one uint8
+    row; xc0h takes int tokens."""
+    import torch
+    import torch.nn as nn
+
+    enc, K = cfg.get("encoding", "xc0h"), cfg["xc0h_K"]
+    if enc == "xc0h":
+        attach_xc0h_stem(m, CF, K, norm_type)
+    elif enc == "xc0ha":
+        attach_xc0h_stem(m, CF, K, norm_type, n_extra=12)
+        m.atk_scale = nn.Parameter(torch.tensor(ATK_SCALE_INIT))
+    elif enc == "xc0-bpa":
+        attach_xc0bpa_stem(m, CF, K, norm_type)
+    else:
+        raise ValueError(f"unknown encoding {enc!r}")
+
+
+def stem_forward(m, x_in, CF, cfg):
+    enc, K = cfg.get("encoding", "xc0h"), cfg["xc0h_K"]
+    if enc == "xc0h":
+        return xc0h_stem_forward(m, x_in, CF, K)
+    if enc == "xc0-bpa":
+        return xc0bpa_stem_forward(m, x_in, CF, K)
+    B = x_in.shape[0]
+    H = K * 65 + 3
+    x = x_in.to(m.xc0h_tok_emb.weight.dtype)  # uint8 -> float is the cast TRT takes
+    atk = x[:, H:].view(B, 12, 64).transpose(1, 2) * m.atk_scale
+    return xc0h_stem_forward(m, x[:, :H].int(), CF, K, extra=atk)
 
 
 def attach_value_branch(m, D, block_fn, vd=256, heads=8, ff_mult=2):
@@ -2187,7 +2368,6 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
     if norm not in norms:
         raise ValueError(f"norm must be one of {sorted(norms)}, got {norm!r}")
     make_norm = norms[norm]
-    XC0H_K    = cfg["xc0h_K"]
     PDH, POLICY_HEADS = 256, 4
     GATE_D, SMARTGATE_H = 2 * D, 1024
     GATE_MAX = 12.0          # gate_scale held in [0, GATE_MAX]
@@ -2532,7 +2712,7 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
     class M(nn.Module):
         def __init__(self):
             super().__init__()
-            attach_xc0h_stem(self, D, XC0H_K, norm_type=norm)
+            attach_stem(self, D, cfg, norm_type=norm)
             self.convs = nn.ModuleList(
                 [ConvBlock() for _ in range(n_plain)]
                 + [ExpandyConvBlock() for _ in range(n_expandy)]
@@ -2594,7 +2774,7 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
 
         def forward(self, x_in):
             B = x_in.shape[0]
-            x = xc0h_stem_forward(self, x_in, D, XC0H_K)
+            x = stem_forward(self, x_in, D, cfg)
             for blk in self.convs:
                 x = blk(x)
             board = x.permute(0, 2, 3, 1).reshape(B, SEQ_LEN, D)
@@ -2697,18 +2877,21 @@ def build_pt_expandy_swiglu(cfg: dict, log_params: bool = False):
 
 
 def build_pt_m137_franken(cfg: dict, log_params: bool = False):
-    """m137f: xc0h stem -> plain + gated-expandy convs at D (end_split selects
-    the GLU-on-output gated block) -> add pos -> 64
-    tokens only: n_ff FF then n_swiglu SwiGLU blocks at D with smolgen, the
-    last of those widening to D2 through its feed-forward down (residual
-    zero-padded),
-    then n_wide SwiGLU blocks at D2 without smolgen. Every attention output is
-    scaled by sigmoid(g(query)). The trunk has no final norm; each head norms
+    """m137f: input stem (cfg encoding) -> plain + gated-expandy convs at D
+    (end_split selects the GLU-on-output gated block) -> add pos -> 64 tokens
+    only: n_ff FF then n_swiglu SwiGLU blocks at D with smolgen, the last of
+    those widening to D2 through its feed-forward down (residual added into
+    its first D), then n_wide SwiGLU blocks at D2 (smolgen only with
+    wide_smolgen). With no D blocks, a linear lift takes the tokens to D2
+    after pos. head_proj keeps the whole trunk at D instead: the value head
+    reads D and a linear D -> D2 feeds the policy head. Every attention output
+    is scaled by sigmoid(g(query)). The trunk has no final norm; each head norms
     its own input. Heads: policy is one residual MLP over the full D2, split
     into from / to halves for a bilinear dot; value is a per-square MLP to 3 WDL
-    logits and a sigmoid gate, gated and summed over squares plus a global
-    bias. No global tokens and no smartgate: the 1858 logits are unmasked, so
-    training must mask illegal moves in the loss."""
+    logits, 1 MCH logit and two sigmoid gates (WDL, MCH), gated and summed over
+    squares plus a global bias, with tanh on the summed MCH. Returns (policy, wdl, mch). No
+    global tokens and no smartgate: the 1858 logits are unmasked, so training
+    must mask illegal moves in the loss."""
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -2727,9 +2910,10 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
     n_wide   = cfg.get("n_wide", 0)
     groups   = cfg.get("expandy_groups", 4)
     end_split = cfg.get("end_split", False)
+    wide_smolgen = cfg.get("wide_smolgen", False)
+    head_proj = cfg.get("head_proj", False)
     dr       = cfg.get("dropout", 0.05)
     prelu    = cfg.get("prelu", False)
-    XC0H_K   = cfg["xc0h_K"]
     SMOL_CH, SMOL_H, SMOL_GEN = 32, 256, 256
     HD = D2 // 2             # from / to half width
     VH, VH2 = D2 // 2, 64    # value MLP hidden widths
@@ -2773,9 +2957,9 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             return self.o(a * torch.sigmoid(self.g(x)))
 
     class Smolgen(nn.Module):
-        def __init__(self):
+        def __init__(self, d):
             super().__init__()
-            self.compress = nn.Linear(D, SMOL_CH, bias=False)
+            self.compress = nn.Linear(d, SMOL_CH, bias=False)
             self.hidden = nn.Linear(SMOL_CH * SEQ_LEN, SMOL_H)
             self.hidden_norm = nn.LayerNorm(SMOL_H)
             self.gen = nn.Linear(SMOL_H, nh * SMOL_GEN)
@@ -2837,8 +3021,8 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             return x + u * torch.sigmoid(g)
 
     class TxBlock(nn.Module):
-        """FF (gelu) or SwiGLU feed-forward; d_out > d widens the residual by
-        zero-padding it and letting the feed-forward down write all d_out."""
+        """FF (gelu) or SwiGLU feed-forward; d_out > d widens the residual: the
+        feed-forward down writes all d_out and the residual adds into its first d."""
 
         def __init__(self, d, swiglu, smol, d_out=None):
             super().__init__()
@@ -2854,8 +3038,9 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             else:
                 self.ff1 = nn.Linear(d, ff_dim)
                 self.ff2 = nn.Linear(ff_dim, d_out, bias=False)
-            self.smol = Smolgen() if smol else None
-            self.pad = d_out - d
+            self.smol = Smolgen(d) if smol else None
+            self.d = d
+            self.widen = d_out > d
             self.attn_drop = nn.Dropout(dr)
             self.ff_drop = nn.Dropout(dr)
 
@@ -2868,16 +3053,17 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
                 h = self.down(F.silu(self.gate(n)) * self.up(n))
             else:
                 h = self.ff2(F.gelu(self.ff1(n)))
-            if self.pad:
-                x = F.pad(x, (0, self.pad))
-            return x + self.ff_drop(h)
+            h = self.ff_drop(h)
+            if self.widen:
+                return torch.cat([x + h[..., :self.d], h[..., self.d:]], dim=-1)
+            return x + h
 
     GatedBlock = EndSplitGatedConvBlock if end_split else GatedExpandyConvBlock
 
     class M(nn.Module):
         def __init__(self):
             super().__init__()
-            attach_xc0h_stem(self, D, XC0H_K)
+            attach_stem(self, D, cfg)
             self.convs = nn.ModuleList(
                 [ConvBlock() for _ in range(n_plain)]
                 + [GatedBlock() for _ in range(n_gated)])
@@ -2885,22 +3071,27 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             self.pos_scale = nn.Parameter(torch.tensor(1.0))
 
             kinds = [False] * n_ff + [True] * n_swiglu
-            last = len(kinds) - 1
+            widen_at = -1 if head_proj else len(kinds) - 1
+            self.lift = nn.Linear(D, D2) if not kinds and not head_proj else None
             self.blocks = nn.ModuleList(
-                [TxBlock(D, sw, True, d_out=D2 if i == last else None)
+                [TxBlock(D, sw, True, d_out=D2 if i == widen_at else None)
                  for i, sw in enumerate(kinds)]
-                + [TxBlock(D2, True, False) for _ in range(n_wide)])
+                + [TxBlock(D2, True, wide_smolgen) for _ in range(n_wide)])
             # one 256 -> 64x64 generator shared by every smolgen block
             self.smol_gen = nn.Linear(SMOL_GEN, SEQ_LEN * SEQ_LEN, bias=False)
 
-            # per square: 3 WDL logits + 1 gate logit from one shared MLP
-            self.v_norm = nn.LayerNorm(D2)
-            self.v1 = nn.Linear(D2, VH)
+            # per square: 3 WDL logits + 1 MCH logit + WDL and MCH gate logits
+            # from one shared MLP
+            DV = D if head_proj else D2
+            self.v_norm = nn.LayerNorm(DV)
+            self.v1 = nn.Linear(DV, VH)
             self.v2 = nn.Linear(VH, VH2)
-            self.v_out = nn.Linear(VH2, 4)
+            self.v_out = nn.Linear(VH2, 6)
             self.v_bias = nn.Parameter(torch.zeros(3))
+            self.mch_bias = nn.Parameter(torch.zeros(1))
 
             # one residual MLP over the full width, split into from / to after
+            self.p_up = nn.Linear(D, D2) if head_proj else None
             self.p_norm = nn.LayerNorm(D2)
             self.p1 = nn.Linear(D2, D2)
             self.p2 = nn.Linear(D2, D2, bias=False)
@@ -2913,30 +3104,33 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
 
         def trunk_forward(self, x_in):
             B = x_in.shape[0]
-            x = xc0h_stem_forward(self, x_in, D, XC0H_K)
+            x = stem_forward(self, x_in, D, cfg)
             for blk in self.convs:
                 x = blk(x)
             x = x.permute(0, 2, 3, 1).reshape(B, SEQ_LEN, D)
             x = x + self.pos_scale * self.pos.unsqueeze(0)
+            if self.lift is not None:
+                x = self.lift(x)
             for blk in self.blocks:
                 x = blk(x, self.smol_gen)
-            return x                                                    # [B, 64, D2]
+            return x                                        # [B, 64, D2] (D with head_proj)
 
         def value_squares(self, x):
-            """Per-square WDL logits [B, 64, 3] and gates [B, 64, 1]."""
+            """Per-square W/D/L/MCH logits [B, 64, 4] and WDL/MCH gates [B, 64, 2]."""
             o = self.v_out(F.gelu(self.v2(F.gelu(self.v1(self.v_norm(x))))))
-            return o[..., :3], torch.sigmoid(o[..., 3:])
+            return o[..., :4], torch.sigmoid(o[..., 4:])
 
         @torch.no_grad()
         def value_map(self, x_in):
             """Value attribution, STM-as-white orientation: per-square
-            contributions [B, 3, 8, 8] (W, D, L; gate applied), gates
+            contributions [B, 3, 8, 8] (W, D, L; WDL gate applied), WDL gates
             [B, 8, 8], and v_bias. Each square's W/D/L is centered on its own
             mean, which softmax ignores, so softmax(contributions.sum((2, 3))
-            + v_bias) is the WDL forward returns."""
-            wdl, g = self.value_squares(self.trunk_forward(x_in))
-            B = wdl.shape[0]
-            contrib = (wdl * g).transpose(1, 2).reshape(B, 3, 8, 8)
+            + v_bias) is the WDL forward returns. MCH is left out."""
+            v, g = self.value_squares(self.trunk_forward(x_in))
+            B = v.shape[0]
+            g = g[..., :1]
+            contrib = (v[..., :3] * g).transpose(1, 2).reshape(B, 3, 8, 8)
             contrib = contrib - contrib.mean(dim=1, keepdim=True)
             return contrib, g.reshape(B, 8, 8), self.v_bias.detach()
 
@@ -2944,10 +3138,11 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             B = x_in.shape[0]
             x = self.trunk_forward(x_in)
 
-            wdl, g = self.value_squares(x)
-            wdl = (wdl * g).sum(dim=1) + self.v_bias
+            v, g = self.value_squares(x)
+            wdl = (v[..., :3] * g[..., :1]).sum(dim=1) + self.v_bias
+            mch = torch.tanh((v[..., 3:] * g[..., 1:]).sum(dim=1) + self.mch_bias)
 
-            p = self.p_norm(x)
+            p = self.p_norm(x if self.p_up is None else self.p_up(x))
             fv, tv = (p + self.p2(F.gelu(self.p1(p)))).split(HD, dim=-1)
             dots_full = torch.bmm(
                 self.from_dot_norm(fv), self.to_dot_norm(tv).transpose(1, 2)) * (HD ** -0.5)
@@ -2959,7 +3154,7 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
                      ).permute(0, 3, 2, 1).reshape(B, 192)
             policy = torch.cat(
                 [dots[:, self.sl_idx[:n_main]], promo[:, self.promo_idx]], dim=-1)
-            return policy, wdl
+            return policy, wdl, mch
 
         def set_dropout(self, duty):
             """Each TxBlock dropout site runs with chance `duty`, flipped
@@ -3006,10 +3201,19 @@ PT_BUILDERS: dict[str, object] = {
     "m13-7-8c8t-d256-ng":                   build_pt_expandy_swiglu,
     "m137sm_8c8t_d256":                     build_pt_expandy_swiglu,
     "m137smg_8c8t_d256":                    build_pt_expandy_swiglu,
-    "m137s_8c8t_d256_smolgen":              build_pt_expandy_swiglu,
+    "m137s_8c8t_d256_smolgen":              build_pt_m137_franken,
     "m137f_8c8t_d256_d512":                 build_pt_m137_franken,
     "m137f_8c8t_4d256_4d512":               build_pt_m137_franken,
     "m137f_8c8t_5d256_3d512":               build_pt_m137_franken,
     "m137f_4c8t_4d256_4d512":               build_pt_m137_franken,
     "m137f_4g_6d256_4d512":                 build_pt_m137_franken,
+    "m137f_2g_4d256_4d512s":                build_pt_m137_franken,
+    "m137f_2g_6d256_4d512s":                build_pt_m137_franken,
+    "m137f_4g_8d256_2d512s":                build_pt_m137_franken,
+    "m137f_4g8t_4d256_4d512":               build_pt_m137_franken,
+    "m137f_4g_4d256_4d512s":                build_pt_m137_franken,
+    "m137s_4g10t_d256s":                    build_pt_m137_franken,
+    "m12t_10d256_2d512s":                   build_pt_m137_franken,
+    "m137f_2g_2d256_6d512s":                build_pt_m137_franken,
+    "m137f_2g_8d512s":                      build_pt_m137_franken,
 }

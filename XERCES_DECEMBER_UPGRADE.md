@@ -7,6 +7,8 @@ underperforms, try something else.
 
 ## Locked decisions
 - Masked policy CE.
+- Encoding: xc0-bpa (bit planes + attack counts, uint8). See
+  `ROADMAP_MODEL.md`.
 - No gating against sp14: pretrain, then go straight to selfplay.
 - MCH labels: one best-known mate distance per ply plus its source (SF, xc0
   or lc0). Sources are treated as equal once the mate scout and sticky bounds
@@ -17,10 +19,11 @@ underperforms, try something else.
 1. **Controller retraining pipeline.** Save ~20% of positions at random
    during gameplay; rescore downsamples to ~10% by usefulness.
 2. **Remove Qmm** everywhere, including the controller.
-3. **Architecture.** Choose among the 25-30M candidates (smolgen, d512
-   expansions).
-4. **Encoding.**
-5. **Pretraining data post-process.**
+3. **Architecture.** `m137s_4g10t_d256s` won the speed test; results in
+   `ROADMAP_MODEL.md`.
+4. **Encoding.** Locked: xc0-bpa.
+5. **Pretraining data post-process.** Full rebuild from raw sources; design
+   in `PRETRAIN_DATA_BUILD.md`.
    - Backfill mate distances and convert to MCH labels.
    - Acceptance-sample to a denser set from the previous model's KL plus
      common positions.

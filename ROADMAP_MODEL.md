@@ -18,6 +18,42 @@ the loss and the logs. Retrains from epoch 804 on use it.
 
 - Pretrain and deploy the 25-30M model with smolgen, masked policy CE
   instead of SmartGate, and the other features planned for it.
+- Encoding: **xc0-bpa** (locked). One uint8 row per position: 6 frames x 12
+  piece bitboards, 12x64 attack counts, 5 meta bytes (hmc, ep square,
+  rep/stm bits, castling, frames present). The model unpacks the bits on
+  the GPU (multiply + floor, exact in fp16), so the host does no casts.
+  pyfastchess writes it (`xc0bpa_inplace`, `xc0bpa_ring`, `LEAF_XC0BPA`).
+- Architecture: **`m137s_4g10t_d256s`** won the speed test. 4 split-gate
+  convs, 10 SwiGLU tx blocks at 256 with smolgen (one shared generator), the
+  last writing 512. Per-square WDL + tanh MCH value head with separate WDL
+  and MCH gates; from/to policy at 512; no smartgate.
+
+### Speed test (2026-12-12, ORT+TRT fp16, samples/s)
+
+| model | bs16 | bs256 |
+|---|---|---|
+| m13-7 prod (xc0h) | 4,716 | 11,505 |
+| m137f_2g_4d256_4d512s | 5,567 | 11,013 |
+| **m137s_4g10t_d256s** | 4,637 | 10,788 |
+| m137f_4g8t_4d256_4d512 | 5,377 | 10,757 |
+| m137f_4c8t_4d256_4d512 | 5,020 | 10,673 |
+| m137s_8c8t_d256_smolgen | 4,316 | 10,561 |
+| m137f_4g_8d256_2d512s | 4,837 | 10,291 |
+| m137f_4g_4d256_4d512s | 4,981 | 10,198 |
+
+All next-gen rows use xc0-bpa. Findings:
+- Encoding cost is noise: on prod, xc0h, xc0ha and xc0-bpa land within 1%
+  at bs256. TRT accepts uint8 input.
+- Convs are the most expensive layers: each split-gate conv costs ~3.5-5%,
+  more at small batch.
+- Plain + prod-gated convs vs split-gate convs: same speed. Split-gate keeps
+  every residual write gated linear.
+- 512-wide tx blocks cost more than 256 ones. Smolgen on four 512 blocks
+  costs ~5-7%; ten smolgen blocks at 256 beat 4 at 256 + 4 at 512.
+- A smolgen block is ~1.07M params at either width.
+- Attack maps are control maps, not legality: the ep square counts as
+  pawn-attacked only as an empty diagonal, the ep-capturable pawn is not
+  marked, castling comes only from the meta bits. Kept as is.
 
 ## Mate distance head (MDH)
 

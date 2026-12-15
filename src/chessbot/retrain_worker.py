@@ -177,8 +177,7 @@ def run_retrain_worker(run_dir, msg_q, result_q, epoch):
     result_q.join_thread()
     sys.stdout.flush()
     sys.stderr.flush()
-    # TF (used for historic tfrec.gz reads) hangs on normal interpreter exit
-    # -- hard-exit instead, matching shuffle_xc0.py / bootstrap_model_async.
+    # hard-exit so interpreter shutdown can never hang the worker
     os._exit(0)
 
 

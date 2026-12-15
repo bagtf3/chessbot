@@ -16,6 +16,9 @@ the loss and the logs. Retrains from epoch 804 on use it.
 
 ## Next-gen model
 
+**Status (2026-12-15):** pretraining `m137_4g10t_d256s` with
+`scripts/train/pretrain_v2.py` (see `XERCES_DECEMBER_UPGRADE.md` item 6).
+
 - Pretrain and deploy the 25-30M model with smolgen, masked policy CE
   instead of SmartGate, and the other features planned for it.
 - Encoding: **xc0-bpa** (locked). One uint8 row per position: 6 frames x 12
@@ -56,6 +59,10 @@ All next-gen rows use xc0-bpa. Findings:
   marked, castling comes only from the meta bits. Kept as is.
 
 ## Mate distance head (MDH)
+
+**Superseded (2026-12-15)** by the MCH head (tanh mate closeness,
+`sign(d) / (1 + (|d| / k)^p)`) in the next-gen model; labels from the
+pretrain rebuild. It also sits atop Q in PUCT, unlike the plan below.
 
 - A radar plus distance: 0 when quiet, rising as a forced mate gets close.
   Preferred over MLH: our games end early (resign, eval draw, syzygy, max

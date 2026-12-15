@@ -164,6 +164,9 @@ tracked sets and a tightening held-out threshold.
   pyplot, `IPython.display`, `chess.svg` and pandas at the top.
 
 ### Data layout: one folder per lineage
+
+**PARTIAL (2026-12-15).** The `m137_4g10t_d256s` lineage folder exists; the
+code follow-ups below are not done.
 - Replace one top-level folder per run with one per model lineage,
   organized by data type (configs, models, csvs, pkls, buffers, gamelogs
   per run).

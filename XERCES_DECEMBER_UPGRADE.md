@@ -18,17 +18,27 @@ underperforms, try something else.
 
 1. **Controller retraining pipeline.** Save ~20% of positions at random
    during gameplay; rescore downsamples to ~10% by usefulness.
+   - **NOT DONE (2026-12-15).** `ctrl_record` keeps all check-ins or none.
 2. **Remove Qmm** everywhere, including the controller.
+   - **DONE (2026-12-15)** in C++ and Python. The controller keeps the Qmm
+     slots (slot 5 = Q, `lead[4]` = 0) until it is retrained (item 7).
 3. **Architecture.** `m137_4g10t_d256s` won the speed test; results in
    `ROADMAP_MODEL.md`.
-4. **Encoding.** Locked: xc0-bpa.
+   - **DONE (2026-12-15).** Locked and pretraining.
+4. **Encoding.** Locked: xc0-bpa. **DONE (2026-12-15)** for the pretrain corpus and model.
 5. **Pretraining data post-process.** Full rebuild from raw sources; design
    in `PRETRAIN_DATA_BUILD.md`.
    - Backfill mate distances and convert to MCH labels.
    - Acceptance-sample to a denser set from the previous model's KL plus
      common positions.
+   - **DONE (2026-12-15).** Shards built 2026-12-13 (commit 62ab775) with MCH
+     labels and KL acceptance; shard size 5,120.
 6. **Pretrain the next-gen model** (3-4 days).
-7. **Retrain the controller** on the new model.
+   - **IN PROGRESS (2026-12-15).** `scripts/train/pretrain_v2.py` on lineage
+     `m137_4g10t_d256s`: step-LR levels with patience, 2-pass minimum
+     (213.6M samples), 3.5-pass cap (373.8M). Past 141M samples, at L3.
+     Design in `PRETRAIN_TRAINER_PLAN.md`.
+7. **Retrain the controller** on the new model. **NOT DONE (2026-12-15).**
 8. **Selfplay pipeline update.**
    - Rescore cleanup.
    - Config cleanup.
@@ -50,6 +60,11 @@ underperforms, try something else.
    - Mandatory adjudication: when either side proves a mate, stop the game
      and generate synthetic data that plays the mate out. More throughput and
      more MCH data.
+   - **Status (2026-12-15):** MCH plumbing done end to end (ONNX `mch_out` ->
+     infer -> raw cache -> node / `FlatEntry`; `root_mch_nn` and per-child
+     `mch` in the ply log). Qmm / vscale / `scout_gate` keys out of
+     `config.py`. Not started: rescore cleanup, SFServer, analyze-pkl
+     retirement, runner commands, mandatory adjudication.
 9. **Data migration.**
    - New layout, one folder per model lineage (December starts a new one):
      ```
@@ -86,11 +101,19 @@ underperforms, try something else.
    - Historic shards are rebuilt from old games (new sample format, MCH) at
      the current historic location; the old set is deleted.
    - Open: scored-game store, game log retention.
+   - **PARTIAL (2026-12-15).** The `m137_4g10t_d256s` lineage folder exists
+     (`config.yaml`, `runs/run1`, `models/`, `csv/`, `buffers/primary|replay`,
+     `pretrain/`). The layout helper, model rotation and run rolling are not
+     built; `init_paths` is still in `config.py`.
 10. **pyfastchess.**
     - MCH + |Q| triggers mate scouts. Start from rough estimates, tune in
       selfplay.
     - Remove Qmm on the C++ side.
     - MCH atop Q replaces vscale, which also simplifies W_nt / W_t.
+    - **DONE (2026-12-15)** except the trigger: scouts gate on parent MCH only
+      (`scout_mch_gate` 0.12); the |Q| gate was removed. Also done: 128 B
+      `MCTSNode` and `FlatEntry`, root-only stats moved to the tree,
+      move-list signature on cache hits. CPU tests: 132 pass.
 11. **Openings.** Find more unbalanced books; possibly generate them.
 12. **Maybe: resumable games.**
 

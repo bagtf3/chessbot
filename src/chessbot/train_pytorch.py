@@ -21,10 +21,10 @@ def enforce_pytorch_gpu_or_die(max_tries=5, sleep_s=1.0):
 FALLBACK_ARCH = "13m-precond-conformer"
 
 # TEMPORARY cap on how many records retrain_pt puts on the GPU at once.
-# Remove once retrain moves to the tfrec + async EpochBuffer streamer.
+# Remove once retrain moves to a streaming loader.
 VRAM_CHUNK = 5120
 
-# Dynamic LW, the pretrain LW-twiddle recipe (bootstrap_model_async_tfrec_pt.py).
+# Dynamic LW, the pretrain LW-twiddle recipe.
 # RETRAIN_LW_BASE_POLICY / RETRAIN_LW_BASE_VALUE set the policy:value RATIO.
 # Both weights are then multiplied by one shared scale so the weighted total
 # matches RETRAIN_LW_TARGET_POLICY_MULT * policy_ce_hat +
@@ -899,7 +899,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         # single retrain never pushes more than that onto the GPU at once --
         # loading the whole array upfront was blowing past VRAM on large
         # retrains and falling back to slow system-RAM spillover. Remove
-        # once retrain moves to the tfrec + async EpochBuffer streamer.
+        # once retrain moves to a streaming loader.
         perm         = np.random.permutation(n)
         total        = value_total = policy_total = 0.0
         steps        = 0

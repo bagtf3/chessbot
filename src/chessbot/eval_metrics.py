@@ -23,7 +23,7 @@ SOURCE_ORDER = ('xc0', 'lc0', 'sf', 'historic')
 
 def plot_source(source):
     """Collapse a record's provenance tag to a plot bucket. SEED_SOURCE and
-    the untagged tfrec.gz records are both pretrain-distribution data, so both
+    untagged old records are both pretrain-distribution data, so both
     read as historic. Every teacher record is tagged plain 'lc0'."""
     if source is None or source == SEED_SOURCE:
         return 'historic'

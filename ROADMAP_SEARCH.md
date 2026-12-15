@@ -110,6 +110,12 @@ Incremental tuning:
 
 ### 128 B node (`alignas(64)`, 2 cache lines)
 
+**DONE (2026-12-15).** `MCTSNode` is 128 B (static_assert). `RootChildStats` on
+the tree via `root_slot`; vs constants on the tree; NN WDL as 2x f16 with D
+derived; NN MCH as f16 on the node. Differences from the plan: `forced_N`
+is gone with Qmm; `pool` and the root's NN WDL stay on the node; MCH is not
+copied into `RootChildStats` (details read the node).
+
 `MCTSNode` is 160 B. Most of the excess is data only the root, its children
 or the whole tree needs. Move it to the tree; nothing is lost.
 
@@ -155,6 +161,12 @@ or the whole tree needs. Move it to the tree; nothing is lost.
   the prior slots at 0 until the NN result fills them.
 
 ### 128 B `FlatEntry` (2 cache lines instead of 3)
+
+**DONE (2026-12-15).** 128 B (static_assert): u8 legal-move slot indexes, f16
+priors, u8 override indexes, derived `tail_mass`, NN W / L (D derived), NN
+MCH and a u16 move-list signature checked on every hit. Differences:
+`FLAT_K` is 35; `n_legal` / `n_stored` stay beside the signature; search
+W / L is not stored.
 
 Today: 28 B header + 40 slots x 4 B (packed move + f16 prior) = 188 B, padded
 to 192.

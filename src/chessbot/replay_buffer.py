@@ -7,9 +7,8 @@ Record schema (used uniformly regardless of source file format):
 - mask: always None. Records written before the sparse-policy change carry a
   1858-element list of 0/1 legal flags here; nothing reads it. The slot is
   kept so tuple arity stays 7 and no element is renumbered.
-- policy: either a dense float32[1858] (old records, and records built from
-  historic tfrec.gz) or a sparse (int16 indices, float32 values) pair. At
-  ~1.5% density the sparse form is what makes shards cheap to write and
+- policy: either a dense float32[1858] (old records) or a sparse (int16
+  indices, float32 values) pair. At ~1.5% density the sparse form is what makes shards cheap to write and
   cheap to unpickle. Detect per record with is_sparse_policy; densify at the
   point of use with densify_policy / stack_policies. Both forms are
   supported indefinitely -- there is no migration pass, and a single shard
@@ -20,9 +19,8 @@ Record schema (used uniformly regardless of source file format):
   replay and historic simply age out.
 - Y: float32[3] WDL target
 - vwht, pwht: value/policy sample weights
-- source: provenance tag string for real selfplay data; None for the old
-  tfrec.gz historic booster shards read via read_tfrec_gz_shard, which
-  carry no source; SEED_SOURCE for the bootstrap-seeded primary/
+- source: provenance tag string for real selfplay data; None for old
+  untagged historic records; SEED_SOURCE for the bootstrap-seeded primary/
   remaining_untrained records (see seed_selfplay_buffers), which do carry
   one. For validation grouping (eval_metrics.plot_source) SEED_SOURCE and None
   both map to "historic" -- they are pretrain-distribution records, not
@@ -160,39 +158,7 @@ def read_pkl_gz_shard(path):
         return normalize_record_arity(pickle.load(f))
 
 
-def read_tfrec_gz_shard(path):
-    """Read a historic bootstrap tfrecord.gz shard, normalized to the same
-    7-tuple record schema as pkl.gz shards. Historic data carries no mask,
-    no explicit sample weights (both default to 1.0), and no source tag."""
-    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-    os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
-    os.environ.setdefault("GRPC_VERBOSITY", "ERROR")
-    os.environ.setdefault("GLOG_minloglevel", "3")
-    import tensorflow as tf
-    tf.get_logger().setLevel("ERROR")
-
-    feature_spec = {
-        "xc0h_board": tf.io.FixedLenFeature([], tf.string),
-        "policy":     tf.io.FixedLenFeature([], tf.string),
-        "wdl":        tf.io.FixedLenFeature([3], tf.float32),
-    }
-
-    records = []
-    dataset = tf.data.TFRecordDataset(path, compression_type="GZIP")
-    for raw in dataset:
-        feat = tf.io.parse_single_example(raw, feature_spec)
-        x = np.frombuffer(feat["xc0h_board"].numpy(), dtype=np.int16).copy()
-        policy = np.frombuffer(feat["policy"].numpy(), dtype=np.float32).copy()
-        policy = policy / policy.sum()
-        Y = feat["wdl"].numpy().astype(np.float32)
-        records.append((x, None, policy, Y, 1.0, 1.0, None))
-    return records
-
-
 def read_shard(path):
-    lower = str(path).lower()
-    if lower.endswith(".tfrecord.gz") or lower.endswith(".tfrec.gz"):
-        return read_tfrec_gz_shard(path)
     return read_pkl_gz_shard(path)
 
 
@@ -268,10 +234,9 @@ def read_correction_buffer(run_dir):
 def list_shard_files(dir_path):
     if not os.path.isdir(dir_path):
         return []
-    exts = (".pkl.gz", ".tfrecord.gz", ".tfrec.gz")
     return sorted(
         os.path.join(dir_path, fn) for fn in os.listdir(dir_path)
-        if fn.lower().endswith(exts)
+        if fn.lower().endswith(".pkl.gz")
     )
 
 

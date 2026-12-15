@@ -258,10 +258,10 @@ def apply_repeat_weights(chunk, keys, counts):
     return reweight_and_rectify(chunk, w, elig)
 
 
-# Historic tfrec shards never pass through LiveBuffer, so they arrive at a flat
+# Historic shards never pass through LiveBuffer, so they arrive at a flat
 # 1.0 while selfplay openings have been suppressed -- which would leave historic
 # carrying more startpos mass than primary despite being the smaller source.
-# build_bootstrap_records already thins repeats by dropping them, so what is
+# The historic build already thins repeats by dropping them, so what is
 # left needs only a light touch: measured on a real 8-shard draw, 99.67% of
 # records sit at 1.00 and total mass shed is 0.12%.
 HISTORIC_DUP_BOUNDS = np.array([2, 4, 10])
@@ -272,7 +272,7 @@ def historic_dup_weights(records):
     """Weight each record by how often its position repeats in this batch.
 
     Keyed on x[:64], the current-position frame of the xc0h encoding, which is
-    the only position handle a tfrec record carries -- there is no board and no
+    the only position handle a historic record carries -- there is no board and no
     ply counter to reach for, so this cannot share the zobrist counter above.
     Counting within the loaded batch rather than globally keeps it self-
     contained and makes the rectification exact over the same set.
@@ -287,8 +287,8 @@ def historic_dup_weights(records):
 def apply_historic_dup_weights(records):
     """Light repeat-suppression for the historic draw, mass-preserving.
 
-    Historic only. Replay is left alone deliberately: it mixes tfrec seeds with
+    Historic only. Replay is left alone deliberately: it mixes historic seeds with
     aged primary shards that already carry opening weights, so reweighting it
-    would compound them, and its tfrec share ages out on its own.
+    would compound them, and its historic share ages out on its own.
     """
     return reweight_and_rectify(records, historic_dup_weights(records))

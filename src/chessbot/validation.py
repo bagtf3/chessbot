@@ -5,6 +5,8 @@ import time
 
 import numpy as np
 
+from chessbot.layout import LineageLayout
+
 VALIDATION_CONFIG_FILENAME = "validation_config.yaml"
 HISTORY_FILENAME = "validation_history.jsonl"
 V = "[validation]"
@@ -83,11 +85,14 @@ def print_validation_info(cfg):
 
 
 def find_last_history_entry_for_run(run_dir, selfplay_dir=None, previous_run_tag=None):
-    """
-    Return the last JSON object from run_dir/HISTORY_FILENAME. If absent and
-    previous_run_tag is given, try previous_run_tag under selfplay_dir.
-    """
-    hist_path = os.path.join(run_dir, HISTORY_FILENAME)
+    """Return the last JSON object from the lineage's validation_history.jsonl
+    (csv/validation_history.jsonl, with legacy fallback to run_dir/validation_history.jsonl
+    and previous_run_tag if given)."""
+    layout = LineageLayout(run_dir)
+    candidates = [
+        layout.validation_history_jsonl,
+        os.path.join(run_dir, HISTORY_FILENAME),
+    ]
 
     def last_from_path(p):
         last_obj = None
@@ -104,20 +109,22 @@ def find_last_history_entry_for_run(run_dir, selfplay_dir=None, previous_run_tag
                     continue
         return last_obj
 
-    last = last_from_path(hist_path)
-    if last is not None:
-        # found in current run
-        return last
+    for cand in candidates:
+        last = last_from_path(cand)
+        if last is not None:
+            return last
 
     # fallback to previous run if provided
     if previous_run_tag and selfplay_dir:
         prev_run_dir = os.path.abspath(os.path.join(selfplay_dir, previous_run_tag))
-        prev_hist = os.path.join(prev_run_dir, HISTORY_FILENAME)
-        prev_last = last_from_path(prev_hist)
-        if prev_last is not None:
-            # helpful debug print like the old class did
-            print(f"{V} using last history from: {previous_run_tag}")
-            return prev_last
+        for prev_hist in (
+            LineageLayout(prev_run_dir).validation_history_jsonl,
+            os.path.join(prev_run_dir, HISTORY_FILENAME),
+        ):
+            prev_last = last_from_path(prev_hist)
+            if prev_last is not None:
+                print(f"{V} using last history from: {previous_run_tag}")
+                return prev_last
 
     return None
 
@@ -279,12 +286,10 @@ def build_validation_summary_from_rows(recent, cfg, model_epoch=None):
 
 
 def append_validation_summary(run_dir, summary):
-    """
-    Append JSONL history and atomically write latest JSON.
-    """
-    os.makedirs(run_dir, exist_ok=True)
-
-    hist_path = os.path.join(run_dir, HISTORY_FILENAME)
+    """Append JSONL history to the lineage's csv/validation_history.jsonl."""
+    layout = LineageLayout(run_dir)
+    os.makedirs(layout.csv_dir, exist_ok=True)
+    hist_path = layout.validation_history_jsonl
 
     with open(hist_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(summary, ensure_ascii=False) + "\n")

@@ -41,6 +41,7 @@ import numpy as np
 from chessbot import SF_LOC, console
 from chessbot.engines import lc0_analyze
 from chessbot.game_utils import reconcile_game_boards
+from chessbot.layout import LineageLayout, read_pkl_zst
 from chessbot.utils import (
     print_summary_from_stats, accumulate_game_stats,
     compact_count, compact_span, LOG_WIDTH, ema_step,
@@ -70,6 +71,8 @@ class GameViewer:
         if suffix == ".json":
             with open(self.path, "r", encoding="utf-8") as f:
                 self.log = json.load(f)
+        elif name.endswith(".pkl.zst"):
+            self.log = read_pkl_zst(str(self.path))
         elif name.endswith(".pkl.gz"):
             with gzip.open(self.path, "rb") as f:
                 self.log = pickle.load(f)
@@ -77,7 +80,7 @@ class GameViewer:
             with open(self.path, "rb") as f:
                 self.log = pickle.load(f)
         else:
-            raise Exception("log_path must be json or pickle")
+            raise Exception("log_path must be json, pkl, pkl.gz, or pkl.zst")
 
         self.log = GameViewer._normalize(self.log)
         self.init_from_log(self.log, sf_df)
@@ -647,7 +650,7 @@ class GameViewer:
         cols = [
             ("SAN", 7), ("N", 6), ("vs", 7),
             ("|", 1),
-            ("Q", 7), ("Qe", 7), ("dS", 7), ("D", 6), ("Qmm", 7),
+            ("Q", 7), ("Qe", 7), ("dS", 7), ("D", 6), ("MCH", 7),
             ("|", 1),
             ("P", 7), ("P_raw", 7), ("U", 7), ("PUCT", 8),
             ("|", 1),
@@ -704,14 +707,20 @@ class GameViewer:
             qema_txt = f"{c.get('Qema', 0.0) * sign:^+7.3f}"
             ds_txt = f"{c.get('Qdelta_sign', 0.0):^+7.3f}"
             draw_txt = f"{c.get('Q_draw', float('nan')):^6.3f}"
-            puct_txt = f"{q + u:^+8.3f}"
-            qmm_txt = (f"{c['Qmm'] * sign:^+7.3f}" if "Qmm" in c
-                       else f"{'':7}")
+            if "mch" in c:
+                mch_txt = f"{c['mch'] * sign:^+7.3f}"
+                puct_txt = f"{q + c['mch'] * sign + u:^+8.3f}"
+            elif "Qmm" in c:
+                mch_txt = f"{c['Qmm'] * sign:^+7.3f}"
+                puct_txt = f"{q + u:^+8.3f}"
+            else:
+                mch_txt = f"{'':7}"
+                puct_txt = f"{q + u:^+8.3f}"
         else:
             q_txt = f"{fpu_q:^+7.3f}" if fpu_q is not None else f"{'':7}"
             qema_txt, ds_txt = f"{'':7}", f"{'':7}"
             draw_txt = f"{'':6}"
-            qmm_txt = f"{'':7}"
+            mch_txt = f"{'':7}"
             puct_txt = (f"{fpu_q + u:^+8.3f}" if fpu_q is not None
                         else f"{'':8}")
             flags.append("FPU")
@@ -721,7 +730,7 @@ class GameViewer:
         parts = [
             f"{san:<7}", f"{visits:^6}", f"{visit_share:^7.3f}",
             "|",
-            q_txt, qema_txt, ds_txt, draw_txt, qmm_txt,
+            q_txt, qema_txt, ds_txt, draw_txt, mch_txt,
             "|",
             f"{p:^7.3f}", p_raw_txt, f"{u:^+7.3f}", puct_txt,
             "|",
@@ -1424,12 +1433,40 @@ class GameViewer:
         return norm, p
 
 
-def load_game_index(path=None):
-    if not path.endswith("game_index.json"):
-        path = os.path.join(path, "game_index.json")
-    if not os.path.exists(path):
+def load_game_index(path=None, run_num=None):
+    """Load game index rows from:
+      - an explicit .json file (game_index_runN.json or legacy game_index.json),
+      - a lineage directory + run_num (loads only game_indices/game_index_run{run_num}.json),
+      - a lineage directory (merges game_indices/game_index_run*.json in run order), or
+      - a legacy run directory (loads run_dir/game_index.json).
+    """
+    if not path:
         return []
-    rows = load_json(path)
+    if path.endswith(".json"):
+        if not os.path.exists(path):
+            return []
+        rows = load_json(path)
+        return [rows] if isinstance(rows, dict) else rows
+
+    layout = LineageLayout(path)
+    if run_num is not None:
+        return load_game_index(layout.game_index_file(run_num))
+
+    run_files = layout.all_game_index_files()
+    if run_files:
+        out = []
+        for rf in run_files:
+            rows = load_json(rf)
+            if isinstance(rows, dict):
+                out.append(rows)
+            else:
+                out.extend(rows)
+        return out
+
+    legacy = os.path.join(path, "game_index.json")
+    if not os.path.exists(legacy):
+        return []
+    rows = load_json(legacy)
     return [rows] if isinstance(rows, dict) else rows
 
 
@@ -1584,144 +1621,6 @@ def analyze_with_sf_core(game_data, eng, depth=None):
         out_df[key] = game_data.get(key)
     out['df'] = out_df
     return out
-
-
-def combine_analysis_staging(run_dir):
-    """
-    Combine all chunked pickles in run_dir/analysis_staging into the single
-    ANALYZE_PKL file at run_dir/ANALYZE_PKL. After a successful combine,
-    delete the chunk files.
-
-    Behavior:
-      - If ANALYZE_PKL exists, new chunks are appended to it.
-      - If ANALYZE_PKL does not exist, a new combined file is created.
-      - Chunk files are removed only after the combined pkl is written.
-    """
-    staging = os.path.join(run_dir, "analysis_staging")
-    out_pkl = os.path.join(run_dir, ANALYZE_PKL)
-
-    # nothing to do if staging doesn't exist
-    if not os.path.isdir(staging):
-        print("[combine] no /analysis_staging dir")
-        return None
-
-    # list chunk files
-    fns = sorted([fn for fn in os.listdir(staging) if fn.endswith(".pkl")])
-    if not fns:
-        print("[combine] no chunk files in /analysis_staging dir")
-        return None
-
-    # load existing combined (if any)
-    if os.path.exists(out_pkl):
-        with open(out_pkl, "rb") as f:
-            combined = pickle.load(f)
-        prev_df_all = combined.get("df_all", None)
-    else:
-        prev_df_all = None
-
-    # accumulate chunk content
-    chunk_dfs = []
-
-    for fn in fns:
-        path = os.path.join(staging, fn)
-        # load each chunk (let exceptions propagate)
-        with open(path, "rb") as f:
-            chunk = pickle.load(f)
-
-        cdf = chunk.get("df_all", None)
-        if cdf is not None:
-            chunk_dfs.append(cdf)
-
-    # merge df_all
-    if prev_df_all is None:
-        if chunk_dfs:
-            df_all = pd.concat(chunk_dfs, ignore_index=True)
-        else:
-            df_all = None
-    else:
-        if chunk_dfs:
-            df_all = pd.concat([prev_df_all] + chunk_dfs, ignore_index=True)
-        else:
-            df_all = prev_df_all
-
-    # de dupe, then rebuild the one-row-per-game skeleton from it directly
-    df_all = df_all.drop_duplicates(['game_id', 'move_num']).sort_values("ts")
-    df_means = df_all.drop_duplicates(['game_id']).sort_values("ts")
-
-    combined_new = {
-        "df_all": df_all,
-        "df_means": df_means
-    }
-
-    # persist atomically using existing helper
-    save_pickle_atomic(combined_new, out_pkl)
-    print(f"[combine] wrote combined ANALYZE_PKL -> {out_pkl} "
-          f"({len(df_means)} games)")
-
-    # delete the chunk files that we just combined
-    for fn in fns:
-        path = os.path.join(staging, fn)
-        os.remove(path)
-    print(f"[combine] removed {len(fns)} chunk files from {staging}")
-
-    return combined_new
-
-
-
-def adjust_visits_from_cm(cm, played_mv, best_mv, lms):
-    """
-    cm: list of {'uci': ..., 'visits': ...}
-    Ensure every legal move in lms appears (min 1) and swap visits
-    for best and played with 30% bump. This stabilizes training.
-    Return list of [uci, int_visits] sorted desc.
-    """
-    # build dict of existing counts (min 1)
-    d = {}
-    for c in cm:
-        u = c.get('uci')
-        v = int(c.get('visits', 1))
-        if u:
-            d[u] = max(1, v)
-
-    # ensure all legal moves exist with min 1
-    for m in lms:
-        if m not in d:
-            d[m] = 1
-
-    # compute old max
-    old_max = max(d.values()) if d else 1
-
-    # adjust by swapping visits between played and best with 30% bump
-    d[played_mv] = int(np.ceil(0.7*d[best_mv]))
-    d[best_mv] = int(np.ceil(1.3*old_max))
-
-    # build sorted list
-    items = sorted(d.items(), key=lambda x: x[1], reverse=True)
-    return [[u, int(v)] for u, v in items]
-
-
-def make_training_sample(b, v, visits):
-    # turn counts into move probabilites
-    ucis   = [x[0] for x in visits]
-    counts = np.array([x[1] for x in visits], dtype=np.float32)
-    s = counts.sum()
-    pi = (counts / s) if s > 0.0 else np.zeros_like(counts)
-    
-    # get indices from C++
-    indices = b.moves_to_indices(ucis)  # list of ints (0..4288)
-    policy = np.zeros(64 * 67, dtype=np.float32)
-
-    # accumulate probs into flattened policy
-    for idx, p in zip(indices, pi):
-        policy[idx] += p
-
-    x = b.encode_64_tokens()
-    mask = b.legal_move_mask()
-
-    # needs to match looper's training_queue
-    # (x, mask, policy, z_stm, best_q, z_tapered)
-    tup = (x, mask, policy, 0, v, 0)
-    return tup
 
 
 class RecordKeeper(object):    

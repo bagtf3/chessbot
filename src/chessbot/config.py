@@ -1,4 +1,5 @@
 from chessbot import SP_DIR, MODEL_DIR
+from chessbot.layout import LineageLayout
 from copy import deepcopy
 import os
 import yaml, json
@@ -92,7 +93,9 @@ class Config(object):
     ctrl_record = False         # keep every check-in in the game log (ply["ctrl"])
     checkin_break = False       # collect_many_leaves returns at each check-in
 
-    # Game stuff
+    # Game / lineage budget: n_epochs stops the lineage once current_epoch >= n_epochs
+    # (None or 0 = run continuously). n_games kept only for legacy configs.
+    n_epochs = None
     n_games = 128
     games_at_once = 128
     micro_batch = 4
@@ -221,37 +224,26 @@ class Config(object):
         self.init_paths()
 
     def init_paths(self):
-        """
-        Derive run_dir, game_dir and other path attrs from class defaults.
-        Creates directories and sets class-level Config.* fields so callers
-        can update class attrs and re-run this to recompute paths.
-        """
-        resolved_run_dir = os.path.join(self.selfplay_dir, self.run_tag)
-        resolved_run_dir = os.path.abspath(resolved_run_dir)
-        self.run_dir = resolved_run_dir
+        """Derive lineage paths via LineageLayout(selfplay_dir/run_tag)."""
+        resolved_run_dir = os.path.abspath(os.path.join(self.selfplay_dir, self.run_tag))
+        layout = LineageLayout(resolved_run_dir)
+        self.layout = layout
+        self.run_dir = layout.root
 
-        self.pending_training_dir = os.path.join(self.run_dir, "pending_training")
-
-        self.primary_buffer_dir = os.path.join(self.run_dir, "primary_buffer")
-        self.replay_buffer_dir = os.path.join(self.run_dir, "replay_buffer")
+        self.primary_buffer_dir = layout.primary_buffer_dir
+        self.replay_buffer_dir = layout.replay_buffer_dir
         self.historic_dir = os.getenv("BOOTSTRAP_PKL_GZ", "")
 
-        game_dir = os.path.join(self.run_dir, "game_logs")
-        self.game_dir = game_dir
-
-        self.game_index_file = os.path.join(self.run_dir, "game_index.json")
-        self.game_index_staging_file = os.path.join(
-            self.run_dir, "game_index_staging.json")
-        self.progress_csv_path = os.path.join(self.run_dir, "eval_progress.csv")
-        self.progress_plot_path = os.path.join(self.run_dir, "eval_progress.png")
-
-        model_name = f"{self.run_tag}_model.ts"
-        self.model_path = os.path.join(self.run_dir, model_name)
+        # Raw looper drops live in staging/raw_games; finished logs route to runs/runN
+        self.game_dir = layout.raw_games_dir
+        self.game_index_staging_file = layout.game_index_staging_file
+        self.progress_csv_path = layout.eval_progress_csv
+        self.progress_plot_path = layout.eval_progress_png
+        self.validation_history_path = layout.validation_history_jsonl
+        self.model_path = layout.player_model
 
         if 'dummy' not in self.run_dir:
-            for d in (self.run_dir, self.game_dir,
-                      self.primary_buffer_dir, self.replay_buffer_dir):
-                os.makedirs(d, exist_ok=True)
+            layout.ensure_dirs()
 
         self.paths_initialized = True
 

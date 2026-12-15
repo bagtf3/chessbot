@@ -246,13 +246,13 @@ def save_pt_model(model, path, arch=None, opt=None, trace=True, quiet=False):
 
 
 def pt_opt_state_path(model_path: str, run_dir: str) -> str:
-    stem = os.path.splitext(os.path.basename(model_path))[0]
-    return os.path.join(run_dir, "train_ckpts", stem + "_opt_state.pt")
+    from chessbot.layout import LineageLayout
+    return LineageLayout(run_dir).player_opt
 
 
 def pt_scaler_state_path(model_path: str, run_dir: str) -> str:
-    stem = os.path.splitext(os.path.basename(model_path))[0]
-    return os.path.join(run_dir, "train_ckpts", stem + "_scaler_state.pt")
+    from chessbot.layout import LineageLayout
+    return os.path.join(LineageLayout(run_dir).models_dir, "player_scaler.pt")
 
 
 def decay_groups(model, wd):
@@ -1051,19 +1051,23 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     torch.save(lw_state, lw_state_path)
 
     t0 = time.time()
-    # Roll aside the weights, not the trace. The trace is no longer written,
-    # and a _backup.ts had no companion anyway, so it could only ever load as
-    # an inference-only ScriptModule -- useless for resuming training.
-    weights_path = companion_pt(model_path) if model_path.endswith(".ts") \
-        else model_path
-    bak_path = weights_path[:-3] + "_backup.pt"
-    if os.path.exists(weights_path):
-        try:
-            os.replace(weights_path, bak_path)
-        except Exception as e:
-            print(f"{tag} failed to backup existing model:", e)
-
-    save_pt_model(model, model_path, arch, trace=False, quiet=True)
+    # Save new weights to .tmp then rotate the 5 lineage models atomically
+    # (run_minus5 at %50, end_of_last_run at %10, backup, player).
+    layout = getattr(cfg, "layout", None)
+    if layout is not None and os.path.abspath(model_path) == os.path.abspath(layout.player_model):
+        tmp_model = layout.player_model + ".tmp"
+        save_pt_model(model, tmp_model, arch, trace=False, quiet=True)
+        layout.rotate_models(epoch, tmp_model)
+    else:
+        weights_path = companion_pt(model_path) if model_path.endswith(".ts") \
+            else model_path
+        bak_path = weights_path[:-3] + "_backup.pt"
+        if os.path.exists(weights_path):
+            try:
+                os.replace(weights_path, bak_path)
+            except Exception as e:
+                print(f"{tag} failed to backup existing model:", e)
+        save_pt_model(model, model_path, arch, trace=False, quiet=True)
     print()
     print_pt_grad_stats(epoch_grad_stats, nan_skips, label=label)
     if overflows:

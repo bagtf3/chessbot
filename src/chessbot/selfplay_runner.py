@@ -454,18 +454,16 @@ class SelfPlayRunner:
         self.reload_config()
         self.val_cfg = create_validation_config(
             self.cfg, self.val_yaml_path, verbose=False)
-        self.crash_log_path = os.path.join(self.cfg.run_dir, "worker_crash_log.txt")
+        self.crash_log_path = self.cfg.layout.worker_crash_log
 
-        # credit games already on disk against the budget. total_queued is
-        # seeded too: anything queued but unplayed when the last process died
-        # went with it, so what is owed is measured from completions.
+        # credit games already on disk against the completed counter.
         self.games_at_start = self.games_already_completed()
         self.total_games = self.games_at_start
         self.total_queued = self.games_at_start
         if self.games_at_start:
-            left = max(0, self.cfg.n_games - self.games_at_start)
-            console.out(f"[runner] resuming: {self.games_at_start:,} games already "
-                  f"on disk, {left:,} of {self.cfg.n_games:,} left",
+            budget_str = (f"epoch {self.current_epoch}/{self.cfg.n_epochs}"
+                          if self.cfg.n_epochs else f"epoch {self.current_epoch} (continuous)")
+            console.out(f"[runner] resuming: {self.games_at_start:,} staged games, {budget_str}",
                   flush=True)
 
         self.game_gen = GameGenerator(self.cfg)
@@ -687,7 +685,7 @@ class SelfPlayRunner:
                   f"({self.lc0_cfg.lc0_distill_model_name})", flush=True)
 
     def lc0_backlog_path(self):
-        return os.path.join(self.base_cfg.run_dir, LC0_BACKLOG_FILE)
+        return self.base_cfg.layout.lc0_backlog_file
 
     def load_lc0_backlog(self):
         path = self.lc0_backlog_path()
@@ -741,18 +739,16 @@ class SelfPlayRunner:
             self.rescorer.ingest_lc0_replay(meta)
             self.recorder.lc0_probes_done += 1
 
-    def fleet_wanted(self):
-        """True while the run still wants workers running.
+    def epoch_budget_reached(self):
+        return bool(self.cfg.n_epochs) and self.current_epoch >= self.cfg.n_epochs
 
-        The main loop needs this as well as self.procs: between the last
-        worker dying and its replacement starting the fleet is empty for up
-        to RESPAWN_COOLDOWN_S, and self.procs alone would end the run there.
-        """
+    def fleet_wanted(self):
+        """True while the lineage still wants workers running."""
         if (self.stop_signal_sent
                 or self.controls.stop.is_set()
                 or self.controls.no_new_games.is_set()):
             return False
-        return self.total_queued < self.cfg.n_games
+        return not self.epoch_budget_reached()
 
     def maybe_respawn_workers(self):
         """Backfill the fleet after a crash.
@@ -1083,10 +1079,16 @@ class SelfPlayRunner:
         if self.stop_signal_sent or self.controls.no_new_games.is_set():
             return 0
 
+        if self.epoch_budget_reached():
+            console.out(f"[runner] epoch budget {self.cfg.n_epochs} reached, draining",
+                  flush=True)
+            self.broadcast("drain_and_stop", {"xc0"})
+            self.stop_signal_sent = True
+            return 0
+
         target = GAME_QUEUE_TARGET if target is None else target
-        budget = self.cfg.n_games - self.total_queued
         added = 0
-        while added < budget and self.game_q.qsize() < target:
+        while self.game_q.qsize() < target:
             spec = self.game_gen.next_game()
             # vs_stockfish goes to the SF worker; with sf_q full, redraw
             while spec is not None and spec.meta.get("vs_stockfish") and (
@@ -1098,12 +1100,6 @@ class SelfPlayRunner:
             added += 1
 
         self.total_queued += added
-
-        if self.total_queued >= self.cfg.n_games:
-            console.out(f"[runner] games budget {self.cfg.n_games} queued, draining",
-                  flush=True)
-            self.broadcast("drain_and_stop", {"xc0"})
-            self.stop_signal_sent = True
         return added
 
     def maybe_start_validation(self):
@@ -1494,6 +1490,11 @@ class SelfPlayRunner:
 
         self.save_buffers()
         self.maybe_start_validation()
+        if self.epoch_budget_reached() and not self.stop_signal_sent and not self.validation_active:
+            console.out(f"[runner] epoch budget {self.cfg.n_epochs} reached, draining",
+                  flush=True)
+            self.broadcast("drain_and_stop", {"xc0"})
+            self.stop_signal_sent = True
 
     def handle_commands(self):
         c = self.controls
@@ -1697,9 +1698,10 @@ class SelfPlayRunner:
         # so using it would divide a whole run's output by one session's clock
         this_run = self.total_games - self.games_at_start
         gph = 3600 * this_run / elapsed if elapsed else 0.0
+        epoch_str = (f"epoch {self.current_epoch}/{self.cfg.n_epochs}"
+                     if self.cfg.n_epochs else f"epoch {self.current_epoch}")
         console.out(f"[runner] {format_time(elapsed)} | {this_run:,} games this "
-              f"session ({gph:.1f}/hr) | {self.total_games:,} of "
-              f"{self.cfg.n_games:,} budget", flush=True)
+              f"session ({gph:.1f}/hr) | {self.total_games:,} total | {epoch_str}", flush=True)
 
         fleets = []
         for kind, target in (("xc0", max(1, self.cfg.n_workers)),

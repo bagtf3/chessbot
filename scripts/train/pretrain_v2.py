@@ -16,7 +16,7 @@ Creates the lineage folder under SP_DIR:
     <lineage>/models/       LINEAGE_MODELS (all the pretrain model), player_opt.pt
     <lineage>/csv/          eval_progress.csv, pretrain_progress.csv
     <lineage>/buffers/      live_buffer.pkl, replay/, primary/
-    <lineage>/runs/run1/
+    <lineage>/runs/run0/
 
 Usage:
     python scripts/train/pretrain_v2.py --lineage NAME [--test] [--model NAME]
@@ -74,7 +74,7 @@ LR_LINEAR_STEP = 1.5e-5
 LR_LEVELS = ([LR_MAX * 10 ** (-k / 2) for k in range(3)]
              + [LR_MAX / 10 - LR_LINEAR_STEP * k for k in range(1, 7)])
 ADAM_BETA2 = 0.95
-WEIGHT_DECAY = 0.025
+WEIGHT_DECAY = 0.01
 LEVEL_MIN_X = 0.85      # level min / max as multiples of its even budget share
 LEVEL_MAX_X = 2.5
 EMA_ALPHA = 0.2
@@ -573,7 +573,7 @@ def make_lineage(sp_dir, lineage):
     p = {"root": root}
     for k, sub in (("pretrain", "pretrain"), ("models", "models"), ("csv", "csv"),
                    ("buffers", "buffers"), ("replay", "buffers/replay"),
-                   ("primary", "buffers/primary"), ("run1", "runs/run1")):
+                   ("primary", "buffers/primary"), ("run0", "runs/run0")):
         p[k] = os.path.join(root, *sub.split("/"))
         os.makedirs(p[k], exist_ok=True)
     cfg = os.path.join(root, "config.yaml")

@@ -37,19 +37,19 @@ def plot_source(source):
 def migrate_pretrain_progress(run_dir):
     """First-run split of the unified progress csv.
 
-    Pretraining writes its validation rows straight into eval_progress.csv
-    (bootstrap's unified mode). Selfplay wants that file to hold only its own
-    rows, counting from 0, with the pretraining axis carried on separately in
-    PRETRAIN_CONTINUED_CSV -- which the historic validation stream then keeps
-    extending by PRETRAIN_EPOCH_STEP.
+    Pretraining writes its validation rows straight into csv/eval_progress.csv.
+    Selfplay wants that file to hold only its own rows, counting from epoch 0,
+    with pretraining's rows moved to PRETRAIN_CONTINUED_CSV.
 
     Call once at startup, before next_model_epoch reads the counter. No-op
-    once PRETRAIN_CONTINUED_CSV exists, so it runs exactly one time per run.
-    Everything in eval_progress.csv at that moment is pretraining output --
-    selfplay has not written a row yet -- so the whole file moves.
+    once PRETRAIN_CONTINUED_CSV exists, so it runs at most once per lineage.
     """
-    progress = os.path.join(run_dir, "eval_progress.csv")
-    historic = os.path.join(run_dir, PRETRAIN_CONTINUED_CSV)
+    from chessbot.layout import LineageLayout
+    csv_dir = LineageLayout(run_dir).csv_dir
+    if not os.path.isdir(csv_dir):
+        csv_dir = run_dir
+    progress = os.path.join(csv_dir, "eval_progress.csv")
+    historic = os.path.join(csv_dir, PRETRAIN_CONTINUED_CSV)
 
     if os.path.exists(historic) or not os.path.exists(progress):
         return
@@ -62,8 +62,14 @@ def migrate_pretrain_progress(run_dir):
     # keep the schema, drop the rows: next_model_epoch then returns 0 and the
     # selfplay counter starts clean
     df.iloc[0:0].to_csv(progress, index=False)
-    lo, hi = int(df.model_epoch.min()), int(df.model_epoch.max())
-    print(f"[metrics] moved {len(df)} pretrain rows (epoch {lo}..{hi}) -> "
+    key_col = "model_epoch" if "model_epoch" in df.columns else (
+        "samples" if "samples" in df.columns else None)
+    if key_col:
+        lo, hi = int(df[key_col].min()), int(df[key_col].max())
+        span = f"({key_col} {lo}..{hi}) "
+    else:
+        span = ""
+    print(f"[metrics] moved {len(df)} pretrain rows {span}-> "
           f"{PRETRAIN_CONTINUED_CSV}; eval_progress.csv restarts at 0")
 
 

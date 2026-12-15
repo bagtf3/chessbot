@@ -39,6 +39,7 @@ from chessbot.game_utils import reconcile_game_boards
 
 from chessbot.move_scoring import make_scorer
 
+from chessbot.layout import LineageLayout, run_for_epoch, write_pkl_zst
 from chessbot.review import load_game_index, ANALYZE_PKL
 
 RS = "[rescore]"
@@ -633,7 +634,7 @@ class Rescorer(object):
         self.game_q   = sf_game_q
         self.res_q    = sf_res_q
 
-        self.opening_counts = OpeningCounts(os.path.join(cfg.run_dir, COUNTS_FILE))
+        self.opening_counts = OpeningCounts(cfg.layout.opening_counts_file)
         loaded = self.opening_counts.load()
         n = self.opening_counts.occupancy()
         console.out(f"{RS} opening counts: {'loaded' if loaded else 'cold start'}, "
@@ -818,33 +819,58 @@ class Rescorer(object):
     def get_unprocessed(self):
         """Staged games not yet processed.
 
-        write_lean_record writes <gid>.pkl.gz, appends the final game_index.json
-        row, then deletes the looper .pkl, in that order. So a game is done once
-        it has a final row (which guarantees its gz), and a surviving .pkl marks
-        an unprocessed game. Resume off the staging inbox: reprocess any staged
-        game not yet in the final index whose .pkl is still on disk, clearing a
-        partial gz left by a crash between the gz write and the row append.
+        write_lean_record writes runs/run{r}/<gid>.pkl.zst, appends the final
+        game_indices/game_index_run{r}.json row, then deletes the looper .pkl
+        from staging/raw_games/. On restart, scan only the surviving .pkl files
+        in staging/raw_games/ and load ONLY the game_index_run{r}.json files
+        for the runs those staged games belong to.
         """
-        game_dir = self.config.game_dir
-        final = load_game_index(self.config.game_index_file)
-        final = [final] if isinstance(final, dict) else final
-        done = {str(r.get("game_id")) for r in final}
+        layout = self.config.layout
+        raw_dir = layout.raw_games_dir
+        if not os.path.isdir(raw_dir):
+            return deque()
 
-        staging_path = self.config.game_index_staging_file
+        surviving = {
+            fn[:-4] for fn in os.listdir(raw_dir) if fn.endswith(".pkl")
+        }
+        if not surviving:
+            return deque()
+
+        staging_path = layout.game_index_staging_file
         staging = load_json(staging_path) if os.path.exists(staging_path) else []
         staging = [staging] if isinstance(staging, dict) else staging
 
-        unprocessed_games = deque()
+        # Only consider staged records whose raw .pkl is still on disk
+        candidates = []
+        needed_runs = set()
         for rec in staging:
             gid = str(rec.get("game_id"))
-            if gid in done or gid in self.games_seen:
+            if gid not in surviving or gid in self.games_seen:
                 continue
-            raw_pkl = os.path.join(game_dir, gid + ".pkl")
+            r = run_for_epoch(rec.get("epoch", 0))
+            needed_runs.add(r)
+            candidates.append((rec, gid, r))
+
+        # Load only the per-run index files that could contain these candidates
+        done = set()
+        for r in needed_runs:
+            idx_path = layout.game_index_file(r)
+            if os.path.exists(idx_path):
+                for row in load_game_index(idx_path):
+                    done.add(str(row.get("game_id")))
+
+        unprocessed_games = deque()
+        for rec, gid, r in candidates:
+            if gid in done:
+                continue
+            raw_pkl = layout.raw_game_path(gid)
             if not os.path.exists(raw_pkl):
-                continue  # no source to reprocess from; skip (rare, accepted)
-            gz = os.path.join(game_dir, gid + ".pkl.gz")
-            if os.path.exists(gz):
-                os.remove(gz)  # partial gz from a pre-row crash; redo clean
+                continue
+            # Clear any partial .pkl.zst (or legacy .pkl.gz) left by a pre-row crash
+            for ext in (".pkl.zst", ".pkl.gz"):
+                partial = os.path.join(layout.run_dir(r), gid + ext)
+                if os.path.exists(partial):
+                    os.remove(partial)
             rec["pkl_file"] = raw_pkl
             unprocessed_games.append(rec)
 
@@ -913,15 +939,6 @@ class Rescorer(object):
             policy[idx] += p
         x = self.encode_board(board)
         return x, policy
-
-    def append_flat_policy_example(self, board, ucis, visits, Y, vwht, pwht,
-                                   source='xc0'):
-        x, policy = self.make_policy_example(board, ucis, visits)
-        okey = self.opening_counts.key(board, x)
-        self.opening_counts.bump(okey)
-        self.live_buffer.append(
-            (x, None, sparsify_policy(policy), Y, vwht, pwht, source), okey)
-        return policy
 
     def training_data_from_sf(self, board, mv, tr, sf_won):
         """One SF ply. Policy: Xerces's search when SF played the search's
@@ -1806,8 +1823,8 @@ class Rescorer(object):
                 'stm', 'move_played', 'z_wdl', 'wdl_target', 'policy',
                 'kl', 'kl_value')}
             for k in ('abs_ply', 'sel_method', 'xc0_move', 'stop_reason',
-                      'best_wdl', 'root_wdl_nn', 'xc0h', 'raw_visits', 'pv_len',
-                      'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
+                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'xc0h', 'raw_visits',
+                      'pv_len', 'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
                       'xc0_played_mate_distance'):
@@ -1855,30 +1872,37 @@ class Rescorer(object):
         esl_vals = [p['esl'] for p in out_plies if 'esl' in p]
         header['mean_esl'] = round(sum(esl_vals) / len(esl_vals), 4) if esl_vals else None
 
-        record = {'header': header, 'plies': out_plies}
-        out_path = os.path.join(self.config.game_dir, header['game_id'] + '.pkl.gz')
-        with gzip.open(out_path + '.tmp', 'wb', compresslevel=6) as f:
-            pickle.dump(record, f, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(out_path + '.tmp', out_path)
+        epoch = int(header.get('epoch', 0))
+        run_num = run_for_epoch(epoch)
+        header['run'] = run_num
 
-        self.append_final_index(header, out_path)
+        record = {'header': header, 'plies': out_plies}
+        out_path = self.config.layout.game_log_path(header['game_id'], epoch)
+        write_pkl_zst(record, out_path)
+
+        self.append_final_index(header, out_path, run_num)
 
         old_pkl = game_state.get('pkl_path')
         if old_pkl and old_pkl.lower().endswith('.pkl') and os.path.exists(old_pkl):
             os.remove(old_pkl)
         return record
 
-    def append_final_index(self, header, pkl_gz_path):
-        """Append the closed-out game_index.json row: the header plus the final
-        pkl path, beat_sf, and analysis stats. This row is the done marker."""
+    def append_final_index(self, header, pkl_zst_path, run_num=None):
+        """Append the closed-out game_index_run{N}.json row: the header plus
+        the final pkl.zst path, beat_sf, and analysis stats. This row is the
+        done marker."""
+        if run_num is None:
+            run_num = run_for_epoch(header.get('epoch', 0))
         beat_sf = False
         if header.get('vs_stockfish'):
             result = header.get('result', 0)
             sf_white = header.get('stockfish_color')
             beat_sf = bool((result > 0 and not sf_white) or (result < 0 and sf_white))
 
-        row = {**header, 'pkl_file': pkl_gz_path, 'beat_sf': beat_sf}
-        with open(self.config.game_index_file, 'a', encoding='utf-8') as f:
+        row = {**header, 'run': run_num, 'pkl_file': pkl_zst_path, 'beat_sf': beat_sf}
+        idx_path = self.config.layout.game_index_file(run_num)
+        os.makedirs(os.path.dirname(idx_path), exist_ok=True)
+        with open(idx_path, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, default=str) + '\n')
             f.flush()
 
@@ -2311,8 +2335,12 @@ def combine_analysis_staging(run_dir):
       - If ANALYZE_PKL does not exist, a new combined file is created.
       - Chunk files are removed only after the combined pkl is written.
     """
-    staging = os.path.join(run_dir, "analysis_staging")
-    out_pkl = os.path.join(run_dir, ANALYZE_PKL)
+    layout = LineageLayout(run_dir)
+    staging = layout.analysis_staging_dir
+    if not os.path.isdir(staging):
+        legacy = os.path.join(run_dir, "analysis_staging")
+        staging = legacy if os.path.isdir(legacy) else staging
+    out_pkl = layout.analyze_pkl
 
     # nothing to do if staging doesn't exist
     if not os.path.isdir(staging):
@@ -2389,7 +2417,7 @@ def save_analysis_chunk_simple(run_dir, batch):
     and write it as one pickle into run_dir/analysis_staging/ with a unique
     filename. No tmp file, no exceptions swallowed.
     """
-    staging = os.path.join(run_dir, "analysis_staging")
+    staging = LineageLayout(run_dir).analysis_staging_dir
     os.makedirs(staging, exist_ok=True)
 
     all_dfs = [analysis_out.get("df") for analysis_out in batch]

@@ -173,14 +173,20 @@ REMAINING_GZ = "remaining_untrained.pkl.gz"
 REMAINING_PKL = "remaining_untrained.pkl"
 
 
+def _buffer_dirs(run_dir):
+    """Check buffers/ first (new lineage layout), then run_dir (legacy)."""
+    buf = os.path.join(run_dir, "buffers")
+    return (buf, run_dir) if os.path.isdir(buf) else (run_dir,)
+
+
 def find_live_buffer(run_dir):
-    """Path to the untrained-sample carryover. Checks the current canonical
-    name first, then the backup, then the older names a run might still
-    have on disk. None when nothing is present."""
-    for name in (LIVE_BUFFER_PKL, LIVE_BUFFER_BACKUP_GZ, REMAINING_GZ, REMAINING_PKL):
-        p = os.path.join(run_dir, name)
-        if os.path.exists(p):
-            return p
+    """Path to the untrained-sample carryover. Checks buffers/ first, then
+    legacy run_dir. None when nothing is present."""
+    for base in _buffer_dirs(run_dir):
+        for name in (LIVE_BUFFER_PKL, LIVE_BUFFER_BACKUP_GZ, REMAINING_GZ, REMAINING_PKL):
+            p = os.path.join(base, name)
+            if os.path.exists(p):
+                return p
     return None
 
 
@@ -205,29 +211,32 @@ def write_pkl_shard_plain(records, path):
 def sync_live_buffer(run_dir, records, correction=None):
     """
     Writes both the primary (plain pkl) and backup (gz) copies, and the same
-    pair for the correction buffer when given. Called at load, every retrain,
-    and every round end -- not just on shutdown -- so a crash mid-run loses at
-    most one retrain/round's worth of accumulation instead of the whole run's.
+    pair for the correction buffer when given, into buffers/ (or run_dir for
+    legacy directories without buffers/).
     """
-    pkl_path = os.path.join(run_dir, LIVE_BUFFER_PKL)
-    gz_path = os.path.join(run_dir, LIVE_BUFFER_BACKUP_GZ)
+    buf = os.path.join(run_dir, "buffers")
+    target = buf if os.path.isdir(buf) else run_dir
+    os.makedirs(target, exist_ok=True)
+    pkl_path = os.path.join(target, LIVE_BUFFER_PKL)
+    gz_path = os.path.join(target, LIVE_BUFFER_BACKUP_GZ)
     write_pkl_shard_plain(records, pkl_path)
     write_pkl_gz_shard(records, gz_path)
     if correction is not None:
         write_pkl_shard_plain(correction,
-                              os.path.join(run_dir, CORRECTION_BUFFER_PKL))
+                              os.path.join(target, CORRECTION_BUFFER_PKL))
         write_pkl_gz_shard(correction,
-                           os.path.join(run_dir, CORRECTION_BUFFER_BACKUP_GZ))
+                           os.path.join(target, CORRECTION_BUFFER_BACKUP_GZ))
     return pkl_path
 
 
 def read_correction_buffer(run_dir):
     """The saved correction buffer, or None when the run has never written
     one (its live buffer file then still holds both, told apart by source)."""
-    for name in (CORRECTION_BUFFER_PKL, CORRECTION_BUFFER_BACKUP_GZ):
-        p = os.path.join(run_dir, name)
-        if os.path.exists(p):
-            return read_live_buffer(p)
+    for base in _buffer_dirs(run_dir):
+        for name in (CORRECTION_BUFFER_PKL, CORRECTION_BUFFER_BACKUP_GZ):
+            p = os.path.join(base, name)
+            if os.path.exists(p):
+                return read_live_buffer(p)
     return None
 
 

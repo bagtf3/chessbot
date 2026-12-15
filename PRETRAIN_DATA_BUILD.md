@@ -201,7 +201,7 @@ p    = max(p, 0.8) if mate_distance != 0
   lc0 tars, 8 workers: 3:05 wall, 1,388,620 positions in, 937,211 accepted
   (67.5%), 184 shards, 175 MB. SF limits replay on runs without logged mate
   distances (replay waits on SF ~70%); bt4 keeps up with every blunder.
-- Training smoke test: `m137s_4g10t_d256s` on those shards, 600 steps at
+- Training smoke test: `m137_4g10t_d256s` on those shards, 600 steps at
   batch 256, ~1,460 samples/s: val policy CE 3.37 -> 2.45, WDL CE 1.66 ->
   0.88, policy top-1 7% -> 30%, MCH sign right on 85-98% of mate positions.
   MCH BCE sits near ln 2 because ~97% of targets are 0.5; log the excess over

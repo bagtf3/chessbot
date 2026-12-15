@@ -19,7 +19,7 @@ underperforms, try something else.
 1. **Controller retraining pipeline.** Save ~20% of positions at random
    during gameplay; rescore downsamples to ~10% by usefulness.
 2. **Remove Qmm** everywhere, including the controller.
-3. **Architecture.** `m137s_4g10t_d256s` won the speed test; results in
+3. **Architecture.** `m137_4g10t_d256s` won the speed test; results in
    `ROADMAP_MODEL.md`.
 4. **Encoding.** Locked: xc0-bpa.
 5. **Pretraining data post-process.** Full rebuild from raw sources; design

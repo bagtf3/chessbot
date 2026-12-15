@@ -1,18 +1,18 @@
-"""Build shuffled, pretrain-ready 10240 shards from every data source.
+"""Build shuffled, pretrain-ready SHARD_SIZE shards from every data source.
 
 Sources: the 19 run_tag per-game pkls (game_logs_tmp else game_logs), lc0_pkl
 per-game pkls, and the lc0_distilled_positions shard files. The parent
 gathers every file across sources, shuffles the mega-list, and round-robins it to
 4 workers (each gets a random cross-section of all sources). Each worker streams
 its files -- read, CPL<=30 filter, opening accumulator, per-file shuffle, scatter
-across 16 buffers -- and flushes a buffer only once it passes 40960, drawing 10240
+across 16 buffers -- and flushes a buffer only once it passes BUFFER_CAP, drawing SHARD_SIZE
 at random for hyper-mixing. Reads and writes are async within each worker.
 
 Whole-game exclusion (mean-CPL + collar) comes from the {run_tag}.json keep/exclude
 lists in --filter-dir, built by scan_game_filters_mp.py; excluded games are dropped
 before dispatch. The --cpl-max here is the separate per-ply CPL cap.
 
-Close-out: each worker drains its buffers to full shards and writes the sub-10240
+Close-out: each worker drains its buffers to full shards and writes the sub-SHARD_SIZE
 remainder to a _tail_<wid>.pkl.gz; the parent merges the tails into a final shard.
 
 Usage:
@@ -41,7 +41,7 @@ from chessbot.replay_buffer import (
 )
 
 TD          = r"D:\Data\chessbot_data\training_data"
-SHARD_SIZE  = 10240
+SHARD_SIZE  = 5120
 BUFFER_CAP  = 40960
 N_BUFFERS   = 16
 CPL_MAX     = 30

@@ -411,8 +411,6 @@ class ChessGame(object):
             "dirichlet_eps": cfg.dirichlet_eps,
             "prior_uniform_eps": cfg.prior_uniform_eps,
             "fpu_reduction": cfg.fpu_reduction,
-            "vscale": cfg.vscale,
-            "vscale_gate_q": cfg.vscale_gate_q,
             "move_sample_temp_range": cfg.move_sample_temp_range,
             "move_sample_temp_plies": cfg.move_sample_temp_plies,
         }
@@ -514,9 +512,9 @@ class ChessGame(object):
         # keep a small list of items for gameplay checking
         self.recents.append((mv, Q_stm, Q_white, best_q, turn, resign_q))
 
-        # boost- and Qmm-force-decided visits are left out of the policy target
+        # boost-decided visits are left out of the policy target
         ucis = [cd.uci for cd in details]
-        visits = [max(0, cd.N - cd.boosted_N - cd.forced_N) for cd in details]
+        visits = [max(0, cd.N - cd.boosted_N) for cd in details]
 
         data = {
             "abs_ply": self.board.history_size(),
@@ -533,6 +531,7 @@ class ChessGame(object):
             "sims_max": int(sp["sims_max"]),
             "best_wdl": best_wdl,
             "root_wdl_nn": root_wdl_nn,
+            "root_mch_nn": rnd(root.nn_mch_stm, 4),
             "xc0h": np.asarray(self.board.history_tokens(XC0H_K), dtype=np.int16),
             "raw_visits": build_raw_visits_sparse(self.board, ucis, visits),
             "avg_depth": rnd(avg_depth, 2), "max_depth": max_depth,
@@ -574,7 +573,7 @@ class ChessGame(object):
                 "P_raw": rnd(cd.raw_prior, 4), "U": rnd(U, 4),
                 "Qema": rnd(cd.Qema, 4), "Qdelta_sign": rnd(cd.Qdelta_sign, 4),
                 "boosted": cd.boosted_N,
-                "Qmm": rnd(cd.Qmm, 4),
+                "mch": rnd(cd.mch, 4),
                 "Q_draw": rnd(cd.draw, 4) if cd.n_done > 0 else float("nan"),
                 "is_terminal": cd.is_terminal,
             }
@@ -596,7 +595,7 @@ class ChessGame(object):
 
     def pv_dicts(self, start):
         return [{"uci": x.uci, "visits": int(x.visits), "P": rnd(x.P, 4),
-                 "Q": rnd(x.Q, 4)}
+                 "Q": rnd(x.Q, 4), "mch": rnd(x.mch, 4)}
                 for x in self.tree.principal_variation(PV_MAX, start)]
 
     def set_expert_result(self, result, expert_s=None):

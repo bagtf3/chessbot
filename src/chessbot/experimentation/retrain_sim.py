@@ -50,7 +50,7 @@ LR_HI = 3.54e-05
 VAL_RECORDS = 20_480
 TEST_RECORDS = 10_240
 # extra primary shards drawn so the holdouts cost the training set nothing
-HOLDOUT_SHARDS = 5
+HOLDOUT_SHARDS = 10
 LOAD_THREADS = 8
 EVAL_CHUNK = 4096
 

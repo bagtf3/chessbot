@@ -23,7 +23,7 @@ the loss and the logs. Retrains from epoch 804 on use it.
   rep/stm bits, castling, frames present). The model unpacks the bits on
   the GPU (multiply + floor, exact in fp16), so the host does no casts.
   pyfastchess writes it (`xc0bpa_inplace`, `xc0bpa_ring`, `LEAF_XC0BPA`).
-- Architecture: **`m137s_4g10t_d256s`** won the speed test. 4 split-gate
+- Architecture: **`m137_4g10t_d256s`** won the speed test. 4 split-gate
   convs, 10 SwiGLU tx blocks at 256 with smolgen (one shared generator), the
   last writing 512. Per-square WDL + tanh MCH value head with separate WDL
   and MCH gates; from/to policy at 512; no smartgate.
@@ -34,7 +34,7 @@ the loss and the logs. Retrains from epoch 804 on use it.
 |---|---|---|
 | m13-7 prod (xc0h) | 4,716 | 11,505 |
 | m137f_2g_4d256_4d512s | 5,567 | 11,013 |
-| **m137s_4g10t_d256s** | 4,637 | 10,788 |
+| **m137_4g10t_d256s** | 4,637 | 10,788 |
 | m137f_4g8t_4d256_4d512 | 5,377 | 10,757 |
 | m137f_4c8t_4d256_4d512 | 5,020 | 10,673 |
 | m137s_8c8t_d256_smolgen | 4,316 | 10,561 |

@@ -110,14 +110,11 @@ DEFAULTS = {
     "server_threads": 2,
     "seed": 1,
     # search params set over the run config's
-    "vscale": 0.9,
-    "vscale_gate_q": 0.9,
     "fpu_reduction": 0.2,
     "qema_span": 160,
     "qdelta_span": 160,
 }
-SEARCH_OVERRIDES = (
-    "vscale", "vscale_gate_q", "fpu_reduction", "qema_span", "qdelta_span")
+SEARCH_OVERRIDES = ("fpu_reduction", "qema_span", "qdelta_span")
 
 
 def dominance(visits, root_n, ceiling, min_decision):
@@ -764,8 +761,13 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
 
             keys_np, enc_np = forest.get_all_history_tokens()
             for i in range(0, len(keys_np), macro):
-                pol, wdl = infer((enc_np[i:i + macro],))
-                raw_cache_bulk_insert_np(keys_np[i:i + macro], wdl, pol)
+                out_nn = infer((enc_np[i:i + macro],))
+                if len(out_nn) == 3:
+                    pol, wdl, mch = out_nn
+                else:
+                    pol, wdl = out_nn
+                    mch = None
+                raw_cache_bulk_insert_np(keys_np[i:i + macro], wdl, pol, mch)
                 tel["batches"] += 1
                 tel["batch_n"] += len(keys_np[i:i + macro])
 

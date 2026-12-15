@@ -19,7 +19,7 @@ import zstandard
 XC0BPA_WIDTH = 1349
 # MCH target: signed Hill function of the mate distance; MCH_K is the
 # half-strength distance, MCH_P the Hill coefficient
-MCH_K = 6.0
+MCH_K = 5.0
 MCH_P = 3.0
 PLANES_WIDTH = 6 * 12 * 8
 META = PLANES_WIDTH + 12 * 64

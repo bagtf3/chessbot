@@ -641,8 +641,13 @@ class GameLooper(object):
         if self.last_infer_end is not None:
             self.infer_gaps.append(start - self.last_infer_end)
 
-        probs_np, vals_np = self.infer((boards_np,))
-        raw_cache_bulk_insert_np(keys_np, vals_np, probs_np)
+        out = self.infer((boards_np,))
+        if len(out) == 3:
+            probs_np, vals_np, mch_np = out
+        else:
+            probs_np, vals_np = out
+            mch_np = None
+        raw_cache_bulk_insert_np(keys_np, vals_np, probs_np, mch_np)
         self.last_infer_end = now()
         self.prediction_times.append(self.last_infer_end - start)
         

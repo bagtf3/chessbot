@@ -1106,10 +1106,16 @@ def make_pt_infer(model, max_bs, encoding_type="xc0"):
                 enc_t = enc_t.half()
             else:
                 enc_t = torch.from_numpy(enc_np).long().to(device)
-            logits, value = model(enc_t)
+            out = model(enc_t)
+            if len(out) == 3:
+                logits, value, mch = out
+                mch_np = mch.float().reshape(-1).cpu().numpy()
+            else:
+                logits, value = out
+                mch_np = np.zeros(enc_t.shape[0], dtype=np.float32)
         logits = logits.float()
         wdl = F.softmax(value.float(), dim=-1)
-        return logits.cpu().numpy(), wdl.cpu().numpy()
+        return logits.cpu().numpy(), wdl.cpu().numpy(), mch_np
 
     if max_bs is None:
         return model, base_fwd
@@ -1119,13 +1125,16 @@ def make_pt_infer(model, max_bs, encoding_type="xc0"):
         B = int(enc_np.shape[0])
         if B <= max_bs:
             return base_fwd(pair)
-        logits_parts, wdl_parts = [], []
+        logits_parts, wdl_parts, mch_parts = [], [], []
         for i in range(0, B, max_bs):
             j = min(i + max_bs, B)
-            lg, w = base_fwd((enc_np[i:j],))
+            lg, w, m = base_fwd((enc_np[i:j],))
             logits_parts.append(lg)
             wdl_parts.append(w)
-        return np.concatenate(logits_parts, axis=0), np.concatenate(wdl_parts, axis=0)
+            mch_parts.append(m)
+        return (np.concatenate(logits_parts, axis=0),
+                np.concatenate(wdl_parts, axis=0),
+                np.concatenate(mch_parts, axis=0))
 
     return model, fwd
 
@@ -1156,7 +1165,16 @@ def export_ts_to_onnx(ts_path, onnx_path, encoding_type="xc0"):
     else:
         dummy = torch.zeros(1, 64, dtype=torch.long, device='cuda')
     with torch.no_grad():
-        model(dummy)  # verify forward pass before export
+        sample_out = model(dummy)  # verify forward pass before export
+    has_mch = len(sample_out) == 3
+    output_names = ['policy_logits', 'value_out', 'mch_out'] if has_mch else ['policy_logits', 'value_out']
+    dynamic_axes = {
+        'enc_in':        {0: 'batch'},
+        'policy_logits': {0: 'batch'},
+        'value_out':     {0: 'batch'},
+    }
+    if has_mch:
+        dynamic_axes['mch_out'] = {0: 'batch'}
 
     import warnings
     with warnings.catch_warnings():
@@ -1165,12 +1183,8 @@ def export_ts_to_onnx(ts_path, onnx_path, encoding_type="xc0"):
             model, dummy, onnx_path,
             opset_version=18,
             input_names=['enc_in'],
-            output_names=['policy_logits', 'value_out'],
-            dynamic_axes={
-                'enc_in':        {0: 'batch'},
-                'policy_logits': {0: 'batch'},
-                'value_out':     {0: 'batch'},
-            },
+            output_names=output_names,
+            dynamic_axes=dynamic_axes,
             do_constant_folding=False,
         )
 

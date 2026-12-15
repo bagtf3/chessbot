@@ -35,13 +35,18 @@ REQ = struct.Struct("<II")
 REP = struct.Struct("<I")
 
 
+def _out_names(sess):
+    names = [o.name for o in sess.get_outputs()]
+    return ["policy_logits", "value_out", "mch_out"] if "mch_out" in names else ["policy_logits", "value_out"]
+
+
 def load_sessions(cmd, spec):
     sessions = [make_trt_session(cmd["onnx"], cmd["model_name"], cmd["trt_dir"],
                                  spec["max_bs"], spec["encoding"])
                 for _ in range(spec["n_threads"])]
     dummy = enc_dummy(spec["max_bs"], spec["encoding"])
     for sess in sessions:
-        sess.run(OUT_NAMES, {"enc_in": dummy})
+        sess.run(_out_names(sess), {"enc_in": dummy})
     return sessions
 
 
@@ -55,6 +60,8 @@ def make_slots(n_slots, spec, sess):
                 ORT_DTYPES[outs["policy_logits"].type]),
         "wdl": ((max_bs, 3), ORT_DTYPES[outs["value_out"].type]),
     }
+    if "mch_out" in outs:
+        shapes["mch"] = ((max_bs,), ORT_DTYPES[outs["mch_out"].type])
     blocks, slots, descs = [], [], []
     for _ in range(n_slots):
         views, names = {}, {}
@@ -104,9 +111,12 @@ def server_main(spec, first_load, reqs, reps, ctrl, ready_q, ready_ev,
                     return
                 i, seq, n = job
                 s = slots[i]
-                p, v = sess.run(OUT_NAMES, {"enc_in": s["enc"][:n]})
-                s["pol"][:n] = p
-                s["wdl"][:n] = v
+                run_names = _out_names(sess)
+                res = sess.run(run_names, {"enc_in": s["enc"][:n]})
+                s["pol"][:n] = res[0]
+                s["wdl"][:n] = res[1]
+                if "mch" in s and len(res) == 3:
+                    s["mch"][:n] = res[2].reshape(-1)
                 try:
                     reps[i].send_bytes(REP.pack(seq))
                 except OSError:
@@ -192,6 +202,7 @@ def make_remote_infer(remote):
     views = {k: np.ndarray(shape, dtype=dt, buffer=shm[k].buf)
              for k, (shape, dt) in remote["shapes"].items()}
     enc, pol, wdl = views["enc"], views["pol"], views["wdl"]
+    mch_view = views.get("mch")
     req, rep = remote["req"], remote["rep"]
     # random start, so a fresh worker never collides with its predecessor's seq
     seq = int.from_bytes(os.urandom(4), "little")
@@ -209,7 +220,8 @@ def make_remote_infer(remote):
         logits = pol[:n].astype(np.float32)
         wdl_raw = wdl[:n].astype(np.float32)
         e = np.exp(wdl_raw - wdl_raw.max(axis=-1, keepdims=True))
-        return logits, e / e.sum(axis=-1, keepdims=True)
+        mch = mch_view[:n].astype(np.float32) if mch_view is not None else np.zeros(n, dtype=np.float32)
+        return logits, e / e.sum(axis=-1, keepdims=True), mch
 
     # the views die with these handles
     infer.shm = shm

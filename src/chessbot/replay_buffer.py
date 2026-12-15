@@ -43,23 +43,23 @@ import numpy as np
 
 
 LIVE_BUFFER_SIZE = 204_800
-SHARD_SIZE = 10_240
+SHARD_SIZE = 5_120
 # correction shards (the fast track) are named apart so a retrain can draw
 # one ahead of the rest. The prefix predates the name: shards already
 # waiting in primary keep their fast track.
 CORRECTION_SHARD_PREFIX = "lc0-"
-PRIMARY_TRIGGER_SHARDS = 144
-RETRAIN_PRIMARY_SHARDS = 12
-RETRAIN_REPLAY_SHARDS = 12
+PRIMARY_TRIGGER_SHARDS = 288
+RETRAIN_PRIMARY_SHARDS = 24
+RETRAIN_REPLAY_SHARDS = 24
 # non-lc0 primary shards read for the held-out fit check only, never trained,
 # never rewritten, left in primary for a later retrain
-RETRAIN_HOLDOUT_SHARDS = 1
+RETRAIN_HOLDOUT_SHARDS = 2
 # 0 turns the historic draw off; its validation slice is then empty and skipped
 RETRAIN_HISTORIC_SHARDS = 0
-REPLAY_SEED_SHARDS = 144
+REPLAY_SEED_SHARDS = 288
 # initial primary fill, left short of the trigger so selfplay supplies the
 # last few shards of the first cycle rather than retraining on pure seed
-PRIMARY_SEED_SHARDS = 140
+PRIMARY_SEED_SHARDS = 280
 SEED_SOURCE = "historic_seeded"
 SF_SOURCE = "sf"
 

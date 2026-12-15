@@ -26,7 +26,9 @@ import time
 import numpy as np
 
 from chessbot import SP_DIR
-from chessbot.replay_buffer import sparsify_policy, new_shard_path, write_pkl_gz_shard
+from chessbot.replay_buffer import (
+    SHARD_SIZE, new_shard_path, sparsify_policy, write_pkl_gz_shard,
+)
 
 LC0_SHARD_DIR = r"D:\Data\chessbot_data\training_data\lc0_distilled_positions"
 LC0_BATCH_SIZE = 128
@@ -173,7 +175,7 @@ def write_index_row(fh, index_row, record):
 
 class Lc0Thread(threading.Thread):
     """Owns bt4 inference. Drains (lc0_feats, xc0h) from a queue.Queue,
-    fires batches, writes 10240-record shards to LC0_SHARD_DIR."""
+    fires batches, writes SHARD_SIZE-record shards to LC0_SHARD_DIR."""
 
     def __init__(self, infer_fn, model_name='lc0', batch_size=LC0_BATCH_SIZE,
                  shard_dir=LC0_SHARD_DIR):
@@ -242,11 +244,11 @@ class Lc0Thread(threading.Thread):
                 'lc0_distilled',
             )
             self.buffer.append(rec)
-        while len(self.buffer) >= 10240:
-            shard, self.buffer = self.buffer[:10240], self.buffer[10240:]
+        while len(self.buffer) >= SHARD_SIZE:
+            shard, self.buffer = self.buffer[:SHARD_SIZE], self.buffer[SHARD_SIZE:]
             path = new_shard_path(self.shard_dir, suffix=f'-{self.model_name}.pkl.gz')
             write_pkl_gz_shard(shard, path)
-            self.n_written += 10240
+            self.n_written += SHARD_SIZE
             self.n_shards += 1
 
     def flush(self):

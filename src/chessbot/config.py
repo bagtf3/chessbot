@@ -163,17 +163,12 @@ class Config(object):
     qema_span = 40
     qdelta_span = 100
     recent_visits_span = 400    # visit_share EMA span
-    # qmm_force sends a visit to each new Qmm leader; qmm_gate is the completed
-    # backups a child needs to join Qmm (0 = 1)
-    qmm_force = False
-    qmm_gate = 0
-    qmm_min_visits = 3
     # proven results are exact leaves and a proven root plays its proof
     sticky_bounds = False
     # mate scout: a full-width forced-mate search on fresh leaves whose
-    # parent |Q| is at least scout_gate, scout_plies deep (0 = off). limits
-    # per call: time in us and nodes, None = no cap
-    scout_gate = 0.92
+    # parent |mch| is at least scout_mch_gate (0 = every leaf), scout_plies
+    # deep (0 = off). limits per call: time in us and nodes, None = no cap
+    scout_mch_gate = 0.12
     scout_plies = 0
     scout_limits = {"time": 50, "nodes": None}
     # a node whose most-visited move differs from its top raw prior, or whose
@@ -199,9 +194,6 @@ class Config(object):
     learning_rate = 1e-4          # optimizer LR; applied fresh at every retrain
     retrain_weight_decay = 0.005  # AdamW decoupled, 2D+ weights only
     adam_beta2 = 0.9917           # Adam v-window: 1/(1-beta2) steps; 0.9917~=120, 0.999~=1000
-    vscale = 0.9
-    # vscale applies only while raw |root Q| > vscale_gate_q (0 = always)
-    vscale_gate_q = 0.9
     # value outcome before a sampled deviation = search WDL at that deviation
     value_bootstrap_at_sample = False
     contempt_zero_q  = 0.0

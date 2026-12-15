@@ -271,13 +271,21 @@ class TensorFlowThread(object):
                 if infer is None:
                     continue
 
-                probs_np, vals_np = infer((boards_np,))
+                out = infer((boards_np,))
+                if len(out) == 3:
+                    probs_np, vals_np, mch_np = out
+                else:
+                    probs_np, vals_np = out
+                    mch_np = None
 
                 real_idx = [i for i, k in enumerate(keys) if k != KEY_PAD]
                 if real_idx:
                     idx = np.array(real_idx)
                     real_keys = np.array([keys[i] for i in real_idx], dtype=np.uint64)
-                    raw_cache_bulk_insert_np(real_keys, vals_np[idx], probs_np[idx])
+                    raw_cache_bulk_insert_np(
+                        real_keys, vals_np[idx], probs_np[idx],
+                        mch_np[idx] if mch_np is not None else None,
+                    )
                     with self.preds_lock:
                         self.last_preds_cached += 1
                         self.preds_ev.set()

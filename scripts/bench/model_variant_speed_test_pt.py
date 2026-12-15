@@ -51,7 +51,7 @@ DEFAULT_BATCH_SIZES = [16, 32, 64, 256]
 MODEL_NAMES = [
     "m13-7-8c8t-d256",
     "m137s_8c8t_d256_smolgen",
-    "m137s_4g10t_d256s",
+    "m137_4g10t_d256s",
     "m137f_4g_8d256_2d512s",
     "m12t_10d256_2d512s",
 ]

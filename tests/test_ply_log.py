@@ -35,8 +35,7 @@ def cfg():
     pyfastchess.priors_cache_clear()
     c = Config()
     c.update({"dirichlet_eps": 0.0, "sims_ceiling": 1200,
-              "sharp_boost": 0.5, "sharp_lo": 0, "sharp_hi": 100000,
-              "qmm_force": True, "qmm_min_visits": 1})
+              "sharp_boost": 0.5, "sharp_lo": 0, "sharp_hi": 100000})
     return c
 
 

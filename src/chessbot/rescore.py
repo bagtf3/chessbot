@@ -24,7 +24,7 @@ from chessbot.utils import (
     QUALITY, ReportRow, report_row_name, cell,
 )
 from chessbot.replay_buffer import (
-    LiveBuffer, SF_SOURCE, sparsify_policy,
+    LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
     new_shard_path, write_pkl_gz_shard, flush_correction_shards, is_lc0_record,
 )
 from chessbot.opening_counts import (
@@ -721,7 +721,7 @@ class Rescorer(object):
         self.lc0_cfg = None
 
         # fills from lc0 replays whose ply0 clears the SF audit; flushed to a
-        # shard at 10240, for the next pretraining run, not selfplay training
+        # shard at SHARD_SIZE, for the next pretraining run, not selfplay training
         self.lc0_pretrain_buffer = []
 
         self.init_analyzer()
@@ -1014,7 +1014,6 @@ class Rescorer(object):
             rescore_esl_inaccuracy=cfg.rescore_esl_inaccuracy,
             rescore_esl_blunder=cfg.rescore_esl_blunder,
             rescore_analyze_batch=cfg.rescore_analyze_batch,
-            vscale=cfg.vscale,
         )
 
         game_state = {
@@ -1394,9 +1393,9 @@ class Rescorer(object):
         if not records or not LC0_BRP_SHARD_DIR:
             return
         self.lc0_pretrain_buffer.extend(records)
-        while len(self.lc0_pretrain_buffer) >= 10240:
+        while len(self.lc0_pretrain_buffer) >= SHARD_SIZE:
             shard, self.lc0_pretrain_buffer = (
-                self.lc0_pretrain_buffer[:10240], self.lc0_pretrain_buffer[10240:])
+                self.lc0_pretrain_buffer[:SHARD_SIZE], self.lc0_pretrain_buffer[SHARD_SIZE:])
             os.makedirs(LC0_BRP_SHARD_DIR, exist_ok=True)
             write_pkl_gz_shard(shard, new_shard_path(LC0_BRP_SHARD_DIR))
 

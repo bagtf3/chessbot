@@ -167,11 +167,17 @@ VARIANTS: dict[str, dict] = {
         n_plain=0, n_gated=0, n_ff=6, n_swiglu=4, n_wide=2,
         wide_smolgen=True, prelu=True,
     ),
-    "m137s_4g10t_d256s": dict(
+    "m137_4g10t_d256s": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
         encoding="xc0-bpa",
         n_plain=0, n_gated=4, end_split=True, n_ff=0, n_swiglu=10, n_wide=0,
-        prelu=True,
+        head_proj=True, prelu=True,
+    ),
+    "m137s_2g4t_d64": dict(
+        conv_filters=64, wide_filters=128, num_heads=4, ff_dim=256, xc0h_K=6,
+        encoding="xc0-bpa",
+        n_plain=0, n_gated=2, end_split=True, n_ff=0, n_swiglu=4, n_wide=0,
+        head_proj=True, prelu=True,
     ),
     "m137f_2g_2d256_6d512s": dict(
         conv_filters=256, wide_filters=512, num_heads=8, ff_dim=1024, xc0h_K=6,
@@ -2888,8 +2894,9 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
     is scaled by sigmoid(g(query)). The trunk has no final norm; each head norms
     its own input. Heads: policy is one residual MLP over the full D2, split
     into from / to halves for a bilinear dot; value is a per-square MLP to 3 WDL
-    logits, 1 MCH logit and two sigmoid gates (WDL, MCH), gated and summed over
-    squares plus a global bias, with tanh on the summed MCH. Returns (policy, wdl, mch). No
+    logits, 1 MCH logit and two sigmoid gates (WDL, MCH), gated, summed over
+    squares and scaled by V_SCALE; WDL adds a global bias, MCH takes a tanh with
+    no bias (no mate is exactly 0). Returns (policy, wdl, mch). No
     global tokens and no smartgate: the 1858 logits are unmasked, so training
     must mask illegal moves in the loss."""
     import torch
@@ -2919,6 +2926,7 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
     VH, VH2 = D2 // 2, 64    # value MLP hidden widths
     LEAK = 0.03
     PRELU_MIN, PRELU_MAX = -0.5, 0.5
+    V_SCALE = SEQ_LEN ** -0.5   # per-square value sums scaled back to one square's spread
 
     sl_idx = torch.from_numpy(
         pyfastchess.build_sometimes_legal_mask()).bool().nonzero(as_tuple=True)[0]
@@ -3088,15 +3096,17 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             self.v2 = nn.Linear(VH, VH2)
             self.v_out = nn.Linear(VH2, 6)
             self.v_bias = nn.Parameter(torch.zeros(3))
-            self.mch_bias = nn.Parameter(torch.zeros(1))
+            # True: forward returns the pre-tanh MCH logit (training); export keeps tanh
+            self.mch_logit = False
 
             # one residual MLP over the full width, split into from / to after
             self.p_up = nn.Linear(D, D2) if head_proj else None
             self.p_norm = nn.LayerNorm(D2)
             self.p1 = nn.Linear(D2, D2)
             self.p2 = nn.Linear(D2, D2, bias=False)
-            self.from_dot_norm = nn.LayerNorm(HD)
-            self.to_dot_norm = nn.LayerNorm(HD)
+            # no gains: unit-scale from / to vectors bound every logit to +-sqrt(HD)
+            self.from_dot_norm = nn.LayerNorm(HD, elementwise_affine=False)
+            self.to_dot_norm = nn.LayerNorm(HD, elementwise_affine=False)
             self.promo_from = nn.Linear(HD, 3, bias=False)
             self.promo_to = nn.Linear(HD, 3, bias=False)
             self.register_buffer("sl_idx", sl_idx)
@@ -3130,7 +3140,7 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             v, g = self.value_squares(self.trunk_forward(x_in))
             B = v.shape[0]
             g = g[..., :1]
-            contrib = (v[..., :3] * g).transpose(1, 2).reshape(B, 3, 8, 8)
+            contrib = (v[..., :3] * g * V_SCALE).transpose(1, 2).reshape(B, 3, 8, 8)
             contrib = contrib - contrib.mean(dim=1, keepdim=True)
             return contrib, g.reshape(B, 8, 8), self.v_bias.detach()
 
@@ -3139,17 +3149,24 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             x = self.trunk_forward(x_in)
 
             v, g = self.value_squares(x)
-            wdl = (v[..., :3] * g[..., :1]).sum(dim=1) + self.v_bias
-            mch = torch.tanh((v[..., 3:] * g[..., 1:]).sum(dim=1) + self.mch_bias)
+            wdl = (v[..., :3] * g[..., :1]).sum(dim=1) * V_SCALE + self.v_bias
+            mch = (v[..., 3:] * g[..., 1:]).sum(dim=1) * V_SCALE
+            if not self.mch_logit:
+                mch = torch.tanh(mch)
 
             p = self.p_norm(x if self.p_up is None else self.p_up(x))
             fv, tv = (p + self.p2(F.gelu(self.p1(p)))).split(HD, dim=-1)
-            dots_full = torch.bmm(
-                self.from_dot_norm(fv), self.to_dot_norm(tv).transpose(1, 2)) * (HD ** -0.5)
+            fn, tn = self.from_dot_norm(fv), self.to_dot_norm(tv)
+            # 1 / sqrt(HD) split across both sides so the fp16 bmm never sees the
+            # unscaled sums
+            s = HD ** -0.25
+            dots_full = torch.bmm(fn * s, (tn * s).transpose(1, 2))
             dots     = dots_full.reshape(B, 64 * 64)
             dots_sub = dots_full[:, 48:56, 56:64]
-            pf = self.promo_from(fv[:, 48:56, :])
-            pt = self.promo_to(tv[:, 56:64, :])
+            # unit-norm promo weights on the normed vectors: each term within
+            # +-sqrt(HD), the same bound as the from / to dot
+            pf = F.linear(fn[:, 48:56, :], F.normalize(self.promo_from.weight, dim=-1))
+            pt = F.linear(tn[:, 56:64, :], F.normalize(self.promo_to.weight, dim=-1))
             promo = (dots_sub[..., None] + pf[:, :, None, :] + pt[:, None, :, :]
                      ).permute(0, 3, 2, 1).reshape(B, 192)
             policy = torch.cat(
@@ -3212,7 +3229,8 @@ PT_BUILDERS: dict[str, object] = {
     "m137f_4g_8d256_2d512s":                build_pt_m137_franken,
     "m137f_4g8t_4d256_4d512":               build_pt_m137_franken,
     "m137f_4g_4d256_4d512s":                build_pt_m137_franken,
-    "m137s_4g10t_d256s":                    build_pt_m137_franken,
+    "m137_4g10t_d256s":                    build_pt_m137_franken,
+    "m137s_2g4t_d64":                       build_pt_m137_franken,
     "m12t_10d256_2d512s":                   build_pt_m137_franken,
     "m137f_2g_2d256_6d512s":                build_pt_m137_franken,
     "m137f_2g_8d512s":                      build_pt_m137_franken,

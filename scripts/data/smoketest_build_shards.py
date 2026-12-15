@@ -19,7 +19,7 @@ from chessbot import SP_DIR
 from chessbot.replay_buffer import write_pkl_gz_shard
 
 MAX_SHARDS = 5
-SHARD_SIZE = 10240
+SHARD_SIZE = 5120
 
 
 def policy_to_sparse(policy_list):

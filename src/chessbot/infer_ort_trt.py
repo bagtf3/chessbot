@@ -79,6 +79,9 @@ def make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc
 def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc0"):
     sess = make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type)
     is_lc0 = encoding_type == "lc0"
+    out_names = [o.name for o in sess.get_outputs()]
+    has_mch = 'mch_out' in out_names
+    run_names = ['policy_logits', 'value_out', 'mch_out'] if has_mch else ['policy_logits', 'value_out']
 
     def infer(pair):
         if is_lc0:
@@ -88,14 +91,13 @@ def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="
             enc_np = enc_np.astype(np.float16)
         else:
             enc_np = np.asarray(pair[0], dtype=np.int64)
-        pol_fp16, wdl_fp16 = sess.run(
-            ['policy_logits', 'value_out'], {'enc_in': enc_np}
-        )
-        logits = pol_fp16.astype(np.float32)
-        wdl_raw = wdl_fp16.astype(np.float32)
+        outs = sess.run(run_names, {'enc_in': enc_np})
+        logits = outs[0].astype(np.float32)
+        wdl_raw = outs[1].astype(np.float32)
         e = np.exp(wdl_raw - wdl_raw.max(axis=-1, keepdims=True))
         wdl = e / e.sum(axis=-1, keepdims=True)
-        return logits, wdl
+        mch = outs[2].astype(np.float32).reshape(-1) if has_mch else np.zeros(len(logits), dtype=np.float32)
+        return logits, wdl, mch
 
     return sess, infer
 
@@ -125,7 +127,7 @@ def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch,
     sess = make_trt_session(onnx_path, model_name, trt_dir, macro_batch,
                             encoding_type)
     dummy = enc_dummy(macro_batch, encoding_type)
-    sess.run(['policy_logits', 'value_out'], {'enc_in': dummy})
+    sess.run([o.name for o in sess.get_outputs()], {'enc_in': dummy})
     del sess
     gc.collect()
     print(f'[trt] TRT engine ready ({time.time() - t0:.0f}s)', flush=True)

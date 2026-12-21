@@ -11,8 +11,8 @@ one-row-per-game slice) and small summary/results dicts; df_means converts
 alongside when present and any other keys go to analyze_meta.pkl.
 
 ONLY run this on a cold run. rescore.py, build_bootstrap_records.py,
-clean_training_data.py, eval_selfplay.py, mine_search.py and review_cli.py all
-read the pkl path directly and will not find it afterwards.
+clean_training_data.py, eval_selfplay.py and mine_search.py all read
+the pkl path directly and will not find it afterwards.
 
   python scripts/tools/convert_analyze_to_parquet.py <run_tag> [--dry-run]
 """

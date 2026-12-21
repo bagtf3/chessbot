@@ -76,7 +76,7 @@ class GameLooper(object):
     Orchestrates N games concurrently, central batching, caches, and training.
     """
     def __init__(self, model, cfg, recent_q, telem_q, msg_q, game_queue=None, sf_queue=None,
-                 remote=None, lc0_link=None):
+                 remote=None, lc0_link=None, sf_link=None):
         self.id = cfg.id
         self.config = cfg
         self.recent_games_q = recent_q
@@ -101,6 +101,8 @@ class GameLooper(object):
         self.remote = remote
         # (client id, router in_q, reply queue) to the lc0 server, or None
         self.lc0_link = lc0_link
+        # (client id, sf_server in_q, reply queue) to unified SFServer, or None
+        self.sf_link = sf_link
         self.forest = MCTSForest()
 
         # the search controller lives in C++ (one model per process); trees
@@ -187,12 +189,14 @@ class GameLooper(object):
     def load_policy_value_model(self):
         cfg = self.config
         encoding = cfg.encoding_type
-        if encoding not in ("xc0", "lc0", "xc0h"):
+        if encoding not in ("xc0", "lc0", "xc0h", "xc0-bpa"):
             raise RuntimeError(f"unknown encoding_type {encoding!r}")
 
         # the encoder is chosen SOLELY by encoding_type -- never by the backend.
         if encoding == "lc0":
             self.batch_encoder = self.forest.get_all_lc0_features
+        elif encoding == "xc0-bpa":
+            self.batch_encoder = self.forest.get_all_leaf_rows
         elif encoding == "xc0h":
             self.batch_encoder = self.forest.get_all_history_tokens
         else:
@@ -204,7 +208,7 @@ class GameLooper(object):
 
         elif cfg.inference_backend == "ort_trt":
             self.model, self.infer = make_ort_trt_infer(
-                cfg.model_path,
+                cfg.onnx_path,
                 cfg.trt_model_name,
                 cfg.trt_cache,
                 cfg.macro_batch,
@@ -381,7 +385,7 @@ class GameLooper(object):
             self.add_game(spec)
 
     def add_game(self, spec, at=None):
-        if spec.meta.get("vs_stockfish"):
+        if spec.meta.get("vs_stockfish") and self.sf_link is None:
             self.ensure_sf_thread(spec.cfg)
 
         cg = ChessGame(spec=spec)
@@ -409,9 +413,41 @@ class GameLooper(object):
         # plies never do
         explore = (game.meta.get("scenario") == "vs_stockfish"
                    and game.python_chess_board.ply() < SF_EXPLORE_PLIES)
+        if self.sf_link is not None:
+            cid, sf_in_q, _ = self.sf_link
+            prio = 0 if is_validation(game.meta) else 1
+            sf_in_q.put({"client": cid, "req": {
+                "kind": "move",
+                "fen": game.python_chess_board.fen(),
+                "depth": game.meta.get("sf_depth") or game.config.sf_validation_depth,
+                "explore": explore,
+                "priority": prio,
+                "meta": {"game_id": game.game_id},
+            }})
+            return
         self.ensure_sf_thread(game.config)
         self.sf_thread.submit(game.game_id, game.python_chess_board,
                               depth=game.meta.get("sf_depth"), explore=explore)
+
+    def drain_sf_replies(self):
+        """SF moves from unified SFServer for this worker's vs_stockfish and
+        paired_validation games."""
+        if self.sf_link is None:
+            return
+        reply_q = self.sf_link[2]
+        while True:
+            try:
+                rep = reply_q.get_nowait()
+            except Empty:
+                return
+            g = self.expert_games.get((rep.get("meta") or {}).get("game_id"))
+            if g is None or g.expert != "sf":
+                continue
+            res_tup = rep.get("res_tup")
+            if res_tup is None:
+                print(f"[sf] failed after retries for game {g.game_id[:8]} ply {g.plies} "
+                      f"({rep.get('error')}), xc0 plays the turn", flush=True)
+            g.set_expert_result(res_tup, rep.get("elapsed", 0.0))
 
     def drain_lc0_replies(self):
         """lc0 moves for this worker's vs_leela games. A reply for a game this
@@ -507,6 +543,7 @@ class GameLooper(object):
                         game_id, res_tup, sf_s = tup
                         self.expert_games[game_id].set_expert_result(res_tup, sf_s)
 
+            self.drain_sf_replies()
             self.drain_lc0_replies()
 
             # every pass fills from the top of the list until the batch is full
@@ -534,8 +571,13 @@ class GameLooper(object):
                                        or {}).get("time")
                                 if srv is not None:
                                     self.lc0_srv_times.append(srv)
-                            expert_terminal = game.apply_expert_result(
-                                game.expert_result, game.expert)
+                            if game.expert == "sf" and game.expert_result is None:
+                                game.expert_pending = False
+                                game.expert_ready = False
+                                expert_terminal = game.make_move_from_tree()
+                            else:
+                                expert_terminal = game.apply_expert_result(
+                                    game.expert_result, game.expert)
                             mps.tick(1)
                         else:
                             continue
@@ -702,7 +744,8 @@ class GameLooper(object):
 
         record = {"header": {**mem_summary, **rest}, "plies": plies}
 
-        out_file = os.path.join(cfg.game_dir, game.game_id + ".pkl")
+        from chessbot.layout import LineageLayout
+        out_file = LineageLayout.from_config(cfg).raw_game_path(game.game_id)
         out_path = pathlib.Path(out_file)
         mem_summary['pkl_file'] = str(out_path)
 
@@ -867,10 +910,10 @@ class GameLooper(object):
 LOOPER_QUEUES = ("recent", "telemetry", "msg", "game")
 
 
-def init_selfplay(config, queues, remote=None, lc0_link=None):
+def init_selfplay(config, queues, remote=None, lc0_link=None, sf_link=None):
     """queues: dict with every LOOPER_QUEUES name, plus "sf" for the SF
     worker. remote: an xc0 inference-server slot, or None for a local
-    session. lc0_link: the worker's route to the lc0 server, or None."""
+    session. lc0_link/sf_link: (client id, in_q, reply_q) or None."""
     missing = [k for k in LOOPER_QUEUES if queues.get(k) is None]
     if missing:
         raise ValueError(f"init_selfplay missing queues: {missing}")
@@ -880,27 +923,28 @@ def init_selfplay(config, queues, remote=None, lc0_link=None):
         model=model, cfg=config.copy(),
         recent_q=queues["recent"], telem_q=queues["telemetry"],
         msg_q=queues["msg"], game_queue=queues["game"],
-        sf_queue=queues.get("sf"), remote=remote, lc0_link=lc0_link
+        sf_queue=queues.get("sf"), remote=remote,
+        lc0_link=lc0_link, sf_link=sf_link,
     )
 
-    # infer the current epoch from the progress csv. Row count is wrong once the
-    # csv carries pretrain rows (written every Nth epoch), so use the same
-    # max+1 rule the runner uses and stay in agreement with it.
-    looper.n_retrains = next_model_epoch(config.progress_csv_path)
+    # infer the current epoch from eval_overall.csv using the same max+1 rule
+    # the runner uses and stay in agreement with it.
+    from chessbot.layout import LineageLayout
+    looper.n_retrains = next_model_epoch(LineageLayout.from_config(config).eval_overall_csv)
 
     return looper
 
 
 def child_looper(cfg, stop_ev, recent_games_q, telemetry_q, msg_q, game_queue,
-                 release_ev=None, sf_queue=None, remote=None, lc0_link=None):
+                 release_ev=None, sf_queue=None, remote=None, lc0_link=None, sf_link=None):
     """mp.Process target. Selfplay and validation share game_queue and are
     told apart by spec.meta. Only the SF worker also gets
     sf_queue, which carries the vs_stockfish games and is drained first.
     remote is an xc0 inference-server slot; without one the worker builds its
-    own TRT session. lc0_link is (client id, router in_q, reply queue)."""
+    own TRT session. lc0_link/sf_link is (client id, in_q, reply queue)."""
     queues = {"recent": recent_games_q, "telemetry": telemetry_q,
               "msg": msg_q, "game": game_queue, "sf": sf_queue}
-    with init_selfplay(cfg, queues, remote=remote, lc0_link=lc0_link) as looper:
+    with init_selfplay(cfg, queues, remote=remote, lc0_link=lc0_link, sf_link=sf_link) as looper:
         looper.release_ev = release_ev
         looper.run(stop_ev, wait_time=600)
 

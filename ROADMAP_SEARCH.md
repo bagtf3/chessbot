@@ -82,10 +82,18 @@ Incremental tuning:
 **Still to do**
 - Training targets for proven plies: value 1/0/0 and a point-mass policy,
   tagged so the pipeline accepts a missing visit distribution.
-- Scout trigger beyond |Q| (checks, a mate-closeness head).
+- Scout trigger beyond parent backed-up |mch|: `scout_leaf` currently checks
+  only the parent's backed-up |mch|, missing quiet moves that walk into a mate
+  the net doesn't smell. Consider gating on `max(parent |mch|, leaf NN |mch|)`
+  or scouting top-K root children.
 - Per-game scout counts in the game logs (loop stats only today).
+- Reviewable log completeness: write `cd.nn_mch`, child NN WDL, proven bounds
+  `lo`/`hi`, `end_plies`, and `select_q` in `mcts_utils.py`, keep `sims_max`
+  in `write_lean_record`, and investigate per-child `visit_share > 1.0`.
 - Perpetual-check draws. Possibly fold in Syzygy if tablebase reads are
   fast enough.
+- Stale C++ comments: remove old `qmm_*` and `vscale*` doc comments in
+  `pyfastchess` `mcts.hpp`.
 
 ## Async leaf prefetch
 

@@ -6,7 +6,8 @@ import time
 import numpy as np
 
 
-ENC_SHAPE = {"xc0": "64", "lc0": "112x8x8", "xc0h": "393"}
+ENC_SHAPE = {"xc0": "64", "lc0": "112x8x8", "xc0h": "393", "xc0-bpa": "1349"}
+ENC_DTYPE = {"xc0": "int64", "lc0": "float16", "xc0h": "int64", "xc0-bpa": "uint8"}
 
 
 def remove_stale_engines(trt_dir, model_name, tag):
@@ -24,6 +25,8 @@ def enc_dummy(max_bs, encoding_type):
     bs = min(max_bs, 256)
     if encoding_type == "lc0":
         return np.zeros((bs, 112, 8, 8), dtype=np.float16)
+    if encoding_type == "xc0-bpa":
+        return np.zeros((bs, 1349), dtype=np.uint8)
     if encoding_type == "xc0h":
         return np.zeros((bs, 393), dtype=np.int64)
     return np.zeros((bs, 64), dtype=np.int64)
@@ -79,6 +82,7 @@ def make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc
 def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc0"):
     sess = make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type)
     is_lc0 = encoding_type == "lc0"
+    is_bpa = encoding_type == "xc0-bpa"
     out_names = [o.name for o in sess.get_outputs()]
     has_mch = 'mch_out' in out_names
     run_names = ['policy_logits', 'value_out', 'mch_out'] if has_mch else ['policy_logits', 'value_out']
@@ -89,6 +93,8 @@ def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="
             enc_np = np.asarray(pair[0], dtype=np.float32)
             enc_np[:, 109] /= 99.0
             enc_np = enc_np.astype(np.float16)
+        elif is_bpa:
+            enc_np = np.asarray(pair[0], dtype=np.uint8)
         else:
             enc_np = np.asarray(pair[0], dtype=np.int64)
         outs = sess.run(run_names, {'enc_in': enc_np})
@@ -104,7 +110,9 @@ def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="
 
 def selfplay_trt_paths(cfg):
     """Derive (trt_dir, model_name, onnx_path) for the selfplay TRT cache."""
-    trt_dir = cfg.trt_cache or os.path.join(cfg.run_dir, 'trt_cache')
+    from chessbot.layout import LineageLayout
+    layout = LineageLayout.from_config(cfg)
+    trt_dir = cfg.trt_cache or layout.trt_cache_dir
     model_name = cfg.trt_model_name or f'{cfg.run_tag}_selfplay'
     onnx_path = os.path.join(trt_dir, f'{model_name}.onnx')
     return trt_dir, model_name, onnx_path
@@ -164,13 +172,15 @@ def prepare_trt(cfg, trt_dir, model_name):
     """
     import multiprocessing as mp
 
+    from chessbot.layout import LineageLayout
+    src_model = LineageLayout.from_config(cfg).player_model
     os.makedirs(trt_dir, exist_ok=True)
     onnx_path = os.path.join(trt_dir, f'{model_name}.onnx')
 
     for attempt in range(TRT_BUILD_ATTEMPTS):
         p = mp.get_context("spawn").Process(
             target=build_trt,
-            args=(cfg.model_path, onnx_path, trt_dir, model_name, cfg.macro_batch,
+            args=(src_model, onnx_path, trt_dir, model_name, cfg.macro_batch,
                   cfg.encoding_type),
         )
         p.start()
@@ -184,7 +194,7 @@ def prepare_trt(cfg, trt_dir, model_name):
         time.sleep(TRT_RETRY_WAIT_S)
 
     cfg.inference_backend = 'ort_trt'
-    cfg.model_path = onnx_path
+    cfg.onnx_path = onnx_path
     cfg.trt_model_name = model_name
     cfg.trt_cache = trt_dir
     return cfg
@@ -197,6 +207,7 @@ def recompile_selfplay_trt(cfg):
     after training so workers pick up the new weights on unpause.
     Returns elapsed seconds.
     """
+    from chessbot.layout import LineageLayout
     from chessbot.train_pytorch import export_ts_to_onnx
 
     trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
@@ -204,7 +215,8 @@ def recompile_selfplay_trt(cfg):
 
     t0 = time.time()
     print('[retrain] exporting ONNX for TRT recompile...')
-    export_ts_to_onnx(cfg.model_path, onnx_path, encoding_type=cfg.encoding_type)
+    export_ts_to_onnx(LineageLayout.from_config(cfg).player_model, onnx_path,
+                      encoding_type=cfg.encoding_type)
 
     remove_stale_engines(trt_dir, model_name, 'retrain')
 
@@ -212,7 +224,7 @@ def recompile_selfplay_trt(cfg):
     sess = make_trt_session(onnx_path, model_name, trt_dir, cfg.macro_batch,
                             cfg.encoding_type)
     dummy = enc_dummy(cfg.macro_batch, cfg.encoding_type)
-    sess.run(['policy_logits', 'value_out'], {'enc_in': dummy})
+    sess.run([o.name for o in sess.get_outputs()], {'enc_in': dummy})
     del sess
     gc.collect()
     elapsed = time.time() - t0

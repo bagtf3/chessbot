@@ -25,7 +25,8 @@ LC0_BRP_PLIES = 3
 def lc0_config_yaml(cfg, yaml_file=None):
     """The lc0 yaml as a dict. A copy in the run dir (val_test forks) wins
     over the shared one."""
-    run_yaml = os.path.join(getattr(cfg, "run_dir", "") or "", "lc0_replay_config.yaml")
+    from chessbot.layout import LineageLayout
+    run_yaml = os.path.join(LineageLayout.from_config(cfg).root, "lc0_replay_config.yaml")
     if not yaml_file and os.path.exists(run_yaml):
         yaml_file = run_yaml
     p_yaml = yaml_file or os.environ.get(LC0_BRP_CONFIG_ENV, "")
@@ -47,10 +48,7 @@ def create_lc0_replay_config(cfg, yaml_file=None):
     data = lc0_config_yaml(cfg, yaml_file)
     data.pop(VS_LEELA_SECTION, None)
     pcfg.update(data)
-    pcfg.init_paths()
 
-    # set after init_paths, which derives model_path back from run_tag and
-    # would otherwise point the worker at the xc0 engine
     pcfg.encoding_type = "lc0"
     pcfg.inference_backend = "lc0_trt"
     pcfg.lc0_distill_model_name = (

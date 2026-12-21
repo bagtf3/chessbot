@@ -1,14 +1,15 @@
-"""Temporary val_test* runs: fork a run, test against the fork, delete it.
+"""Temporary val_test* lineages: fork a lineage, test against the fork, delete it.
 
-A val_test run is a full copy of a source run (model, train_ckpts, buffers,
-live buffer, game logs and indexes, analysis pickles, csvs, npz, configs)
-re-pointed at itself, so experiments there never read from or write to the
-source. The source is snapshotted before the copy and checked after it: it
-must come out byte-for-byte unmodified. val_test* runs are temporary by
-design: create, test, learn, delete.
+A val_test lineage is a copy of a source lineage (models, buffers, staging,
+csv, game indices, run game logs, trt cache, config) re-pointed at itself, so
+experiments there never read from or write to the source. pretrain/ is always
+left out: selfplay never reads it. The source is
+snapshotted before the copy and checked after it: it must come out
+byte-for-byte unmodified. val_test* lineages are temporary by design:
+create, test, learn, delete.
 
 Usage:
-  python scripts/val_test.py create <source_run_tag> [--name val_test]
+  python scripts/val_test.py create <source_lineage> [--name val_test]
   python scripts/val_test.py delete [--name val_test] --yes
 """
 import argparse
@@ -19,14 +20,14 @@ import shutil
 import sys
 
 from chessbot.config import Config
+from chessbot.layout import LineageLayout
 
 PREFIX = "val_test"
-CONFIG_FILES = ("config.yaml", "validation_config.yaml")
-INDEX_FILES = ("game_index.json", "game_index_staging.json")
-LC0_BACKLOG = "lc0_backlog.pkl"
-# top-level files scanned for paths still pointing at the source; game logs
-# carry only per-game provenance, so they are left alone
-SCAN_SUFFIXES = (".json", ".jsonl", ".yaml", ".csv", ".pkl", ".txt")
+PRETRAIN_DIR = "pretrain"
+# text files re-pointed at the fork and scanned for leftover source paths;
+# runs/ holds binary game logs and buffers/ holds sample shards, both skipped
+TEXT_SUFFIXES = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".txt")
+SKIP_DIRS = ("runs", "buffers")
 
 
 def runs_dir():
@@ -35,7 +36,7 @@ def runs_dir():
 
 def check_name(name):
     if not name.startswith(PREFIX):
-        sys.exit(f"[val_test] refusing: {name!r} is not a {PREFIX}* run tag")
+        sys.exit(f"[val_test] refusing: {name!r} is not a {PREFIX}* lineage")
 
 
 def snapshot(root):
@@ -50,66 +51,70 @@ def snapshot(root):
 
 
 def path_forms(path):
-    """The ways a run dir appears inside files: raw and JSON-escaped."""
-    raw = path.encode()
-    return [json.dumps(path)[1:-1].encode(), raw]
+    """The ways a lineage dir appears inside files: forward-slash, raw and
+    JSON-escaped."""
+    forms = [json.dumps(path)[1:-1], path, path.replace("\\", "/")]
+    return [f.encode() for f in dict.fromkeys(forms)]
 
 
-def rename_model_files(dst, src_tag, name):
-    renamed = []
-    for sub in ("", "train_ckpts"):
-        d = os.path.join(dst, sub)
-        if not os.path.isdir(d):
-            continue
-        for f in os.listdir(d):
-            if f.startswith(f"{src_tag}_model"):
-                new = name + f[len(src_tag):]
-                os.rename(os.path.join(d, f), os.path.join(d, new))
-                renamed.append(os.path.join(sub, new))
-    return renamed
+def text_files(root):
+    """Relative paths of re-pointable text files outside SKIP_DIRS."""
+    out = []
+    for d, dirs, files in os.walk(root):
+        if d == root:
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+        for f in files:
+            if f.endswith(TEXT_SUFFIXES):
+                out.append(os.path.relpath(os.path.join(d, f), root))
+    return sorted(out)
 
 
-def fix_config(dst, name):
-    """run_tag and init_model, edited line by line so the rest of the yaml is
-    untouched."""
-    p = os.path.join(dst, "config.yaml")
+def fix_config(layout, name):
+    """run_tag, init_model and previous_run_tag, edited line by line so the
+    rest of the yaml is untouched."""
+    p = layout.config_yaml
     lines = open(p, encoding="utf-8").read().split("\n")
-    model = os.path.join(dst, f"{name}_model.pt")
+    seen = set()
     for i, line in enumerate(lines):
         if line.startswith("run_tag:"):
             lines[i] = f"run_tag: {name}"
+            seen.add("run_tag")
         elif line.startswith("init_model:"):
-            lines[i] = f"init_model: {model}"
+            lines[i] = f"init_model: {layout.player_model}"
+        elif line.startswith("previous_run_tag:"):
+            lines[i] = "previous_run_tag: null"
+    if "run_tag" not in seen:
+        lines.insert(0, f"run_tag: {name}")
     with open(p, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
 
-def repoint_files(dst, src_dir, files):
-    """Replace the source run dir with dst inside the given files."""
+def repoint_files(dst, src, files):
+    """Replace the source lineage dir with dst inside the given files."""
     counts = {}
-    for name in files:
-        p = os.path.join(dst, name)
-        if not os.path.exists(p):
-            continue
+    pairs = list(zip(path_forms(src), path_forms(dst)))
+    for rel in files:
+        p = os.path.join(dst, rel)
         data = open(p, "rb").read()
         n = 0
-        for old, new in zip(path_forms(src_dir), path_forms(dst)):
+        for old, new in pairs:
             n += data.count(old)
             data = data.replace(old, new)
-        with open(p, "wb") as f:
-            f.write(data)
-        counts[name] = n
+        if n:
+            with open(p, "wb") as f:
+                f.write(data)
+            counts[rel] = n
     return counts
 
 
-def fix_lc0_backlog(dst):
-    """Queued lc0 probes carry a pickled lc0 replay config of the source run;
-    the runner reloads them as they are, so they get dst's."""
-    p = os.path.join(dst, LC0_BACKLOG)
+def fix_lc0_backlog(layout):
+    """Queued lc0 probes carry a pickled lc0 replay config of the source;
+    the runner reloads them as they are, so they get the fork's."""
+    p = layout.lc0_backlog_file
     if not os.path.exists(p):
         return 0
     from chessbot.lc0_replay import create_lc0_replay_config
-    lc0_cfg = create_lc0_replay_config(Config.from_yaml(os.path.join(dst, "config.yaml")))
+    lc0_cfg = create_lc0_replay_config(Config.from_yaml(layout.config_yaml))
     with open(p, "rb") as f:
         specs = pickle.load(f)
     specs = [s._replace(cfg=lc0_cfg) for s in specs]
@@ -118,52 +123,63 @@ def fix_lc0_backlog(dst):
     return len(specs)
 
 
-def leftover_refs(dst, src_dir):
-    """Top-level files that still mention the source run dir."""
+def leftover_refs(dst, src):
+    """Text files in the fork that still mention the source lineage dir."""
     hits = []
-    for f in sorted(os.listdir(dst)):
-        p = os.path.join(dst, f)
-        if os.path.isfile(p) and f.endswith(SCAN_SUFFIXES):
-            data = open(p, "rb").read()
-            if any(form in data for form in path_forms(src_dir)):
-                hits.append(f)
+    for rel in text_files(dst):
+        data = open(os.path.join(dst, rel), "rb").read()
+        if any(form in data for form in path_forms(src)):
+            hits.append(rel)
     return hits
 
 
 def create(src_tag, name):
     check_name(name)
-    src = os.path.join(runs_dir(), src_tag)
-    dst = os.path.join(runs_dir(), name)
-    if not os.path.isfile(os.path.join(src, "config.yaml")):
-        sys.exit(f"[val_test] no run at {src}")
-    if not os.path.isfile(os.path.join(src, f"{src_tag}_model.pt")):
-        sys.exit(f"[val_test] {src} has no {src_tag}_model.pt")
+    src_layout = LineageLayout(os.path.join(runs_dir(), src_tag))
+    layout = LineageLayout(os.path.join(runs_dir(), name))
+    src, dst = src_layout.root, layout.root
+    if not os.path.isfile(src_layout.config_yaml):
+        sys.exit(f"[val_test] no lineage at {src}")
+    if not os.path.isfile(src_layout.player_model):
+        sys.exit(f"[val_test] {src} has no models/player.pt")
     if os.path.exists(dst):
         sys.exit(f"[val_test] {dst} already exists; delete it first")
 
     before = snapshot(src)
-    print(f"[val_test] copying {src} -> {dst} ({len(before)} files)", flush=True)
-    shutil.copytree(src, dst, copy_function=shutil.copy2)
+    def skip(d, names):
+        top = os.path.normcase(d) == os.path.normcase(src)
+        return {PRETRAIN_DIR} if top else set()
 
-    renamed = rename_model_files(dst, src_tag, name)
-    fix_config(dst, name)
-    counts = repoint_files(dst, src, INDEX_FILES)
-    n_backlog = fix_lc0_backlog(dst)
+    n_copy = sum(1 for k in before if k.split(os.sep)[0] != PRETRAIN_DIR)
+    print(f"[val_test] copying {src} -> {dst} ({n_copy} files, pretrain/ skipped)",
+          flush=True)
+    shutil.copytree(src, dst, copy_function=shutil.copy2, ignore=skip)
+    # Copy only the tiny pretrain/run_state.json (for val_files), never the GB checkpoints
+    src_state = os.path.join(src_layout.pretrain_dir, "run_state.json")
+    if os.path.isfile(src_state):
+        os.makedirs(layout.pretrain_dir, exist_ok=True)
+        shutil.copy2(src_state, os.path.join(layout.pretrain_dir, "run_state.json"))
 
-    cfg = Config.from_yaml(os.path.join(dst, "config.yaml"))
-    model_dir = os.path.normcase(os.path.normpath(os.path.dirname(cfg.model_path)))
-    if cfg.run_tag != name or model_dir != os.path.normcase(os.path.normpath(dst)):
+    fix_config(layout, name)
+    counts = repoint_files(dst, src, text_files(dst))
+    n_backlog = fix_lc0_backlog(layout)
+
+    cfg = Config.from_yaml(layout.config_yaml)
+    got = LineageLayout.from_config(cfg)
+    same = os.path.normcase(got.root) == os.path.normcase(dst)
+    if cfg.run_tag != name or not same or not os.path.isfile(got.player_model):
         sys.exit(f"[val_test] config check failed: run_tag {cfg.run_tag}, "
-                 f"model_path {cfg.model_path}")
+                 f"lineage {got.root}")
     if snapshot(src) != before:
         sys.exit(f"[val_test] SOURCE CHANGED during the copy: {src}")
 
-    print(f"[val_test] renamed: {', '.join(renamed) or 'nothing'}")
-    print(f"[val_test] config: run_tag {cfg.run_tag}, init_model {name}_model.pt, "
-          f"game_dir {cfg.game_dir}")
-    for f, n in counts.items():
-        print(f"[val_test] {f}: {n} source paths re-pointed")
-    print(f"[val_test] {LC0_BACKLOG}: {n_backlog} probes given {name}'s lc0 config")
+    print(f"[val_test] config: run_tag {cfg.run_tag}, "
+          f"previous_run_tag {cfg.previous_run_tag}")
+    print(f"[val_test] player: {got.player_model}")
+    for rel, n in counts.items():
+        print(f"[val_test] {rel}: {n} source paths re-pointed")
+    print(f"[val_test] lc0_backlog.pkl: {n_backlog} probes given {name}'s "
+          f"lc0 config")
     left = leftover_refs(dst, src)
     if left:
         print(f"[val_test] WARNING: still mention {src}: {', '.join(left)}")

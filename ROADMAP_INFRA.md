@@ -67,22 +67,18 @@ the last. Two parts:
 - Other entry points that read path fields (retrain worker, scripts, review
   tools) call the same helper. Size this with a grep first.
 
-## SFServer
+## SFServer: DONE (2026-12-20)
 
-One process that owns every Stockfish engine, in place of SF threads spread
-across the loopers (vs_stockfish moves, validation) and rescore (the
-`SFRescoreThread` pool).
-- Clients (loopers, rescore) send requests and get results back over
-  pipes, or shared memory if pipes are too slow.
-- Request kinds: play a move (latency-critical), analyze a game (throughput,
-  one engine per game for TT locality), probe a position.
-- Priorities: play moves before validation analysis before selfplay
-  rescore, so a backlog never stalls games.
-- One place for engine count, threads, hash, the rescore time tiers and
-  engine restarts on a crash.
-- Separates concerns: loopers play games, rescore scores them, and neither
-  manages engines.
-- Same pattern as the existing `lc0_server.py`.
+Unified priority Stockfish server (`sf_server.py`), replacing per-looper SF
+engines and the legacy `SFRescoreThread` pool:
+- Dynamic priority: `val > rescore > vs` while validation is active, else
+  `vs > rescore` (with worker-0 anti-starvation at >=100 rescore backlog).
+- Whole-game rescore bundles on one engine for TT locality, with between-ply
+  validation preemption.
+- Dynamic scaling: 4 base -> 5 at 100 backlog -> 6 at 200 -> back to 4 when
+  both rescore and play backlogs drop below 10.
+- In-flight watchdog with per-ply refresh, non-blocking engine kill/recycle,
+  and retry ownership guard.
 
 ## Rescore tuning
 
@@ -200,6 +196,23 @@ code follow-ups below are not done.
 - Training shards stay pkl.gz: reads are async during training, so a
   columnar format (npz / parquet, fp16) would only save disk. Revisit for
   the ~100M pretraining corpus.
+
+### Housekeeping & review follow-ups
+- **Pretrain buffer seeding dedupe**: `seed_selfplay_buffers` in
+  `pretrain_v2.py` / `pretrain_v2_wsd_swa_experiment.py` draws from a
+  reshuffling `ShardStream` over val files, which can place the same val
+  positions into more than one of `fit_checkin`, `historic_val`, and
+  `primary`. Partition val shards disjointly before the next fresh pretrain
+  seeding.
+- **Dead code & broken legacy scripts**: remove unused helpers in
+  `train_pytorch.py` (`update_player_ema`, `player_state_path`,
+  `player_model_path`, `print_patience_header/row`, `cpu_opt_state`,
+  `cpu_state`, `retrain_lw_ema_update`, `shorten_path`, dead
+  `patience_eval_batches`) and fix or delete broken scripts referencing
+  removed config/csv constants (`scripts/init_new_run.py`,
+  `scripts/run_validation_only.py`, `scripts/bench/speedtest/bench.py`).
+- **cp1252 safety**: replace the non-ASCII `+-` glyph in
+  `pretrain_v2_wsd_swa_experiment.py:1305` print.
 
 ## Decided against (for now)
 

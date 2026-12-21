@@ -5,6 +5,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from chessbot.layout import LineageLayout
 from chessbot.replay_buffer import POLICY_DIM, stack_policies
 
 
@@ -56,45 +57,66 @@ INF_LOSS_DIR = "inf_loss_batches"
 # move carries a 1-visit floor). The smartgate has no loss of its own. The
 # GATE_* constants are the retired illegality BCE, kept for retrain_sim.
 MASK_LOGIT = -1e4
+POLICY_W = 1.0
+VALUE_W  = 1.0
+MCH_W    = 0.5
+MCH_Q_FULL = 0.9
+MCH_W_FLOOR = 0.02
+MCH_W_POW = 6
+MCH_MATE_W = 3.0
+RETRAIN_DROPOUT = 0.01
 GATE_LEGAL_POS_W = 5.0
 GATE_SHARE       = 0.05
 GATE_W_FLOOR     = 5.0
 
-# Patience on the held-out shard's training loss, scored at the start weights
-# (logged only) and every EVAL_EVERY batches (skipped batches included). The
-# first eval after the start sets the baseline. PATIENCE fails drop the LR, at
-# most LR_DROPS times; once the drops are spent, PATIENCE fails stop training,
-# but never before the end of epoch 1. Through epoch 1 a loss counts as better
-# only when the paired z of the per-position gain over the best eval exceeds
-# PAIRED_Z; the IMPROVE_REL gate is logged beside it. Hb is the lowest
-# held-out loss so far, the start included. Past epoch 1 an eval is a best
-# when every in-sample tracked set beats its lowest loss so far by FIT_MIN_GAIN
-# (relative) and the held-out loss is under the threshold or passes the paired
-# z gate; else a fail. The threshold is HELD_TOL (relative) above Hb, and
-# each eval it is held at least HELD_TIGHTEN below the eval before's. The pick is the latest best past
-# epoch 1, else the end of epoch 1. The LR rises linearly from its floor
-# (LR_DROP_FACTOR ** LR_DROPS of the LR) to the LR over the first
-# WARMUP_BATCHES batches. An eval at FORCE_DROP_BATCH with drops left sets the
-# LR to its floor and spends the drops. The check-in shard is scored once, on
-# the picked weights, into CHECKIN_CSV.
-PATIENCE             = 3
-FORCE_DROP_BATCH     = 1200
-WARMUP_BATCHES       = 120
-LR_DROPS             = 2
-LR_DROP_FACTOR       = 10 ** -0.5
-MAX_EPOCHS           = 2
-IMPROVE_REL          = 0.0005
-PAIRED_Z             = 2.0
-HELD_TOL             = 0.001
-HELD_TIGHTEN         = 0.0001
-FIT_MIN_GAIN         = 0.0003
-EVAL_EVERY           = 120
-PATIENCE_CSV         = "patience_tracking.csv"
-CHECKIN_CSV          = "checkin_tracking.csv"
+# Macro-epoch WSD + SWA schedule (10 epochs per macro-epoch = 1 SF validation cycle).
+# Straight 1-pass fit per retrain (no per-retrain patience / LR drops):
+#   pos 1..2  (ep 0..1, 10..11, ...): linear rewarm  (floor -> 0.6*peak -> peak)
+#   pos 3..6  (ep 2..5, 12..15, ...): stable         (peak)
+#   pos 7..8  (ep 6..7, 16..17, ...): decay 1        (0.5*peak)
+#   pos 9..10 (ep 8..9, 18..19, ...): decay 2 / land (floor = 0.2*peak)
+# Retrain 9, 19, 29... finishes with pos == 10 (freshly decayed + trainer snap),
+# advancing current_epoch to 10, 20, 30... right when SF validation fires.
+MACRO_EPOCH_LEN      = 10
+MACRO_LR_FLOOR_FRAC  = 0.2
+RETRAIN_SWA_EVERY    = 10_240
+RETRAIN_SWA_SPAN     = 64
 CHECKIN_MEANS        = (3, 5)
 # start vs picked weights on a training-set sample, by start-pass miss tier
 TIER_CSV             = "tier_tracking.csv"
 TIER_CHUNK           = 2048
+
+
+def macro_epoch_phase(epoch: int) -> tuple[int, str]:
+    """(pos_in_macro_epoch, phase_name) for selfplay retrain `epoch` (0-based).
+    pos 1..10 maps retrains 0..9, 10..19, ... so pos 10 lands on 9, 19, 29...
+    (the exact model SF validates at current_epoch 10, 20, 30...)."""
+    pos = (int(epoch) % MACRO_EPOCH_LEN) + 1
+    if pos <= 2:
+        return pos, "rewarm"
+    if pos <= 6:
+        return pos, "stable"
+    if pos <= 8:
+        return pos, "decay1"
+    return pos, "decay2"
+
+
+def macro_epoch_lr(epoch: int, batch_idx: int, epoch_batches: int, lr_peak: float) -> float:
+    """Per-batch LR for the 10-epoch Macro-WSD cycle."""
+    lr_floor = lr_peak * MACRO_LR_FLOOR_FRAC
+    frac = min(1.0, (batch_idx + 1) / max(1, epoch_batches))
+    pos, _ = macro_epoch_phase(epoch)
+    if pos == 1:
+        mid = 0.6 * lr_peak
+        return lr_floor + (mid - lr_floor) * frac
+    if pos == 2:
+        mid = 0.6 * lr_peak
+        return mid + (lr_peak - mid) * frac
+    if pos <= 6:
+        return lr_peak
+    if pos <= 8:
+        return 0.5 * lr_peak
+    return lr_floor
 
 
 def retrain_lw_state_path(model_path: str, run_dir: str) -> str:
@@ -274,6 +296,28 @@ def flat_opt_state(model, opt):
     return flat.state_dict()
 
 
+def load_opt_state(model, opt, sd, device):
+    """Restore per-parameter Adam/AdamW moment buffers from either the
+    single-group flat_opt_state format or a 2-group decay_groups state dict
+    (as exported by pretrain_v2.py), without overwriting opt's hyperparams."""
+    n_groups = len(sd.get("param_groups", []))
+    if n_groups == 1:
+        tmp = torch.optim.Adam(model.parameters())
+    elif n_groups == 2:
+        tmp = torch.optim.AdamW(decay_groups(model, 0.0))
+    else:
+        raise ValueError(f"unsupported optimizer param_groups count: {n_groups}")
+    tmp.load_state_dict(sd)
+    for p, param_state in tmp.state.items():
+        opt.state[p] = param_state
+    for param_state in opt.state.values():
+        for k, v in param_state.items():
+            if isinstance(v, torch.Tensor):
+                param_state[k] = v.to(device)
+        if 'step' in param_state:   # fused Adam wants step as fp32
+            param_state['step'] = param_state['step'].float()
+
+
 def cpu_opt_state(model, opt):
     """A CPU copy of flat_opt_state, kept beside a weights snapshot."""
     sd = flat_opt_state(model, opt)
@@ -422,10 +466,13 @@ def patience_eval_batches(epoch_batches):
 
 
 def write_csv_row(cfg, name, row):
-    """Append row; columns the file lacks are added to its header, older rows
-    left blank in them."""
+    """Append row into <lineage>/csv/<name>; columns the file lacks are added
+    to its header, older rows left blank in them."""
     import csv
-    path = os.path.join(cfg.run_dir, name)
+    from chessbot.layout import LineageLayout
+    csv_dir = LineageLayout.from_config(cfg).csv_dir
+    os.makedirs(csv_dir, exist_ok=True)
+    path = os.path.join(csv_dir, name)
     new = not os.path.exists(path)
     fields = list(row)
     if not new:
@@ -451,12 +498,55 @@ def legal_log_softmax(logits, target):
     return F.log_softmax(logits.float().masked_fill(target <= 0, MASK_LOGIT), dim=-1)
 
 
+def unpack_model_out(out):
+    """(pol, val[, mch]) -> (pol, val, mch_or_None)."""
+    if len(out) == 3:
+        return out[0], out[1], out[2]
+    return out[0], out[1], None
+
+
+def mch_targets_and_weights(wdl, md):
+    """Mate-distance labels (fullmoves, STM-POV, 0 = none) + WDL ->
+    (mch_t float32[N] in (-1, 1), mch_w float32[N] with mean 1.0), matching
+    scripts/train/pretrain_v2.py exactly."""
+    from chessbot.pretrain_data import mch_target
+    md_arr = np.asarray(md, dtype=np.int8)
+    mch_t = mch_target(md_arr).astype(np.float32)
+    q = np.abs(np.asarray(wdl, dtype=np.float32)[:, 0]
+               - np.asarray(wdl, dtype=np.float32)[:, 2])
+    mate = md_arr != 0
+    w = np.where(
+        mate, MCH_MATE_W,
+        MCH_W_FLOOR + (1.0 - MCH_W_FLOOR) * np.clip(q / MCH_Q_FULL, 0.0, 1.0) ** MCH_W_POW,
+    ).astype(np.float32)
+    w /= max(float(w.mean()), 1e-8)
+    return mch_t, w
+
+
+def mch_bce_per_sample(z, mch_t, is_logit=True):
+    """Per-position BCE of MCH prediction against mch_t in (-1, 1).
+    Always runs in fp32 (autocast-safe even when called inside autocast)."""
+    tgt = (0.5 * (mch_t + 1.0)).float()
+    z_f = z.float().squeeze(-1)
+    if is_logit:
+        return F.binary_cross_entropy_with_logits(2.0 * z_f, tgt, reduction="none")
+    prob = (0.5 * (z_f + 1.0)).clamp(1e-6, 1.0 - 1e-6)
+    return -(tgt * prob.log() + (1.0 - tgt) * (1.0 - prob).log())
+
+
 def prep_eval_set(arrays):
-    """Dense policies and bounded-mean record weights for eval_set_losses."""
-    X, P, Y, vw, pw = arrays
+    """Dense policies, bounded-mean record weights, and optional MCH targets/weights
+    for eval_set_losses."""
+    if len(arrays) == 6:
+        X, P, Y, vw, pw, md = arrays
+        mch_t, mch_w = mch_targets_and_weights(Y, md)
+    else:
+        X, P, Y, vw, pw = arrays
+        mch_t, mch_w = None, None
     return (X, stack_policies(P, index=None).astype(np.float16), Y,
             normalize_bounded_mean(vw).astype(np.float32),
-            normalize_bounded_mean(pw).astype(np.float32))
+            normalize_bounded_mean(pw).astype(np.float32),
+            mch_t, mch_w)
 
 
 def x_to_device(arr, encoding_type, device):
@@ -464,27 +554,31 @@ def x_to_device(arr, encoding_type, device):
         x = torch.from_numpy(arr).float().to(device)
         x[:, 109] /= 99.0
         return x
+    if encoding_type == "xc0-bpa":
+        return torch.from_numpy(arr).to(device)
     return torch.from_numpy(arr).long().to(device)
 
 
-def start_pass(model, X, P, Y, batch_size, encoding_type, keep=()):
+def start_pass(model, X, P, Y, batch_size, encoding_type, keep=(), md=None, device=None):
     """One no-grad pass over a training set with the start weights. Returns
-    per-record policy and value CE ("lp", "lv") and their targets' entropies
-    ("hp", "hv"), so CE minus entropy is the KL miss; for the sorted record
+    per-record policy, value, and (when 3-head + md) MCH CE ("lp", "lv", "lm")
+    and policy/value target entropies ("hp", "hv"); for the sorted record
     indices in keep, also their WDL ("wdl") and policy logits ("logits").
     Leaves the model in eval mode."""
     from torch.amp import autocast
-    device = torch.device("cuda")
+    device = torch.device(device or "cuda")
+    use_amp = device.type == "cuda"
     model.to(device).eval()
     n = len(X)
-    out ={k: np.empty(n, dtype=np.float64) for k in ("lp", "lv", "hp", "hv")}
+    out = {k: np.empty(n, dtype=np.float64) for k in ("lp", "lv", "hp", "hv")}
+    mch_t_all = mch_targets_and_weights(Y, md)[0] if md is not None else None
     keep = np.asarray(keep, dtype=np.int64)
     out["wdl"] = np.zeros((len(keep), 3), dtype=np.float32)
     out["logits"] = np.zeros((len(keep), POLICY_DIM), dtype=np.float32)
-    with torch.no_grad(), autocast("cuda"):
+    with torch.no_grad(), autocast("cuda", enabled=use_amp):
         for i in range(0, n, batch_size):
             j = min(i + batch_size, n)
-            pol, val = model(x_to_device(X[i:j], encoding_type, device))
+            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], encoding_type, device)))
             pol, val = pol.float(), val.float()
             # fp16 targets, as prep_eval_set stores them for the check-ins
             pb = torch.from_numpy(stack_policies(P[i:j], index=None)
@@ -495,62 +589,93 @@ def start_pass(model, X, P, Y, batch_size, encoding_type, keep=()):
                 out["l" + k][i:j] = (-(t * logp).sum(dim=-1)).double().cpu().numpy()
                 out["h" + k][i:j] = (-(t * torch.log(t.clamp_min(1e-12))).sum(dim=-1)
                                      ).double().cpu().numpy()
+            if z is not None and mch_t_all is not None:
+                if "lm" not in out:
+                    out["lm"] = np.empty(n, dtype=np.float64)
+                mtb = torch.from_numpy(mch_t_all[i:j]).to(device)
+                is_logit = bool(getattr(model, "mch_logit", False))
+                out["lm"][i:j] = mch_bce_per_sample(z, mtb, is_logit=is_logit).double().cpu().numpy()
             a, b = np.searchsorted(keep, i), np.searchsorted(keep, j)
             if b > a:
                 rows = torch.from_numpy(keep[a:b] - i).to(device)
                 out["wdl"][a:b] = F.softmax(val[rows], dim=-1).cpu().numpy()
                 out["logits"][a:b] = pol[rows].cpu().numpy()
+                if z is not None:
+                    if "mch" not in out:
+                        out["mch"] = np.zeros(len(keep), dtype=np.float32)
+                    z_rows = z[rows].float().squeeze(-1)
+                    if getattr(model, "mch_logit", False):
+                        z_rows = torch.tanh(z_rows)
+                    out["mch"][a:b] = z_rows.cpu().numpy()
     return out
 
 
-def eval_set_losses(model, s, batch_size, policy_lw, value_lw, encoding_type):
+def eval_set_losses(model, s, batch_size, policy_lw, value_lw, encoding_type,
+                    mch_lw=MCH_W, device=None):
     """Per-position weighted training loss on a prepped set, and the mean
     record-weighted policy and value CE. Leaves the model in eval mode."""
-    lp, lv = eval_set_ce(model, s, batch_size, encoding_type)
+    lp, lv, lm = eval_set_ce(model, s, batch_size, encoding_type, device=device)
     lp *= s[4]
     lv *= s[3]
-    return policy_lw * lp + value_lw * lv, lp.mean(), lv.mean()
+    total = policy_lw * lp + value_lw * lv
+    if lm is not None and len(s) >= 7 and s[6] is not None:
+        total = total + mch_lw * (lm * s[6])
+    return total, lp.mean(), lv.mean()
 
 
-def eval_set_ce(model, s, batch_size, encoding_type):
-    """Per-position unweighted policy and value CE on a prepped set. Leaves
-    the model in eval mode."""
+def eval_set_ce(model, s, batch_size, encoding_type, device=None):
+    """Per-position unweighted policy, value, and optional MCH CE on a prepped
+    set. Leaves the model in eval mode."""
     from torch.amp import autocast
     X, P, Y = s[:3]
-    device = torch.device("cuda")
+    mch_t_all = s[5] if len(s) >= 6 else None
+    device = torch.device(device or "cuda")
+    use_amp = device.type == "cuda"
     model.eval()
     lp = np.empty(len(X), dtype=np.float64)
     lv = np.empty(len(X), dtype=np.float64)
-    with torch.no_grad(), autocast("cuda"):
+    lm = None
+    with torch.no_grad(), autocast("cuda", enabled=use_amp):
         for i in range(0, len(X), batch_size):
             j = min(i + batch_size, len(X))
-            pol, val = model(x_to_device(X[i:j], encoding_type, device))
+            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], encoding_type, device)))
             pb = torch.from_numpy(P[i:j]).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
             lp[i:j] = (-(pb * legal_log_softmax(pol, pb)).sum(dim=-1)
                        ).double().cpu().numpy()
             lv[i:j] = (-(yb * F.log_softmax(val.float(), dim=-1)).sum(dim=-1)
                        ).double().cpu().numpy()
-    return lp, lv
+            if z is not None and mch_t_all is not None:
+                if lm is None:
+                    lm = np.empty(len(X), dtype=np.float64)
+                mtb = torch.from_numpy(mch_t_all[i:j]).to(device)
+                is_logit = bool(getattr(model, "mch_logit", False))
+                lm[i:j] = mch_bce_per_sample(z, mtb, is_logit=is_logit).double().cpu().numpy()
+    return lp, lv, lm
 
 
 def score_checkin_shard(cfg, epoch, model, arrays, batch_size, policy_lw, value_lw,
-                        tag="[retrain]"):
+                        mch_lw=MCH_W, tag="[retrain]"):
     """Score the check-in shard, print its change from the first row and
-    from the means of the last CHECKIN_MEANS rows that exist, and append its
-    row to CHECKIN_CSV: the
-    record-weighted losses and the unweighted (unw_*) ones."""
+    from the means of the last CHECKIN_MEANS rows in eval_overall.csv, and
+    return the checkin_* dict to be folded into eval_overall.csv."""
     import csv
+    from chessbot.layout import LineageLayout
     s = prep_eval_set(arrays)
-    up, uv = eval_set_ce(model, s, batch_size, cfg.encoding_type)
+    up, uv, um = eval_set_ce(model, s, batch_size, cfg.encoding_type)
     vec = policy_lw * up * s[4] + value_lw * uv * s[3]
+    if um is not None and s[6] is not None:
+        vec = vec + mch_lw * um * s[6]
     lp, lv = (up * s[4]).mean(), (uv * s[3]).mean()
-    path = os.path.join(cfg.run_dir, CHECKIN_CSV)
+    lm_w = (um * s[6]).mean() if (um is not None and s[6] is not None) else None
+    path = LineageLayout.from_config(cfg).eval_overall_csv
     prior = []
     if os.path.exists(path):
         with open(path, newline="", encoding="utf-8") as f:
-            prior = [float(r["loss"]) for r in csv.DictReader(f)]
-    print(f"{tag} checkin shard {vec.mean():.4f}  (policy {lp:.4f}  value {lv:.4f})")
+            prior = [float(r["checkin_loss"]) for r in csv.DictReader(f)
+                     if r.get("checkin_loss") not in (None, "")]
+    mch_str = f"  mch {lm_w:.4f}" if lm_w is not None else ""
+    print(f"{tag} checkin shard {vec.mean():.4f}  (policy {lp:.4f}  value {lv:.4f}{mch_str})")
     if prior:
         refs = [("1st", prior[0])] + [(f"last{k}", np.mean(prior[-k:]))
                                       for k in sorted(CHECKIN_MEANS, reverse=True)
@@ -558,11 +683,19 @@ def score_checkin_shard(cfg, epoch, model, arrays, batch_size, policy_lw, value_
         print(f"{tag} vs: " + "  ".join(
             f"{name} ({ref:.3f}) = {(vec.mean() / ref - 1) * 100:+.3f}%"
             for name, ref in refs))
-    write_csv_row(cfg, CHECKIN_CSV, {
-        "run_tag": cfg.run_tag, "epoch": epoch, "loss": round(vec.mean(), 6),
-        "policy": round(lp, 6), "value": round(lv, 6),
-        "unw_loss": round((policy_lw * up + value_lw * uv).mean(), 6),
-        "unw_policy": round(up.mean(), 6), "unw_value": round(uv.mean(), 6)})
+    stats = {
+        "checkin_loss": round(float(vec.mean()), 6),
+        "checkin_policy": round(float(lp), 6),
+        "checkin_value": round(float(lv), 6),
+        "checkin_unw_loss": round(float((policy_lw * up + value_lw * uv
+                                         + (mch_lw * um if um is not None else 0.0)).mean()), 6),
+        "checkin_unw_policy": round(float(up.mean()), 6),
+        "checkin_unw_value": round(float(uv.mean()), 6),
+    }
+    if lm_w is not None:
+        stats["checkin_mch"] = round(float(lm_w), 6)
+        stats["checkin_unw_mch"] = round(float(um.mean()), 6)
+    return stats
 
 
 def tier_policy_rows(logits, tgt):
@@ -600,7 +733,7 @@ def score_tiers(cfg, epoch, model, ts, batch_size, tag="[retrain]"):
             logits1 = np.zeros((j - i, POLICY_DIM), dtype=np.float32)
             for a in range(i, j, batch_size):
                 b = min(a + batch_size, j)
-                p, v = model(x_to_device(ts["X"][a:b], cfg.encoding_type, device))
+                p, v, _ = unpack_model_out(model(x_to_device(ts["X"][a:b], cfg.encoding_type, device)))
                 logits1[a - i:b - i] = p.float().cpu().numpy()
                 wdl1[a:b] = F.softmax(v.float(), dim=-1).cpu().numpy()
             tgt = ts["P"][i:j].astype(np.float64)
@@ -662,84 +795,106 @@ def cpu_state(model):
 
 def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                label="", timings=None, model=None, arch=None, holdout=None,
-               tracked=None, checkin=None, tiers=None):
-    """Load, train, save. Without holdout: one epoch. With holdout
-    (X, P, Y, vwht, pwht of the held-out shard): up to MAX_EPOCHS under
-    patience, saving the picked weights. tracked maps a name to an in-sample
-    set's (arrays, start policy CE, start value CE), scored with the held-out
-    shard from the start CE on; checkin is the check-in shard's arrays; tiers
-    is the score_tiers sample, scored on the picked weights."""
+               tracked=None, checkin=None, tiers=None, md=None):
+    """Straight 1-pass Macro-WSD + SWA retrain.
+
+    Steps trainer.pt (falling back to player.pt on epoch 0) for one full pass
+    under macro_epoch_lr, updates the fp32 SWA shadow every RETRAIN_SWA_EVERY
+    samples (fixed RETRAIN_SWA_SPAN), scores checkin/tiers on the SWA player,
+    and atomically rotates player.pt + player_opt.pt. At the end of each
+    10-epoch macro-epoch (pos == 10), snaps trainer.pt <- swa_player so the
+    next cycle launches from the validated floor."""
+    import copy
+    from chessbot.layout import LineageLayout
     if timings is None:
         timings = {}
     tag = f"[retrain{(' ' + label) if label else ''}]"
-    short_model = os.path.join(
-        os.path.basename(os.path.dirname(model_path)),
-        os.path.basename(model_path))
+    layout = LineageLayout.from_config(cfg)
+    run_dir = layout.root
+    is_lineage_player = os.path.abspath(model_path) == os.path.abspath(layout.player_model)
 
     t0 = time.time()
+    # Intentional 1:1 model ownership (DO NOT add auto-reseed / auto-overwrite):
+    # player.pt and trainer.pt (plus swa_state.pt / player_opt.pt) are managed
+    # explicitly as separate artifacts. Swapping player.pt must affect ONLY
+    # player.pt -- never silently reseed or discard trainer.pt, swa_state.pt,
+    # or player_opt.pt based on timestamps or hashes. If an operator wants to
+    # swap the trainer too, they swap trainer.pt (and sidecars) explicitly.
     if model is None:
+        load_path = (layout.trainer_model
+                     if is_lineage_player and os.path.exists(layout.trainer_model)
+                     else model_path)
+        short_model = os.path.join(
+            os.path.basename(os.path.dirname(load_path)),
+            os.path.basename(load_path))
         print(f"{tag} loading {short_model}")
-        model, arch = load_pt_model(model_path)
+        model, arch = load_pt_model(load_path)
     device = torch.device("cuda")
-    model  = model.to(device).train()
-    for m in model.modules():   # selfplay retrains never use dropout
+    model = model.to(device).train()
+    has_mch = hasattr(model, "mch_logit") and md is not None
+    if has_mch:
+        model.mch_logit = True
+    for m in model.modules():
         if isinstance(m, torch.nn.Dropout):
-            m.eval()
+            m.p = RETRAIN_DROPOUT
     timings['load_model'] = timings.get('load_model', 0.0) + (time.time() - t0)
 
-    n = len(X)
+    # SWA shadow model (always exported to player.pt); loaded 1:1 from swa_state.pt
+    swa_model = copy.deepcopy(model).eval()
+    for p in swa_model.parameters():
+        p.requires_grad_(False)
+    restored = []
+    if is_lineage_player and os.path.exists(layout.swa_state_file):
+        try:
+            swa_sd = torch.load(layout.swa_state_file, map_location=device, weights_only=False)
+            swa_model.load_state_dict(swa_sd)
+            restored.append("swa")
+        except Exception as e:
+            print(f"{tag} failed to load SWA state ({e}) - seeding from player")
+            swa_model.load_state_dict(model.state_dict())
+    elif is_lineage_player and os.path.exists(layout.player_model):
+        p_ck = torch.load(layout.player_model, map_location=device, weights_only=False)
+        swa_model.load_state_dict(p_ck["model"] if isinstance(p_ck, dict) and "model" in p_ck else p_ck)
+    model_params = list(model.parameters())
+    swa_params = list(swa_model.parameters())
+    swa_alpha = 2.0 / (RETRAIN_SWA_SPAN + 1.0)
 
-    # Pin the assembled batch weights to mean 1.0 within [0.05, 3.0], all told
-    # (every source, lc0 shards included).  The KL boost and opening reweight only
-    # push mass around; this is where the final invariant is enforced.
+    n = len(X)
     vwht = normalize_bounded_mean(vwht).astype(np.float32)
     pwht = normalize_bounded_mean(pwht).astype(np.float32)
+    mch_t_all, mch_w_all = mch_targets_and_weights(Y_wdl, md) if has_mch else (None, None)
 
-    lr = cfg.learning_rate
-    lr_floor = lr * LR_DROP_FACTOR ** LR_DROPS
+    lr_peak = float(cfg.learning_rate)
     clip_norm = cfg.retrain_clip_norm
+    epoch_batches = epoch_batch_count(n, args.batch_size)
+    pos, phase_name = macro_epoch_phase(epoch)
+    lr_start = macro_epoch_lr(epoch, 0, epoch_batches, lr_peak)
+    lr_end = macro_epoch_lr(epoch, epoch_batches - 1, epoch_batches, lr_peak)
+
     opt = torch.optim.AdamW(
-        decay_groups(model, cfg.retrain_weight_decay), lr=lr,
+        decay_groups(model, cfg.retrain_weight_decay), lr=lr_start,
         betas=(0.9, cfg.adam_beta2),
         fused=True,
     )
-    restored = []
-    opt_state_path = pt_opt_state_path(model_path, cfg.run_dir)
+    opt_state_path = pt_opt_state_path(model_path, run_dir)
     if os.path.exists(opt_state_path):
         try:
-            flat = torch.optim.Adam(model.parameters())
-            flat.load_state_dict(torch.load(opt_state_path, map_location="cpu"))
-            for p, param_state in flat.state.items():
-                opt.state[p] = param_state
-            for param_state in opt.state.values():
-                for k, v in param_state.items():
-                    if isinstance(v, torch.Tensor):
-                        param_state[k] = v.to(device)
-                if 'step' in param_state:   # fused Adam wants step as fp32
-                    param_state['step'] = param_state['step'].float()
+            sd = torch.load(opt_state_path, map_location="cpu", weights_only=False)
+            load_opt_state(model, opt, sd, device)
             restored.append("adam")
         except Exception as e:
             print(f"{tag} failed to load Adam state ({e}) - starting fresh")
     else:
         print(f"{tag} no prior Adam state - starting fresh")
 
-    lw_state_path = retrain_lw_state_path(model_path, cfg.run_dir)
-    if os.path.exists(lw_state_path):
-        lw_state = torch.load(lw_state_path, map_location="cpu")
-        restored.append("lw")
-    else:
-        lw_state = {"policy_ce_hat": None, "value_ce_hat": None}
-        print(f"{tag} no prior LW state - starting fresh")
-    policy_lw, value_lw = retrain_lw_from_state(lw_state)
+    policy_lw, value_lw, mch_lw = POLICY_W, VALUE_W, (MCH_W if has_mch else 0.0)
 
     from torch.amp import autocast, GradScaler
-    # State is persisted across retrains (same as the AdamW state above), so
-    # only the very first retrain ever cold-starts, at MAX_GRAD_SCALE.
     scaler = GradScaler("cuda", init_scale=MAX_GRAD_SCALE)
-    scaler_state_path = pt_scaler_state_path(model_path, cfg.run_dir)
+    scaler_state_path = pt_scaler_state_path(model_path, run_dir)
     if os.path.exists(scaler_state_path):
         try:
-            sd = torch.load(scaler_state_path, map_location="cpu")
+            sd = torch.load(scaler_state_path, map_location="cpu", weights_only=False)
             sd["scale"] = min(float(sd["scale"]), float(MAX_GRAD_SCALE))
             scaler.load_state_dict(sd)
             restored.append("scaler")
@@ -747,133 +902,18 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             print(f"{tag} failed to load GradScaler state ({e}) - starting fresh")
     else:
         print(f"{tag} no prior GradScaler state - starting fresh")
-    print(f"{tag} {epoch} restored {'/'.join(restored) or 'nothing'}  "
-          f"LW p {policy_lw:.3f} v {value_lw:.3f}  scale {scaler.get_scale():.0f}  "
-          f"warmup {lr_floor:.1e}->{lr:.1e} over {WARMUP_BATCHES}")
+
+    lr_str = f"{lr_start:.1e}->{lr_end:.1e}" if abs(lr_start - lr_end) > 1e-12 else f"{lr_start:.1e}"
+    print(f"{tag} ep {epoch} (macro {pos}/{MACRO_EPOCH_LEN} {phase_name})  "
+          f"restored {'/'.join(restored) or 'nothing'}  "
+          f"LW p {policy_lw:.2f} v {value_lw:.2f} m {mch_lw:.2f}  "
+          f"lr {lr_str}  swa span {RETRAIN_SWA_SPAN}  scale {scaler.get_scale():.0f}")
 
     has_proj = hasattr(model, "project_params")
 
-    def set_train_mode():
-        model.train()
-        for m in model.modules():
-            if isinstance(m, torch.nn.Dropout):
-                m.eval()
-
-    epoch_batches = epoch_batch_count(n, args.batch_size)
-    pat = None
-    if holdout is not None:
-        tracked = tracked or {}
-        eval_sets = {"held_out": holdout, **{k: v[0] for k, v in tracked.items()}}
-        eval_sets = {k: prep_eval_set(v) for k, v in eval_sets.items()}
-
-        def score_sets(names=None):
-            """Per-position losses of the eval sets (all, or names), held-out
-            first, and their means keyed by csv column."""
-            vecs = {k: eval_set_losses(model, s, args.batch_size, policy_lw,
-                                       value_lw, cfg.encoding_type)[0]
-                    for k, s in eval_sets.items() if names is None or k in names}
-            set_train_mode()
-            return vecs, set_means(vecs)
-
-        def set_means(vecs):
-            return {("loss" if k == "held_out" else f"{k}_loss"): round(v.mean(), 6)
-                    for k, v in vecs.items()}
-
-        # the tracked sets' start loss comes from the worker's start pass
-        vecs, _ = score_sets(["held_out"])
-        for k, (_, lp0, lv0) in tracked.items():
-            s = eval_sets[k]
-            vecs[k] = policy_lw * lp0 * s[4] + value_lw * lv0 * s[3]
-        means = set_means(vecs)
-        pat = {"eval_at": set(patience_eval_batches(epoch_batches)),
-               "best": None, "best_vec": None, "best_batch": 0,
-               "fails": 0, "drops": 0, "lr": lr, "stop": False, "thresh": None,
-               "best_state": None, "epoch1_state": None,
-               "best_opt": None, "epoch1_opt": None,
-               "hb": vecs["held_out"].mean(), "means": {0: means},
-               "fit_low": {k: v for k, v in means.items() if k != "loss"}}
-        print_patience_header(tag)
-        print_patience_row(tag, 0, 0.0, means, None, None, None, "start", lr_floor)
-        write_csv_row(cfg, PATIENCE_CSV, {
-            "epoch": epoch, "batch": 0, "epoch_frac": 0.0, "lr": lr_floor, **means,
-            "best_loss": "", "thresh": "", "rel_gain": "", "gate_a": "", "z": "",
-            "gate_b": "", "fails": 0, "drops": 0, "action": "start"})
-
-    def patience_eval(nb):
-        # the tracked sets are scored from the end of epoch 1, the first eval
-        # the fit check reads
-        vecs, means = score_sets(None if nb >= epoch_batches else ["held_out"])
-        pat["means"][nb] = means
-        vec = vecs["held_out"]
-        loss_now = vec.mean()
-        first = pat["best"] is None
-        prev = loss_now if first else pat["best"]
-        d = (vec if first else pat["best_vec"]) - vec
-        z = 0.0 if first else d.mean() / (d.std(ddof=1) / np.sqrt(len(d)) + 1e-12)
-        gate_a = loss_now < prev * (1.0 - IMPROVE_REL)
-        gate_b = first or z > PAIRED_Z
-        thresh = None
-        marks = None
-        if nb > epoch_batches:
-            thresh = pat["hb"] * (1.0 + HELD_TOL)
-            if pat["thresh"] is not None:
-                thresh = min(thresh, pat["thresh"] - HELD_TIGHTEN)
-            pat["thresh"] = thresh
-            fit = {k: means[k] <= low * (1.0 - FIT_MIN_GAIN)
-                   for k, low in pat["fit_low"].items()}
-            held_ok = loss_now <= thresh or z > PAIRED_Z
-            gate_b = all(fit.values()) and held_ok
-            marks = {k: "+" if ok else "-" for k, ok in {**fit, "loss": held_ok}.items()}
-        if nb == epoch_batches:
-            pat["epoch1_state"] = cpu_state(model)
-            pat["epoch1_opt"] = cpu_opt_state(model, opt)
-        if gate_b and nb > epoch_batches:
-            pat.update(best_batch=nb, fails=0)
-            if z > PAIRED_Z:
-                pat.update(best=loss_now, best_vec=vec)
-            pat["best_state"] = cpu_state(model)
-            pat["best_opt"] = cpu_opt_state(model, opt)
-            action = "best"
-        elif gate_b:
-            pat.update(best=loss_now, best_vec=vec, best_batch=nb, fails=0)
-            action = "best"
-        else:
-            pat["fails"] += 1
-            action = "fail"
-            if pat["fails"] >= PATIENCE:
-                if pat["drops"] < LR_DROPS:
-                    pat["drops"] += 1
-                    pat["fails"] = 0
-                    pat["lr"] *= LR_DROP_FACTOR
-                    for g in opt.param_groups:
-                        g["lr"] = pat["lr"]
-                    action = "drop"
-                elif nb >= epoch_batches:
-                    pat["stop"] = True
-                    action = "stop"
-        if nb == FORCE_DROP_BATCH and pat["drops"] < LR_DROPS:
-            pat.update(drops=LR_DROPS, fails=0, lr=lr_floor)
-            for g in opt.param_groups:
-                g["lr"] = lr_floor
-            action += "+drop"
-        pat["hb"] = min(pat["hb"], loss_now)
-        for k in pat["fit_low"]:
-            if k in means:
-                pat["fit_low"][k] = min(pat["fit_low"][k], means[k])
-        print_patience_row(tag, nb, nb / epoch_batches, means,
-                           None if first else prev, None if first else z,
-                           thresh, action, pat["lr"], marks)
-        write_csv_row(cfg, PATIENCE_CSV, {
-            "epoch": epoch, "batch": nb, "epoch_frac": round(nb / epoch_batches, 4),
-            "lr": pat["lr"], **means, "best_loss": round(prev, 6),
-            "thresh": "" if thresh is None else round(thresh, 6),
-            "rel_gain": round(1 - loss_now / prev, 6), "gate_a": int(gate_a),
-            "z": round(z, 3), "gate_b": int(gate_b), "fails": pat["fails"],
-            "drops": pat["drops"], "action": action})
-
-    def forward_loss(xb, pb, yb, vwb, pwb):
+    def forward_loss(xb, pb, yb, vwb, pwb, mtb=None, mwb=None):
         with autocast("cuda"):
-            policy_logits, value_out = model(xb)
+            policy_logits, value_out, z = unpack_model_out(model(xb))
 
             log_probs   = legal_log_softmax(policy_logits, pb)
             policy_loss = (-(pb * log_probs).sum(dim=-1) * pwb).mean()
@@ -882,183 +922,175 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             value_loss = (-(yb * log_wdl).sum(dim=-1) * vwb).mean()
 
             loss = policy_lw * policy_loss + value_lw * value_loss
+            if z is not None and mtb is not None and mwb is not None:
+                mch_loss = (mch_bce_per_sample(z, mtb, is_logit=True) * mwb).mean()
+                loss = loss + mch_lw * mch_loss
         return loss, policy_loss, value_loss
 
-    epoch_losses     = []
-    epoch_grad_stats = []
-    nan_skips        = 0
-    overflows        = []   # (batch, retries, loss finite, skipped)
-    scale_start      = scaler.get_scale()
-    nb               = 0
-    seen             = 0
+    nan_skips   = 0
+    overflows   = []
+    scale_start = scaler.get_scale()
+    nb          = 0
+    seen        = 0
+    swa_accum   = 0
+    swa_updates = 0
+    total = value_total = policy_total = 0.0
+    steps = 0
+    grad_norms = []
+    clip_count = 0
+
     t0 = time.time()
-    for ep_idx in range(MAX_EPOCHS if pat else 1):
-        if pat and pat["stop"]:
-            break
-        # TEMPORARY: chunk the dataset into <=VRAM_CHUNK-record groups so a
-        # single retrain never pushes more than that onto the GPU at once --
-        # loading the whole array upfront was blowing past VRAM on large
-        # retrains and falling back to slow system-RAM spillover. Remove
-        # once retrain moves to a streaming loader.
-        perm         = np.random.permutation(n)
-        total        = value_total = policy_total = 0.0
-        steps        = 0
-        grad_norms   = []
-        clip_count   = 0
+    perm = np.random.permutation(n)
+    for chunk_start in range(0, n, VRAM_CHUNK):
+        chunk_idx = perm[chunk_start:chunk_start + VRAM_CHUNK]
 
-        for chunk_start in range(0, n, VRAM_CHUNK):
-            chunk_idx = perm[chunk_start:chunk_start + VRAM_CHUNK]
+        X_t    = x_to_device(X[chunk_idx], cfg.encoding_type, device)
+        P_t    = torch.from_numpy(
+            stack_policies([P[i] for i in chunk_idx], index=None)).to(device)
+        Y_t    = torch.from_numpy(Y_wdl[chunk_idx]).float().to(device)
+        vwht_t = torch.from_numpy(vwht[chunk_idx]).float().to(device)
+        pwht_t = torch.from_numpy(pwht[chunk_idx]).float().to(device)
+        mt_t   = torch.from_numpy(mch_t_all[chunk_idx]).to(device) if has_mch else None
+        mw_t   = torch.from_numpy(mch_w_all[chunk_idx]).to(device) if has_mch else None
 
-            if cfg.encoding_type == "lc0":
-                X_t = torch.from_numpy(X[chunk_idx]).float().to(device)
-                X_t[:, 109] /= 99.0
-            else:
-                X_t = torch.from_numpy(X[chunk_idx]).long().to(device)
-            P_t    = torch.from_numpy(
-                stack_policies([P[i] for i in chunk_idx], index=None)).to(device)
-            Y_t    = torch.from_numpy(Y_wdl[chunk_idx]).float().to(device)
-            vwht_t = torch.from_numpy(vwht[chunk_idx]).float().to(device)
-            pwht_t = torch.from_numpy(pwht[chunk_idx]).float().to(device)
+        for start in range(0, len(chunk_idx), args.batch_size):
+            end = start + args.batch_size
+            xb  = X_t[start:end]
+            pb  = P_t[start:end]
+            yb  = Y_t[start:end]
+            vwb = vwht_t[start:end]
+            pwb = pwht_t[start:end]
+            mtb = mt_t[start:end] if has_mch else None
+            mwb = mw_t[start:end] if has_mch else None
 
-            for start in range(0, len(chunk_idx), args.batch_size):
-                end = start + args.batch_size
-                xb  = X_t[start:end]
-                pb  = P_t[start:end]
-                yb  = Y_t[start:end]
-                vwb = vwht_t[start:end]
-                pwb = pwht_t[start:end]
+            cur_lr = macro_epoch_lr(epoch, nb, epoch_batches, lr_peak)
+            for g in opt.param_groups:
+                g["lr"] = cur_lr
 
-                if nb < WARMUP_BATCHES:
-                    for g in opt.param_groups:
-                        g["lr"] = lr_floor + (lr - lr_floor) * (nb + 1) / WARMUP_BATCHES
-                retries = 0
-                while True:
-                    opt.zero_grad()
-                    loss, policy_loss, value_loss = forward_loss(
-                        xb, pb, yb, vwb, pwb)
-                    scaler.scale(loss).backward()
-                    scaler.unscale_(opt)
-                    raw_norm = torch.nn.utils.clip_grad_norm_(
-                        model.parameters(), clip_norm).item()
-                    loss_ok = np.isfinite(loss.item())
-                    if (np.isfinite(raw_norm) or not loss_ok
-                            or retries == MAX_STEP_RETRIES):
-                        break
-                    retries += 1
-                    scaler.update(new_scale=scaler.get_scale() / 2)
+            retries = 0
+            while True:
+                opt.zero_grad()
+                loss, policy_loss, value_loss = forward_loss(
+                    xb, pb, yb, vwb, pwb, mtb, mwb)
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                raw_norm = torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), clip_norm).item()
+                loss_ok = np.isfinite(loss.item())
+                if (np.isfinite(raw_norm) or not loss_ok
+                        or retries == MAX_STEP_RETRIES):
+                    break
+                retries += 1
+                scaler.update(new_scale=scaler.get_scale() / 2)
 
-                skipped = not (np.isfinite(raw_norm) and loss_ok)
-                if retries or skipped:
-                    overflows.append((nb, retries, loss_ok, skipped))
-                if not loss_ok:
-                    d = os.path.join(cfg.run_dir, INF_LOSS_DIR)
-                    os.makedirs(d, exist_ok=True)
-                    with open(os.path.join(d, f"{epoch}_b{nb}.pkl"), "wb") as f:
-                        pickle.dump({k: t.cpu().numpy() for k, t in (
-                            ("X", xb), ("P", pb), ("Y", yb), ("vw", vwb),
-                            ("pw", pwb))}, f)
-                if skipped:
-                    nan_skips += 1
-                    if np.isfinite(raw_norm):
-                        # finite grads would step: only reset the scaler
-                        scaler.update(new_scale=scaler.get_scale())
-                    else:
-                        # scaler.step skips the update
-                        scaler.step(opt)
-                        scaler.update()
-                    opt.zero_grad()
+            skipped = not (np.isfinite(raw_norm) and loss_ok)
+            if retries or skipped:
+                overflows.append((nb, retries, loss_ok, skipped))
+            if not loss_ok:
+                d = os.path.join(run_dir, INF_LOSS_DIR)
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, f"{epoch}_b{nb}.pkl"), "wb") as f:
+                    pickle.dump({k: t.cpu().numpy() for k, t in (
+                        ("X", xb), ("P", pb), ("Y", yb), ("vw", vwb),
+                        ("pw", pwb))}, f)
+            if skipped:
+                nan_skips += 1
+                if np.isfinite(raw_norm):
+                    scaler.update(new_scale=scaler.get_scale())
                 else:
-                    grad_norms.append(raw_norm)
-                    if raw_norm > clip_norm:
-                        clip_count += 1
                     scaler.step(opt)
                     scaler.update()
-                    if scaler.get_scale() > MAX_GRAD_SCALE:
-                        scaler.update(new_scale=float(MAX_GRAD_SCALE))
-                    if has_proj:
-                        model.project_params()
+                opt.zero_grad()
+            else:
+                grad_norms.append(raw_norm)
+                if raw_norm > clip_norm:
+                    clip_count += 1
+                scaler.step(opt)
+                scaler.update()
+                if scaler.get_scale() > MAX_GRAD_SCALE:
+                    scaler.update(new_scale=float(MAX_GRAD_SCALE))
+                if has_proj:
+                    model.project_params()
 
-                    total        += loss.item()
-                    policy_total += policy_loss.item()
-                    value_total  += value_loss.item()
-                    steps        += 1
+                total        += loss.item()
+                policy_total += policy_loss.item()
+                value_total  += value_loss.item()
+                steps        += 1
 
-                nb += 1
-                seen += len(xb)
-                if pat and nb in pat["eval_at"]:
-                    patience_eval(nb)
-                    if pat["stop"]:
-                        break
-            if pat and pat["stop"]:
-                break
+            nb += 1
+            seen += len(xb)
+            swa_accum += len(xb)
+            if swa_accum >= RETRAIN_SWA_EVERY:
+                with torch.no_grad():
+                    torch._foreach_lerp_(swa_params, model_params, swa_alpha)
+                swa_accum -= RETRAIN_SWA_EVERY
+                swa_updates += 1
 
-        gn = np.array(grad_norms)
-        epoch_losses.append({
-            'loss':   total        / max(1, steps),
-            'policy': policy_total / max(1, steps),
-            'value':  value_total  / max(1, steps),
-        })
-        epoch_grad_stats.append({
-            'gn_mean':   float(gn.mean())   if gn.size else float('nan'),
-            'gn_median': float(np.median(gn)) if gn.size else float('nan'),
-            'gn_min':    float(gn.min())    if gn.size else float('nan'),
-            'gn_max':    float(gn.max())    if gn.size else float('nan'),
-            'gn_clips':  clip_count,
-            'gn_steps':  steps,
-        })
-
+    gn = np.array(grad_norms)
+    epoch_losses = [{
+        'loss':   total        / max(1, steps),
+        'policy': policy_total / max(1, steps),
+        'value':  value_total  / max(1, steps),
+    }]
+    epoch_grad_stats = [{
+        'gn_mean':   float(gn.mean())     if gn.size else float('nan'),
+        'gn_median': float(np.median(gn)) if gn.size else float('nan'),
+        'gn_min':    float(gn.min())      if gn.size else float('nan'),
+        'gn_max':    float(gn.max())      if gn.size else float('nan'),
+        'gn_clips':  clip_count,
+        'gn_steps':  steps,
+    }]
     timings['fit'] = timings.get('fit', 0.0) + (time.time() - t0)
     timings['samples'] = timings.get('samples', 0) + seen
+    print(f"{tag} 1-pass done: {seen:,} samples ({nb} batches, {swa_updates} SWA updates)  "
+          f"train {epoch_losses[0]['loss']:.4f}")
 
-    # the optimizer state saved is the one taken with the picked weights
-    opt_sd = None
-    if pat:
-        if pat["best_batch"] > epoch_batches:
-            picked = pat["best_batch"]
-            model.load_state_dict(pat["best_state"])
-            opt_sd = pat["best_opt"]
-        else:
-            picked = epoch_batches
-            if nb > epoch_batches:
-                model.load_state_dict(pat["epoch1_state"])
-                opt_sd = pat["epoch1_opt"]
-        pm = pat["means"][picked]
-        print(f"{tag} pick b={picked} ({picked / epoch_batches:.2f})  "
-              f"repl {pm.get('replay_loss', float('nan')):.4f}  "
-              f"prim {pm.get('primary_loss', float('nan')):.4f}  "
-              f"held {pm['loss']:.4f}  trained {nb} batches")
-        print()
-        write_csv_row(cfg, PATIENCE_CSV, {
-            "epoch": epoch, "batch": picked, "epoch_frac": round(picked / epoch_batches, 4),
-            "lr": pat["lr"], **pat["means"][picked], "best_loss": round(pat["best"], 6),
-            "thresh": "", "rel_gain": "", "gate_a": "", "z": "", "gate_b": "",
-            "fails": pat["fails"], "drops": pat["drops"], "action": "pick"})
-        if checkin is not None:
-            score_checkin_shard(cfg, epoch, model, checkin, args.batch_size,
-                                policy_lw, value_lw, tag=tag)
-        if tiers is not None:
-            score_tiers(cfg, epoch, model, tiers, args.batch_size, tag=tag)
+    # Score checkin, optional holdout, and tiers on the exported SWA player
+    if has_mch:
+        swa_model.mch_logit = True
+    if holdout is not None:
+        hs = prep_eval_set(holdout)
+        hvec, hlp, hlv = eval_set_losses(swa_model, hs, args.batch_size,
+                                         policy_lw, value_lw, cfg.encoding_type,
+                                         mch_lw=mch_lw)
+        print(f"{tag} holdout (swa) {hvec.mean():.4f}  (policy {hlp:.4f}  value {hlv:.4f})")
+    checkin_stats = None
+    if checkin is not None:
+        checkin_stats = score_checkin_shard(
+            cfg, epoch, swa_model, checkin, args.batch_size,
+            policy_lw, value_lw, mch_lw=mch_lw, tag=tag)
+    if tiers is not None:
+        score_tiers(cfg, epoch, swa_model, tiers, args.batch_size, tag=tag)
 
     os.makedirs(os.path.dirname(opt_state_path), exist_ok=True)
-    torch.save(opt_sd or flat_opt_state(model, opt), opt_state_path)
+    opt_state_to_save = flat_opt_state(model, opt)
     torch.save(scaler.state_dict(), scaler_state_path)
 
-    cycle_steps = epoch_grad_stats[-1]['gn_steps']
-    lw_state["policy_ce_hat"] = retrain_lw_ema_update(
-        lw_state["policy_ce_hat"], epoch_losses[-1]['policy'], cycle_steps)
-    lw_state["value_ce_hat"] = retrain_lw_ema_update(
-        lw_state["value_ce_hat"], epoch_losses[-1]['value'], cycle_steps)
-    torch.save(lw_state, lw_state_path)
+    if has_mch:
+        model.mch_logit = False      # exported checkpoints always output tanh
+        swa_model.mch_logit = False
 
     t0 = time.time()
-    # Save new weights to .tmp then rotate the 5 lineage models atomically
-    # (run_minus5 at %50, end_of_last_run at %10, backup, player).
-    layout = getattr(cfg, "layout", None)
-    if layout is not None and os.path.abspath(model_path) == os.path.abspath(layout.player_model):
+    if is_lineage_player:
+        # At the end of a macro-epoch (pos == 10), snap trainer <- swa_player
+        if pos == MACRO_EPOCH_LEN:
+            model.load_state_dict(swa_model.state_dict())
+            print(f"{tag} macro-epoch end (pos {pos}): snapped trainer <- swa_player")
+        tmp_trainer = layout.trainer_model + ".tmp"
+        save_pt_model(model, tmp_trainer, arch, trace=False, quiet=True)
+        os.replace(tmp_trainer, layout.trainer_model)
+        # Rotate player.pt (exported from swa_model) + player_opt.pt atomically
         tmp_model = layout.player_model + ".tmp"
-        save_pt_model(model, tmp_model, arch, trace=False, quiet=True)
-        layout.rotate_models(epoch, tmp_model)
+        tmp_opt = layout.player_opt + ".tmp"
+        save_pt_model(swa_model, tmp_model, arch, trace=False, quiet=True)
+        torch.save(opt_state_to_save, tmp_opt)
+        layout.rotate_models(epoch, tmp_model, tmp_opt)
+        # Persist SWA shadow state AFTER rotate_models so swa_state.pt mtime >= player.pt
+        tmp_swa = layout.swa_state_file + ".tmp"
+        torch.save({k: v.detach().cpu() for k, v in swa_model.state_dict().items()}, tmp_swa)
+        os.replace(tmp_swa, layout.swa_state_file)
     else:
+        torch.save(opt_state_to_save, opt_state_path)
         weights_path = companion_pt(model_path) if model_path.endswith(".ts") \
             else model_path
         bak_path = weights_path[:-3] + "_backup.pt"
@@ -1067,7 +1099,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                 os.replace(weights_path, bak_path)
             except Exception as e:
                 print(f"{tag} failed to backup existing model:", e)
-        save_pt_model(model, model_path, arch, trace=False, quiet=True)
+        save_pt_model(swa_model, model_path, arch, trace=False, quiet=True)
     print()
     print_pt_grad_stats(epoch_grad_stats, nan_skips, label=label)
     if overflows:
@@ -1081,11 +1113,13 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                   f"{INF_LOSS_DIR}/")
     timings['save'] = timings.get('save', 0.0) + (time.time() - t0)
 
-    # same two fields pretraining records alongside each validation row
-    return {
+    out_stats = {
         'train_loss': epoch_losses[-1]['loss'],
         'gn_mean': epoch_grad_stats[-1]['gn_mean'],
     }
+    if checkin_stats is not None:
+        out_stats['checkin'] = checkin_stats
+    return out_stats
 
 
 def make_pt_infer(model, max_bs, encoding_type="xc0"):
@@ -1099,6 +1133,7 @@ def make_pt_infer(model, max_bs, encoding_type="xc0"):
     model = model.to(device).half().eval()
     model = torch.jit.optimize_for_inference(model)
     is_lc0 = encoding_type == "lc0"
+    is_bpa = encoding_type == "xc0-bpa"
 
     def base_fwd(pair):
         enc_np = pair[0]
@@ -1108,6 +1143,8 @@ def make_pt_infer(model, max_bs, encoding_type="xc0"):
                 enc_t = torch.from_numpy(enc_np).float().to(device)
                 enc_t[:, 109] /= 99.0
                 enc_t = enc_t.half()
+            elif is_bpa:
+                enc_t = torch.from_numpy(enc_np).to(device)
             else:
                 enc_t = torch.from_numpy(enc_np).long().to(device)
             out = model(enc_t)
@@ -1164,6 +1201,8 @@ def export_ts_to_onnx(ts_path, onnx_path, encoding_type="xc0"):
 
     if encoding_type == "lc0":
         dummy = torch.zeros(1, 112, 8, 8, dtype=torch.float32, device='cuda')
+    elif encoding_type == "xc0-bpa":
+        dummy = torch.zeros(1, 1349, dtype=torch.uint8, device='cuda')
     elif encoding_type == "xc0h":
         dummy = torch.zeros(1, 393, dtype=torch.long, device='cuda')
     else:

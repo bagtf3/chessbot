@@ -92,11 +92,12 @@ def absolute_ply(board):
 def slot_from_x(x):
     """Table slot from an encoded board's current-position frame.
 
-    crc32 measures like an ideal hash here (28 collisions against 24 expected
-    over 39,919 real positions) and costs 5 ms per 10,240-record shard, against
-    the ~1 s that shard already spends in gzip.
+    xc0-bpa stores frame 0 across 96 packed bitplane bytes (12 planes * 8 bytes);
+    token encodings store frame 0 in the first POS_FRAME (64) entries.
     """
-    return zlib.crc32(np.asarray(x)[:POS_FRAME].tobytes()) & KEY_MASK
+    arr = np.asarray(x)
+    n = 96 if (arr.ndim == 1 and arr.dtype == np.uint8 and len(arr) == 1349) else POS_FRAME
+    return zlib.crc32(arr[:n].tobytes()) & KEY_MASK
 
 
 def band_weights(counts):

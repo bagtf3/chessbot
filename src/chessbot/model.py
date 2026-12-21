@@ -2926,6 +2926,9 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
     VH, VH2 = D2 // 2, 64    # value MLP hidden widths
     LEAK = 0.03
     PRELU_MIN, PRELU_MAX = -0.5, 0.5
+    POLICY_RANGE_MIN, POLICY_RANGE_MAX = 10.0, 25.0
+    POLICY_SCALE_MIN = min(1.0, POLICY_RANGE_MIN / (HD ** 0.5))
+    POLICY_SCALE_MAX = max(1.0, POLICY_RANGE_MAX / (HD ** 0.5))
     V_SCALE = SEQ_LEN ** -0.5   # per-square value sums scaled back to one square's spread
 
     sl_idx = torch.from_numpy(
@@ -3109,8 +3112,18 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
             self.to_dot_norm = nn.LayerNorm(HD, elementwise_affine=False)
             self.promo_from = nn.Linear(HD, 3, bias=False)
             self.promo_to = nn.Linear(HD, 3, bias=False)
+            # learnable policy logit range multiplier: 1.0 -> +-sqrt(HD) (+-16 for HD=256),
+            # clamped in project_params() to [+-10, +-25]
+            self.policy_scale = nn.Parameter(torch.tensor(1.0))
             self.register_buffer("sl_idx", sl_idx)
             self.register_buffer("promo_idx", promo_idx, persistent=False)
+
+        def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+            key = prefix + "policy_scale"
+            if key not in state_dict:
+                state_dict = dict(state_dict)
+                state_dict[key] = self.policy_scale.detach().clone()
+            super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
         def trunk_forward(self, x_in):
             B = x_in.shape[0]
@@ -3171,6 +3184,7 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
                      ).permute(0, 3, 2, 1).reshape(B, 192)
             policy = torch.cat(
                 [dots[:, self.sl_idx[:n_main]], promo[:, self.promo_idx]], dim=-1)
+            policy = policy * self.policy_scale
             return policy, wdl, mch
 
         def set_dropout(self, duty):
@@ -3181,12 +3195,13 @@ def build_pt_m137_franken(cfg: dict, log_params: bool = False):
                 blk.ff_drop.train(random.random() < duty)
 
         def project_params(self):
-            """Clamp PReLU slopes back into range; call after each opt step."""
+            """Clamp PReLU slopes and policy_scale back into range; call after each opt step."""
             if not hasattr(self, "prelu_list"):
                 self.prelu_list = [m for m in self.modules() if isinstance(m, nn.PReLU)]
             with torch.no_grad():
                 for m in self.prelu_list:
                     m.weight.clamp_(PRELU_MIN, PRELU_MAX)
+                self.policy_scale.clamp_(POLICY_SCALE_MIN, POLICY_SCALE_MAX)
 
     m = M()
     if log_params:

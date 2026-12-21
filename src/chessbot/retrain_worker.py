@@ -26,28 +26,31 @@ Message protocol (result_q, worker -> main):
       train_stats folded in, validation_latest.png) finished, or failed.
       Main rebuilds TRT and unpauses selfplay workers on receipt of this.
 """
+import math
 import os
 import queue
 import random
 import sys
 import time
+import traceback
 from collections import defaultdict
 from types import SimpleNamespace
 
 import numpy as np
 
-from chessbot import FIT_CHECKIN_SHARD
 from chessbot.config import Config
 from chessbot.opening_counts import apply_historic_dup_weights
 from chessbot.replay_buffer import (
-    discard_files, is_correction_shard, list_shard_files, read_shard, rotate_to_replay,
-    sample_files, sample_holdout_primary, sample_records,
-    sample_retrain_primary, stack_policies, write_pkl_gz_shard,
-    RETRAIN_HISTORIC_SHARDS, RETRAIN_HOLDOUT_SHARDS, RETRAIN_PRIMARY_SHARDS,
-    RETRAIN_REPLAY_SHARDS, SHARD_SIZE, VAL_HISTORIC_RECORDS, VAL_LC0_RECORDS,
+    discard_files, ensure_fit_checkin_shard, is_correction_shard, list_shard_files,
+    mix_holdout_shards, read_shard, rotate_to_last_chance,
+    rotate_to_replay, sample_files, sample_holdout_primary, sample_records,
+    sample_retrain_primary, stack_policies, write_shard_as,
+    HISTORIC_VAL_DRAW_SHARDS, RETRAIN_HISTORIC_SHARDS, RETRAIN_HOLDOUT_SHARDS,
+    RETRAIN_LAST_CHANCE_SHARDS, RETRAIN_PRIMARY_SHARDS, RETRAIN_REPLAY_SHARDS,
+    SEED_SOURCE, SHARD_SIZE, VAL_HISTORIC_RECORDS, VAL_LC0_RECORDS,
     VAL_PRIMARY_RECORDS, VAL_SF_RECORDS, SF_SOURCE,
 )
-from chessbot.eval_metrics import report_validation
+from chessbot.eval_metrics import last_total_samples, report_validation
 from chessbot.utils import policy_metric_rows
 
 # above the runner's RETRAIN_RELEASE_TIMEOUT_S so main's go normally wins
@@ -58,8 +61,6 @@ VAL_CHUNK = 2048
 # in-sample records scored at each patience eval: from the trained primary
 # shards (correction shards excluded) and from the drawn replay shards
 TRACK_RECORDS = 5_120
-# retired fit check csv, still carried to new runs for its history
-FIT_CSV = "fit_tracking.csv"
 # training weights by the start weights' miss, KL(target || net), ranked over
 # the whole training set per head: (top fraction, multiplier), a narrower
 # tier overriding a wider one, and the bottom MISS_FLOOR (fraction,
@@ -99,7 +100,7 @@ def shuffle_rewrite_primary(paths, records):
     random.shuffle(all_records)
     bounds = np.linspace(0, len(all_records), len(paths) + 1).astype(int)
     for p, a, b in zip(paths, bounds[:-1], bounds[1:]):
-        write_pkl_gz_shard(all_records[a:b], p)
+        write_shard_as(all_records[a:b], p)
     return all_records
 
 
@@ -119,8 +120,8 @@ def miss_weights(tier, stored):
     return np.where(stored <= KEEP_WEIGHT_MAX, stored * mult, mult).astype(np.float32)
 
 
-def validate_slice(samples, wdl_pred, logits):
-    """Value predictions and per-row policy metrics for one validation slice
+def validate_slice(samples, wdl_pred, logits, mch_pred=None):
+    """Value, policy, and optional MCH predictions for one validation slice
     from its start-pass predictions, VAL_CHUNK rows at a time. Input to
     eval_metrics.report_validation."""
     wdl, policy, top_target = [], defaultdict(list), []
@@ -133,20 +134,24 @@ def validate_slice(samples, wdl_pred, logits):
             policy[k].append(v)
         top_target.append(labels.max(axis=1))
         wdl.append(w)
-    return {
+    out = {
         "wdl_pred": np.concatenate(wdl) if wdl else np.zeros((0, 3), np.float32),
         "wdl_true": np.array([r[3] for r in samples],
                              dtype=np.float64).reshape(-1, 3),
         "source": [r[6] for r in samples],
         "policy": {k: np.concatenate(v) for k, v in policy.items()},
         "top_prob_target": np.concatenate(top_target) if top_target else np.zeros(0),
+        "md_true": np.array([r[7] if len(r) > 7 and r[7] is not None else 0
+                             for r in samples], dtype=np.int8),
     }
+    if mch_pred is not None:
+        out["mch_pred"] = np.asarray(mch_pred, dtype=np.float32)
+    return out
 
 
 def records_to_arrays(records):
-    # x is int16 on every path and torch recasts on the way to the GPU
-    # (.long() for token encodings, .float() for lc0 planes), so an int32
-    # intermediate here just doubles the array for nothing
+    # x keeps its native dtype (uint8 for xc0-bpa/lc0, int16 for xc0h) and
+    # x_to_device converts at the GPU boundary.
     X = np.stack([r[0] for r in records])
     # policies stay in record form (sparse or dense, mixed); retrain_pt
     # densifies one VRAM chunk at a time so the full (N, 1858) float32 stack
@@ -155,7 +160,9 @@ def records_to_arrays(records):
     Y = np.array([r[3] for r in records], dtype=np.float32)
     vwht = np.array([r[4] for r in records], dtype=np.float32)
     pwht = np.array([r[5] for r in records], dtype=np.float32)
-    return X, P, Y, vwht, pwht
+    md = np.array([r[7] if len(r) > 7 and r[7] is not None else 0 for r in records],
+                  dtype=np.int8)
+    return X, P, Y, vwht, pwht, md
 
 
 def wait_for_go(msg_q):
@@ -171,6 +178,7 @@ def run_retrain_worker(run_dir, msg_q, result_q, epoch):
     try:
         retrain_worker_body(run_dir, msg_q, result_q, epoch)
     except Exception as e:
+        traceback.print_exc()
         result_q.put({"cmd": "retrain_done", "ok": False, "error": str(e)})
     # os._exit skips the queue's feeder thread; flush it or retrain_done is lost
     result_q.close()
@@ -183,32 +191,48 @@ def run_retrain_worker(run_dir, msg_q, result_q, epoch):
 
 def retrain_worker_body(run_dir, msg_q, result_q, epoch):
     import torch
+    from chessbot.layout import LineageLayout
     from chessbot.train_pytorch import load_pt_model, retrain_pt, start_pass
 
-    cfg = Config.from_yaml(os.path.join(run_dir, "config.yaml"))
+    layout = LineageLayout(run_dir)
+    cfg = Config.from_yaml(layout.config_yaml)
 
     msg_q.get()
-    replay_paths = sample_files(cfg.replay_buffer_dir, RETRAIN_REPLAY_SHARDS)
+    hist_val_all = (list_shard_files(layout.historic_val_dir)
+                    if os.path.isdir(layout.historic_val_dir) else [])
+    hist_val_paths = (sample_files(layout.historic_val_dir, HISTORIC_VAL_DRAW_SHARDS)
+                      if hist_val_all else [])
+    replay_paths = sample_files(layout.replay_buffer_dir, RETRAIN_REPLAY_SHARDS)
     replay_records = load_records(replay_paths)
+    last_chance_all = (list_shard_files(layout.last_chance_buffer_dir)
+                       if os.path.isdir(layout.last_chance_buffer_dir) else [])
+    last_chance_paths = (sample_files(layout.last_chance_buffer_dir, RETRAIN_LAST_CHANCE_SHARDS)
+                         if last_chance_all else [])
+    last_chance_records = load_records(last_chance_paths)
     historic_records = apply_historic_dup_weights(load_records(
-        sample_files(cfg.historic_dir, RETRAIN_HISTORIC_SHARDS)))
+        sample_files(layout.historic_dir, RETRAIN_HISTORIC_SHARDS)))
 
     msg_q.get()
-    primary = list_shard_files(cfg.primary_buffer_dir)
+    fit_shard = layout.fit_checkin_shard
+    if ensure_fit_checkin_shard(layout.primary_buffer_dir, fit_shard):
+        print(f"[retrain] auto-seeded {os.path.basename(fit_shard)} "
+              f"({RETRAIN_HOLDOUT_SHARDS * SHARD_SIZE:,} records)", flush=True)
+    primary = list_shard_files(layout.primary_buffer_dir)
     primary_paths = sample_retrain_primary(primary, RETRAIN_PRIMARY_SHARDS)
 
-    model, arch = load_pt_model(cfg.model_path)
+    model, arch = load_pt_model(layout.player_model)
     corr_paths = [p for p in primary_paths if is_correction_shard(p)]
     normal_records = load_records([p for p in primary_paths if p not in corr_paths])
     primary_records = normal_records + load_records(corr_paths)
-    held_out = load_records(sample_holdout_primary(
-        primary, primary_paths, RETRAIN_HOLDOUT_SHARDS))
-    checkin = load_records([FIT_CHECKIN_SHARD]) if FIT_CHECKIN_SHARD else None
+    held_paths = sample_holdout_primary(primary, primary_paths, RETRAIN_HOLDOUT_SHARDS)
+    held_out = load_records(held_paths)
+    checkin = load_records([fit_shard]) if os.path.exists(fit_shard) else None
 
     # every sampled set is indices into all_records: primary (correction
-    # shards last), replay, historic
-    all_records = primary_records + replay_records + historic_records
-    n_norm, n_prim, n_rep = len(normal_records), len(primary_records), len(replay_records)
+    # shards last), replay, last_chance, historic
+    all_records = primary_records + replay_records + last_chance_records + historic_records
+    n_prim = len(primary_records)
+    n_non_hist = n_prim + len(replay_records) + len(last_chance_records)
     del normal_records
     sources = [r[6] for r in all_records]
 
@@ -217,30 +241,45 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch):
         return sorted(sample_records(pool, n))
 
     prim_idx = range(n_prim)
-    # primary validation is pure xc0 only; lc0 and SF-played plies are plot
-    # and console only; empty slices are skipped
+    # per-source validation slices; empty slices are skipped on CSV write.
+    # Historic validation draws 3 shards from buffers/historic_val/, remixes
+    # and rewrites them in place, and scores VAL_HISTORIC_RECORDS (unseen).
     val_idx = {
-        "primary": pick(prim_idx, VAL_PRIMARY_RECORDS, lambda s: s == 'xc0'),
-        "historic": pick(range(n_prim + n_rep, len(all_records)), VAL_HISTORIC_RECORDS),
-        "lc0": pick(prim_idx, VAL_LC0_RECORDS, lambda s: s.startswith('lc0')),
+        "xc0": pick(prim_idx, VAL_PRIMARY_RECORDS, lambda s: s == 'xc0'),
+        "historic": [],
+        "lc0": pick(prim_idx, VAL_LC0_RECORDS,
+                    lambda s: s is not None and s.startswith('lc0')),
         "sf": pick(prim_idx, VAL_SF_RECORDS, lambda s: s == SF_SOURCE),
     }
-    tracked_idx = {"primary": pick(range(n_norm), TRACK_RECORDS),
-                   "replay": pick(range(n_prim, n_prim + n_rep), TRACK_RECORDS)}
     tier_idx = pick(range(len(all_records)), TIER_RECORDS)
 
-    X, P, Y, vwht, pwht = records_to_arrays(all_records)
-    # one start-weight pass over the training set: the miss weights, the
-    # validation slices, the tier sample and the tracked sets' start loss all
-    # come from it
+    X, P, Y, vwht, pwht, md = records_to_arrays(all_records)
+    # one start-weight pass over the training set: miss weights, validation
+    # slices, and the tier sample all come from it
     keep = sorted(set(tier_idx).union(*val_idx.values()))
-    sp = start_pass(model, X, P, Y, cfg.retrain_batch_size, cfg.encoding_type, keep)
+    sp = start_pass(model, X, P, Y, cfg.retrain_batch_size, cfg.encoding_type, keep, md=md)
     row = {i: k for k, i in enumerate(keep)}
+    sp_mch = sp.get("mch")
     val = {}
     for name, idx in val_idx.items():
         rows = [row[i] for i in idx]
-        val[name] = validate_slice([all_records[i] for i in idx],
-                                   sp["wdl"][rows], sp["logits"][rows])
+        val[name] = validate_slice(
+            [all_records[i] for i in idx],
+            sp["wdl"][rows], sp["logits"][rows],
+            sp_mch[rows] if sp_mch is not None else None,
+        )
+    if hist_val_paths:
+        hist_pool = shuffle_rewrite_primary(hist_val_paths, load_records(hist_val_paths))
+        hist_val_recs = hist_pool[:VAL_HISTORIC_RECORDS]
+        if hist_val_recs:
+            hX, hP, hY, _, _, hmd = records_to_arrays(hist_val_recs)
+            hsp = start_pass(model, hX, hP, hY, cfg.retrain_batch_size, cfg.encoding_type,
+                             range(len(hist_val_recs)), md=hmd)
+            val["historic"] = validate_slice(
+                hist_val_recs, hsp["wdl"], hsp["logits"], hsp.get("mch"),
+            )
+            del hX, hP, hY, hmd, hsp, hist_val_recs
+        del hist_pool
     tier_p = miss_tiers(sp["lp"] - sp["hp"])
     tier_v = miss_tiers(sp["lv"] - sp["hv"])
     pwht = miss_weights(tier_p, pwht)
@@ -251,45 +290,49 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch):
              "wdl0": sp["wdl"][rows], "logits0": sp["logits"][rows],
              "tier_p": tier_p[tier_idx], "tier_v": tier_v[tier_idx],
              "names": tier_names()}
-    tracked = {k: ((X[idx], [P[i] for i in idx], Y[idx], vwht[idx], pwht[idx]),
-                   sp["lp"][idx], sp["lv"][idx])
-               for k, idx in tracked_idx.items()}
     del model, sp
     torch.cuda.empty_cache()
 
     # the shards keep their stored weights; the miss weights live only here
     shuffle_rewrite_primary(primary_paths, primary_records)
+    if replay_paths:
+        shuffle_rewrite_primary(replay_paths, replay_records)
     # X and the arrays are copies; P holds only the policy objects
-    del all_records, primary_records, replay_records, historic_records
+    del all_records, primary_records, replay_records, last_chance_records, historic_records
 
     result_q.put({"cmd": "retrain_ready"})
     wait_for_go(msg_q)
     t0 = time.monotonic()
 
-    model, arch = load_pt_model(cfg.model_path)
     args = SimpleNamespace(batch_size=cfg.retrain_batch_size)
-
     timings = {}
-    # the held-out shard is scored unweighted
-    hX, hP, hY, hv, hp = records_to_arrays(held_out)
-    train_stats = retrain_pt(cfg.model_path, X, P, Y, vwht, pwht, cfg, epoch, args,
-                             timings=timings, model=model, arch=arch,
-                             holdout=(hX, hP, hY, np.ones_like(hv), np.ones_like(hp)),
-                             tracked=tracked,
+    # the held-out shard is scored unweighted; model=None lets retrain_pt load
+    # trainer.pt (falling back to player.pt on epoch 0) and export SWA -> player.pt
+    hX, hP, hY, hv, hp, hmd = records_to_arrays(held_out)
+    train_stats = retrain_pt(layout.player_model, X, P, Y, vwht, pwht, cfg, epoch, args,
+                             timings=timings,
+                             holdout=(hX, hP, hY, np.ones_like(hv), np.ones_like(hp), hmd),
                              checkin=records_to_arrays(checkin) if checkin else None,
-                             tiers=tiers)
-    # the model is saved, so its training shards are spent
-    rotate_to_replay(primary_paths, cfg.replay_buffer_dir)
-    discard_files(replay_paths)
+                             tiers=tiers, md=md)
+    # 3-buffer rotation: primary -> replay -> last_chance -> discard
+    rotate_to_replay(primary_paths, layout.replay_buffer_dir)
+    rotate_to_last_chance(replay_paths, layout.last_chance_buffer_dir)
+    discard_files(last_chance_paths)
+    mixed = mix_holdout_shards(held_paths, fit_shard)
+    print(f"[retrain] holdout mix: {mixed} records swapped with the long-run shard",
+          flush=True)
 
     dt = time.monotonic() - t0
     n = timings["samples"]
     print(f"[retrain] {epoch} done in {dt:.0f}s  {SHARD_SIZE * dt / n:.1f}s per "
           f"{SHARD_SIZE}", flush=True)
 
-    del X, P, Y, vwht, pwht, model
+    del X, P, Y, vwht, pwht
     torch.cuda.empty_cache()
-    report_validation(epoch, cfg.progress_csv_path, val, train_stats)
+    total_samples = last_total_samples(layout.csv_dir) + int(n)
+    checkin_stats = train_stats.pop("checkin", None)
+    report_validation(epoch, layout.csv_dir, val, train_stats,
+                      samples=total_samples, checkin_stats=checkin_stats)
     sys.stdout.flush()
 
     result_q.put({"cmd": "retrain_done", "ok": True, "error": None,

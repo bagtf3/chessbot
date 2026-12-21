@@ -27,7 +27,7 @@ from multiprocessing.connection import wait
 
 import numpy as np
 
-from chessbot.infer_ort_trt import ENC_SHAPE, enc_dummy, make_trt_session
+from chessbot.infer_ort_trt import ENC_DTYPE, ENC_SHAPE, enc_dummy, make_trt_session
 
 OUT_NAMES = ["policy_logits", "value_out"]
 ORT_DTYPES = {"tensor(float16)": "float16", "tensor(float)": "float32"}
@@ -55,7 +55,7 @@ def make_slots(n_slots, spec, sess):
     outs = {o.name: o for o in sess.get_outputs()}
     max_bs = spec["max_bs"]
     shapes = {
-        "enc": ((max_bs, int(ENC_SHAPE[spec["encoding"]])), "int64"),
+        "enc": ((max_bs, int(ENC_SHAPE[spec["encoding"]])), ENC_DTYPE[spec["encoding"]]),
         "pol": ((max_bs, outs["policy_logits"].shape[1]),
                 ORT_DTYPES[outs["policy_logits"].type]),
         "wdl": ((max_bs, 3), ORT_DTYPES[outs["value_out"].type]),

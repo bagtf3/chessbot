@@ -143,11 +143,16 @@ class Controller(nn.Module):
     """Dropout sits on the conv block and mixer residual branches and on the
     pooled features feeding the heads."""
 
-    def __init__(self, k, dilations, mixers, dropout=0.0):
+    def __init__(self, k, dilations, mixers, dropout=0.0, drop=()):
         super().__init__()
+        # check-in columns in drop never reach the model
+        keep = [i for i in range(CHECKIN_DIM) if i not in set(drop)]
+        self.drop = bool(drop)
+        if self.drop:
+            self.register_buffer("ck_keep", torch.tensor(keep))
         self.context_scale = InputScale(CONTEXT_DIM)
-        self.checkin_scale = InputScale(CHECKIN_DIM)
-        self.input_proj = nn.Linear(CHECKIN_DIM, WIDTH)
+        self.checkin_scale = InputScale(len(keep))
+        self.input_proj = nn.Linear(len(keep), WIDTH)
         self.position_proj = nn.Sequential(nn.Linear(CONTEXT_DIM, WIDTH), nn.SiLU(),
                                            SwiGLU(256))
         self.film_proj = nn.Linear(WIDTH, len(dilations) * 2 * WIDTH)
@@ -167,6 +172,8 @@ class Controller(nn.Module):
         cached step graph does."""
         p = self.position_proj(self.context_scale(context))
         film = self.film_proj(p).view(-1, len(self.blocks), 2, 1, WIDTH)
+        if self.drop:
+            checkins = checkins.index_select(-1, self.ck_keep)
         x = self.input_proj(self.checkin_scale(checkins))
         for i, block in enumerate(self.blocks):
             x = block(x, film[:, i, 0], film[:, i, 1])
@@ -959,12 +966,16 @@ def main():
     # quality: the stability loss is off and stop rules use quality alone;
     # outputs are named controller_<spec>_qual*
     ap.add_argument("--heads", default="both", choices=["both", "quality"])
+    # ablation: the qmm check-in features are dropped; outputs get _noqmm
+    ap.add_argument("--drop-qmm", action="store_true")
+    # appended to the output tag so test runs never overwrite a deployed model
+    ap.add_argument("--suffix", default="")
     args = ap.parse_args()
     global ACTIVE_HEADS
     ACTIVE_HEADS = (args.heads == "both", True)
     # every output of a run is named controller_<tag>.*, e.g. M_quality_only_1024
     tag = (f"{args.spec}_{'quality_only' if args.heads == 'quality' else 'two_head'}"
-           f"_{args.batch}")
+           f"_{args.batch}{'_noqmm' if args.drop_qmm else ''}{args.suffix}")
     if (args.batch <= 0 or args.epochs <= 0 or args.eval_every <= 0
             or args.lr_patience <= 0 or args.lr_cuts < 0 or args.warmup < 0
             or not 0 < args.lr_factor < 1 or args.val_size <= 0 or args.test_size <= 0):
@@ -1004,7 +1015,11 @@ def main():
     train_pool = BatchStream(train_files, extra, args.batch, args.seed, LOAD_PROCS,
                              device)
 
-    model = Controller(**SPECS[args.spec], dropout=args.dropout).to(device)
+    drop = [i for i, n in enumerate(CHECK_IN_FEATURE_NAMES) if "qmm" in n]         if args.drop_qmm else []
+    if drop:
+        print(f"[ctrl] dropped check-in features: "
+              f"{', '.join(CHECK_IN_FEATURE_NAMES[i] for i in drop)}")
+    model = Controller(**SPECS[args.spec], dropout=args.dropout, drop=drop).to(device)
     print(f"[ctrl] K5L6-{args.spec}  {sum(p.numel() for p in model.parameters()):,} "
           f"params  device {device}")
     steps_per_epoch = -(-n_train // args.batch)

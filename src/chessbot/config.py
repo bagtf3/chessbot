@@ -1,5 +1,4 @@
 from chessbot import SP_DIR, MODEL_DIR
-from chessbot.layout import LineageLayout
 from copy import deepcopy
 import os
 import yaml, json
@@ -121,7 +120,8 @@ class Config(object):
     eval_draw_thresh = 0.1
     eval_draw_span = 15
 
-    sf_validation_depth = 10
+    sf_validation_depth = 15
+    quick_validation = False
     sf_config = {"Threads": 1, "Hash": 256, "UCI_ShowWDL": True}
 
     # rescoring config
@@ -154,7 +154,7 @@ class Config(object):
 
     # priors
     prior_uniform_eps = 0.25
-    prior_clip_max = 0.75
+    prior_clip_max = 0.85
     fpu_reduction = 0.1
     # sharp boost: per node, while its visits are inside [sharp_lo, sharp_hi],
     # captures and checks get prior bonus
@@ -211,97 +211,53 @@ class Config(object):
     lc0_distill_batch_size = 64   # positions per ORT inference call
 
     # board encoding fed to the model; selfplay and retrain must agree.
-    encoding_type            = "xc0"        # "xc0" | "xc0h" | "lc0"
+    encoding_type            = "xc0"        # "xc0" | "xc0h" | "xc0-bpa" | "lc0"
 
     # inference backend; retrain is always pt_eager, not a config knob.
     inference_backend        = "ort_trt"  # "ort_trt" | "lc0_trt"
     trt_model_name           = ""          # ort_trt: cache prefix (e.g. "xc0_precond")
     trt_cache                = ""          # ort_trt: path to TRT engine cache dir
+    onnx_path                = ""          # runtime: active exported ONNX path
     # xc0 sessions in one inference-server process; 0 = each worker its own
     infer_server_threads     = 0
 
-    def __init__(self):
-        self.init_paths()
+    def __getitem__(self, key):
+        return getattr(self, key)
 
-    def init_paths(self):
-        """Derive lineage paths via LineageLayout(selfplay_dir/run_tag)."""
-        resolved_run_dir = os.path.abspath(os.path.join(self.selfplay_dir, self.run_tag))
-        layout = LineageLayout(resolved_run_dir)
-        self.layout = layout
-        self.run_dir = layout.root
+    def __contains__(self, key):
+        return hasattr(self, key) and not key.startswith("_")
 
-        self.primary_buffer_dir = layout.primary_buffer_dir
-        self.replay_buffer_dir = layout.replay_buffer_dir
-        self.historic_dir = os.getenv("BOOTSTRAP_PKL_GZ", "")
-
-        # Raw looper drops live in staging/raw_games; finished logs route to runs/runN
-        self.game_dir = layout.raw_games_dir
-        self.game_index_staging_file = layout.game_index_staging_file
-        self.progress_csv_path = layout.eval_progress_csv
-        self.progress_plot_path = layout.eval_progress_png
-        self.validation_history_path = layout.validation_history_jsonl
-        self.model_path = layout.player_model
-
-        if 'dummy' not in self.run_dir:
-            layout.ensure_dirs()
-
-        self.paths_initialized = True
+    def get(self, key, default=None):
+        return getattr(self, key, default)
 
     @classmethod
-    def from_json(cls, path, init=True):
-        """
-        Create Config from a JSON file, update fields, and optionally init paths.
-        """
+    def from_json(cls, path):
         with open(path, "r", encoding="utf-8") as fh:
             disk = json.load(fh)
-
         inst = cls()
-        # update existing attrs from disk (raises on unknown keys)
         inst.update(disk)
-
-        if init:
-            # idempotent: safe to call even if __init__ already ran init_paths
-            inst.init_paths()
         return inst
 
     @classmethod
-    def from_yaml(cls, path, init=True):
-        """
-        Create Config from a YAML file, update fields, and optionally init paths.
-        """
+    def from_yaml(cls, path):
         with open(path, "r", encoding="utf-8") as fh:
             disk = yaml.safe_load(fh) or {}
-
         inst = cls()
         inst.update(disk)
-
-        if init:
-            inst.init_paths()
         return inst
 
     @classmethod
-    def from_dict(cls, data, init=True, permissive=False):
-        """
-        Construct a Config from a plain dict and optionally init paths.
-        """
+    def from_dict(cls, data, permissive=False):
         inst = cls()
         if permissive:
             inst.update_permissive(data)
         else:
             inst.update(data)
-        
-        if init:
-            inst.init_paths()
         return inst
 
-    def update_via(self, path, init=True):
-        """
-        Read path (yaml|yml|json), load into a dict, and apply via update().
-        Returns self. If init True, run init_paths() after update.
-        """
+    def update_via(self, path):
         if not os.path.exists(path):
             raise FileNotFoundError(path)
-
         ext = os.path.splitext(path)[1].lower()
         if ext in (".yaml", ".yml"):
             with open(path, "r", encoding="utf-8") as fh:
@@ -311,11 +267,7 @@ class Config(object):
                 data = json.load(fh)
         else:
             raise ValueError(f"unsupported config file type: {ext}")
-
         self.update(data)
-
-        if init:
-            self.init_paths()
         return self
 
     def to_dict(self):
@@ -351,15 +303,8 @@ class Config(object):
         for k, v in kwargs.items():
             setattr(self, k, v)
 
-    def copy(self, init=False):
-        """
-        Return a deep, independent clone: every value, class defaults included,
-        is copied onto the new instance, so no dict or list is ever shared
-        between configs. __init__ is skipped, so nothing touches the
-        filesystem; pass init=True to call init_paths() on the clone.
-        """
+    def copy(self):
+        """Return a deep, independent clone with zero filesystem side effects."""
         new = self.__class__.__new__(self.__class__)
         new.__dict__.update(deepcopy(self.to_dict()))
-        if init:
-            new.init_paths()
         return new

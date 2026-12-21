@@ -258,3 +258,35 @@ grad ~2.8-3.2, amp 32768 throughout, clip on, ~3,030 samp/s.
 
 ## Open
 - Nothing blocking the build.
+
+## Next Pretrain Iteration (Planned — Not Yet Coded)
+Changes to apply to `scripts/train/pretrain_v2.py` after the current `m137_4g10t_d256s` pretrain finishes, based on L0–L7 run data:
+
+### 1. LR Schedule (7 levels, `SMA(10)` patience, no `level_max`)
+- Replace the 9-level linear-step ladder (where `1.0e-4 -> 8.5e-5` was a wasted 15% drop) with 7 geometric-ish levels (35%–70% drops at every step).
+- Drop `level_max`: let `SMA(10)` patience drive transitions naturally, with simple linear formulas by level index `k` (`0..6`):
+  - `min(k) = (10 + 5 * k) M`
+  - `patience(k) = 20 + 5 * k`
+- Keep the final-level emergency rollover straight to L6 at `target_samples - min(6)` (`target_samples - 40M`).
+- Strict `<` comparison on `SMA(10)` (no `MIN_DELTA`); global `best` never resets on LR drops, `patience` resets to `0` on each drop.
+
+| Level | LR | Drop % | `min` | `SMA(10)` patience |
+|---|---:|---:|---:|---:|
+| L0 | `1.0e-3` | — | 10M | 20 |
+| L1 | `3.0e-4` | −70% | 15M | 25 |
+| L2 | `1.0e-4` | −67% | 20M | 30 |
+| L3 | `6.5e-5` | −35% | 25M | 35 |
+| L4 | `4.0e-5` | −38% | 30M | 40 |
+| L5 | `2.2e-5` | −45% | 35M | 45 |
+| L6 | `1.0e-5` | −55% | 40M | 50 |
+
+Sum of `min`s: `175M`.
+
+### 2. Weight-Decay Hysteresis Controller
+Automates the manual `0.05 -> 0.025 -> 0.01` WD reductions needed as LR drops, keeping trunk activations in the `[25, 60]` sweet spot without chattering:
+- **Start:** `WD = 0.05`, bounds `[0.003, 0.08]`, **20-check-in cooldown** between adjustments.
+- **Signals:** `sma10(act_trunk_max)` and `sma10(grad_norm_mean)`.
+- **Deadband (hold):** `act_trunk_max` in `[25, 60]` and `grad_norm_mean <= 3.8`.
+- **Step UP (`WD *= 1.25`):** `sma10(act_trunk_max) > 60`.
+- **Step DOWN (`WD *= 0.80`):** `sma10(act_trunk_max) < 25` or `sma10(grad_norm_mean) > 3.8`.
+- Log `wd` to `pretrain_progress.csv` and print a `[WD]` banner on each adjustment.

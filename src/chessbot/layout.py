@@ -4,11 +4,14 @@ One folder per model lineage under selfplay_dir/<lineage>/:
     config.yaml
     models/         pretrain.pt, player.pt, player_opt.pt, backup.pt,
                     end_of_last_run.pt, run_minus5.pt
-    buffers/        primary/, replay/, live_buffer.pkl, correction_buffer.pkl
+    buffers/        primary/, replay/, live_buffer.pkl, correction_buffer.pkl,
+                    fit_checkin.pkl.zst
     staging/        raw_games/, game_index_staging.json, analysis_staging/,
                     lc0_backlog.pkl
-    csv/            eval_progress.csv, pretrain_progress.csv,
-                    validation_history.jsonl, eval_progress.png
+    csv/            eval_overall.csv, eval_historic.csv, eval_xc0.csv,
+                    eval_lc0.csv, eval_sf.csv, pretrain_progress.csv,
+                    patience_tracking.csv, tier_tracking.csv,
+                    validation_history.jsonl, validation_latest.png
     runs/           run0/, run1/, ...   (lean & reviewable .pkl.zst game logs only)
     game_indices/   game_index_run0.json, game_index_run1.json, ...
     trt_cache/
@@ -76,6 +79,14 @@ class LineageLayout:
     def __init__(self, root_dir: str):
         self.root = os.path.abspath(root_dir)
 
+    @classmethod
+    def from_config(cls, cfg) -> "LineageLayout":
+        return cls(os.path.join(cfg.selfplay_dir, cfg.run_tag))
+
+    @property
+    def historic_dir(self) -> str:
+        return os.getenv("BOOTSTRAP_PKL_GZ", "")
+
     # --- Top-level files ---
     @property
     def config_yaml(self) -> str:
@@ -107,6 +118,16 @@ class LineageLayout:
         return os.path.join(self.models_dir, "player.pt")
 
     @property
+    def trainer_model(self) -> str:
+        """Live Adam-stepped trainer weights (player.pt is exported from SWA)."""
+        return os.path.join(self.models_dir, "trainer.pt")
+
+    @property
+    def swa_state_file(self) -> str:
+        """fp32 SWA shadow state_dict for player.pt."""
+        return os.path.join(self.models_dir, "swa_state.pt")
+
+    @property
     def player_opt(self) -> str:
         return os.path.join(self.models_dir, "player_opt.pt")
 
@@ -136,12 +157,27 @@ class LineageLayout:
         return os.path.join(self.buffers_dir, "replay")
 
     @property
+    def last_chance_buffer_dir(self) -> str:
+        return os.path.join(self.buffers_dir, "last_chance")
+
+    @property
+    def historic_val_dir(self) -> str:
+        """Self-contained unseen pretrain val shards for eval_historic.csv."""
+        return os.path.join(self.buffers_dir, "historic_val")
+
+    @property
     def live_buffer_file(self) -> str:
         return os.path.join(self.buffers_dir, "live_buffer.pkl")
 
     @property
     def correction_buffer_file(self) -> str:
         return os.path.join(self.buffers_dir, "correction_buffer.pkl")
+
+    @property
+    def fit_checkin_shard(self) -> str:
+        """Long-run holdout: never trained, scored once per retrain on the
+        picked weights, and mixed with each retrain's held-out shards."""
+        return os.path.join(self.buffers_dir, "fit_checkin.pkl.zst")
 
     # --- Staging (single inbox / scratch area for the whole lineage) ---
     @property
@@ -170,16 +206,28 @@ class LineageLayout:
         return os.path.join(self.root, "csv")
 
     @property
-    def eval_progress_csv(self) -> str:
-        return os.path.join(self.csv_dir, "eval_progress.csv")
+    def eval_overall_csv(self) -> str:
+        return os.path.join(self.csv_dir, "eval_overall.csv")
+
+    @property
+    def eval_historic_csv(self) -> str:
+        return os.path.join(self.csv_dir, "eval_historic.csv")
+
+    @property
+    def eval_xc0_csv(self) -> str:
+        return os.path.join(self.csv_dir, "eval_xc0.csv")
+
+    @property
+    def eval_lc0_csv(self) -> str:
+        return os.path.join(self.csv_dir, "eval_lc0.csv")
+
+    @property
+    def eval_sf_csv(self) -> str:
+        return os.path.join(self.csv_dir, "eval_sf.csv")
 
     @property
     def pretrain_progress_csv(self) -> str:
         return os.path.join(self.csv_dir, "pretrain_progress.csv")
-
-    @property
-    def eval_progress_png(self) -> str:
-        return os.path.join(self.csv_dir, "eval_progress.png")
 
     @property
     def validation_history_jsonl(self) -> str:
@@ -240,6 +288,8 @@ class LineageLayout:
             self.buffers_dir,
             self.primary_buffer_dir,
             self.replay_buffer_dir,
+            self.last_chance_buffer_dir,
+            self.historic_val_dir,
             self.staging_dir,
             self.raw_games_dir,
             self.analysis_staging_dir,

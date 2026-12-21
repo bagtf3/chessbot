@@ -1,5 +1,6 @@
-"""Post-retrain validation reporting: per-slice metrics, the eval_progress
-csvs and validation_latest.png."""
+"""Post-retrain validation reporting: 5 unified eval_*.csv files (overall,
+historic, xc0, lc0, sf) and validation_latest.png."""
+import csv
 import os
 
 import numpy as np
@@ -8,11 +9,18 @@ import pandas as pd
 from chessbot.replay_buffer import SEED_SOURCE, SF_SOURCE
 from chessbot.utils import policy_metric_means
 
-PRETRAIN_CONTINUED_CSV = "eval_progress_pretrain_continued.csv"
-LC0_PROGRESS_CSV = "eval_progress_lc0.csv"
-SF_PROGRESS_CSV = "eval_progress_sf.csv"
-# pretraining validated every 20 epochs; the continued file keeps that step
-PRETRAIN_EPOCH_STEP = 20
+EVAL_CSVS = {
+    "overall": "eval_overall.csv",
+    "historic": "eval_historic.csv",
+    "xc0": "eval_xc0.csv",
+    "lc0": "eval_lc0.csv",
+    "sf": "eval_sf.csv",
+}
+
+POLICY_W, VALUE_W, MCH_W = 1.0, 1.0, 0.5
+HN_Q = 0.9
+HN_MCH = 0.3
+QUIET_Q = 0.5
 
 # Validation provenance buckets. seaborn "deep" blue/orange/green, keyed by
 # name so a source that is absent this round leaves the others' colors alone.
@@ -34,176 +42,241 @@ def plot_source(source):
     return 'xc0'
 
 
-def migrate_pretrain_progress(run_dir):
-    """First-run split of the unified progress csv.
-
-    Pretraining writes its validation rows straight into csv/eval_progress.csv.
-    Selfplay wants that file to hold only its own rows, counting from epoch 0,
-    with pretraining's rows moved to PRETRAIN_CONTINUED_CSV.
-
-    Call once at startup, before next_model_epoch reads the counter. No-op
-    once PRETRAIN_CONTINUED_CSV exists, so it runs at most once per lineage.
-    """
-    from chessbot.layout import LineageLayout
-    csv_dir = LineageLayout(run_dir).csv_dir
-    if not os.path.isdir(csv_dir):
-        csv_dir = run_dir
-    progress = os.path.join(csv_dir, "eval_progress.csv")
-    historic = os.path.join(csv_dir, PRETRAIN_CONTINUED_CSV)
-
-    if os.path.exists(historic) or not os.path.exists(progress):
-        return
-
-    df = pd.read_csv(progress)
-    if not len(df):
-        return
-
-    df.to_csv(historic, index=False)
-    # keep the schema, drop the rows: next_model_epoch then returns 0 and the
-    # selfplay counter starts clean
-    df.iloc[0:0].to_csv(progress, index=False)
-    key_col = "model_epoch" if "model_epoch" in df.columns else (
-        "samples" if "samples" in df.columns else None)
-    if key_col:
-        lo, hi = int(df[key_col].min()), int(df[key_col].max())
-        span = f"({key_col} {lo}..{hi}) "
-    else:
-        span = ""
-    print(f"[metrics] moved {len(df)} pretrain rows {span}-> "
-          f"{PRETRAIN_CONTINUED_CSV}; eval_progress.csv restarts at 0")
+def last_total_samples(csv_dir):
+    """Latest cumulative optimizer sample count across eval_overall.csv and
+    eval_historic.csv (0 if neither exists or has a samples column)."""
+    best = 0
+    for name in (EVAL_CSVS["overall"], EVAL_CSVS["historic"]):
+        path = os.path.join(csv_dir, name)
+        if not os.path.exists(path):
+            continue
+        with open(path, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                v = r.get("samples")
+                if v not in (None, ""):
+                    try:
+                        best = max(best, int(float(v)))
+                    except ValueError:
+                        pass
+    return best
 
 
-def next_pretrain_epoch(path, step=PRETRAIN_EPOCH_STEP):
-    """Next model_epoch for the pretrain-continued file: one step past the
-    last row. Pretraining validated every `step` epochs and this file just
-    keeps that axis going."""
-    if not os.path.exists(path):
-        return 0
-    df = pd.read_csv(path)
-    if not len(df) or 'model_epoch' not in df.columns:
-        return 0
-    return int(df['model_epoch'].max()) + step
+def _mch_metrics_block(mch_pred, wdl_true, md_true):
+    """MCH validation metrics matching scripts/train/pretrain_v2.py exactly."""
+    from chessbot.train_pytorch import mch_targets_and_weights
 
+    mch = np.asarray(mch_pred, dtype=np.float64).reshape(-1)
+    md = np.asarray(md_true, dtype=np.int8).reshape(-1)
+    mch_t, mch_w = mch_targets_and_weights(wdl_true, md)
+    mch_t = mch_t.astype(np.float64)
+    mch_w = mch_w.astype(np.float64)
 
-def report_validation(epoch, progress_csv_path, slices, train_stats=None):
-    """Console lines, csv rows and validation_latest.png from the retrain
-    worker's validation slices (retrain_worker.validate_slice), keyed
-    primary / historic / lc0 / sf. train_stats: {'train_loss': ...,
-    'gn_mean': ...} from the retrain that just finished. Validation is
-    measured on the model going INTO that retrain, matching how pretraining
-    pairs an eval with the loss of the epoch it belongs to."""
-    if not len(slices['primary']['wdl_pred']) and not len(slices['historic']['wdl_pred']):
-        print("[metrics] no validation samples, skipping")
-        return
+    prob_pred = np.clip(0.5 * (mch + 1.0), 1e-6, 1.0 - 1e-6)
+    prob_tgt = np.clip(0.5 * (mch_t + 1.0), 1e-6, 1.0 - 1e-6)
+    bce = -(prob_tgt * np.log(prob_pred) + (1.0 - prob_tgt) * np.log(1.0 - prob_pred))
+    ent = -(prob_tgt * np.log(prob_tgt) + (1.0 - prob_tgt) * np.log(1.0 - prob_tgt))
 
-    eps = 1e-7
+    mch_ce = float((bce * mch_w).mean())
+    mch_kl = float(((bce - ent) * mch_w).mean())
 
-    def metrics_block(g):
-        if not len(g['wdl_pred']):
-            return None
-        pp = np.array(g['wdl_pred'], dtype=np.float64)
-        pt = np.array(g['wdl_true'], dtype=np.float64)
-        pp = np.clip(pp, eps, 1 - eps)
-        pp /= pp.sum(axis=1, keepdims=True)
+    mate = md != 0
+    tq = wdl_true[:, 0] - wdl_true[:, 2]
+    hn = (np.abs(tq) >= HN_Q) & ~mate
+    quiet = (np.abs(tq) < QUIET_Q) & ~mate
 
-        # scalar value for correlation: expected score from WDL
-        pred_v = pp[:, 0] - pp[:, 2]
-        true_v = pt[:, 0] - pt[:, 2]
-        ce = -np.mean(np.sum(pt * np.log(pp), axis=1))
-        # entropy of the target: the floor ce can't go below
-        ent = -np.mean(np.sum(pt * np.log(np.clip(pt, eps, 1.0)), axis=1))
-        mse = np.mean((pred_v - true_v) ** 2)
-        corr = np.corrcoef(pred_v, true_v)[0, 1] if len(pred_v) > 1 else 0.0
+    def mean_or_nan(x):
+        return float(x.mean()) if len(x) else float("nan")
 
-        # Same metrics pretraining validates with, on the same target-support
-        # mask it uses (bootstrap's mstack = pstack > 0), so every policy
-        # column lines up across the pretrain/selfplay seam.
-        out = policy_metric_means(g['policy'])
-        out.update({'ce': ce, 'mse': mse, 'corr': corr,
-                    'value_target_ent': ent, 'value_kl': ce - ent,
-                    # > 0: predicts more draws / a higher STM score than
-                    # the targets
-                    'draw_bias': float(np.mean(pp[:, 1] - pt[:, 1])),
-                    'value_bias': float(np.mean(pred_v - true_v)),
-                    'n': len(g['wdl_pred'])})
-        # mass on the #1 entry of the TARGET distribution -- whichever
-        # source produced the record (xc0 visits, lc0 output, historic)
-        out['avg_top_prob_target'] = float(np.mean(g['top_prob_target']))
-        return out
-
-    pb, hb, lb, sb = (metrics_block(slices[k])
-                      for k in ('primary', 'historic', 'lc0', 'sf'))
-
-    # internal key -> csv column. Names match the pretraining schema
-    # (bootstrap's UNIFIED_COLS) so both files stack on the same axes.
-    col_map = {
-        'mse': 'value_mse', 'corr': 'value_corr', 'ce': 'value_ce',
-        'value_target_ent': 'value_target_ent', 'value_kl': 'value_kl',
-        'draw_bias': 'draw_bias', 'value_bias': 'value_bias',
-        'policy_ce': 'policy_ce', 'uniform_ce': 'uniform_ce', 'ce_gain': 'ce_gain',
-        'policy_target_ent': 'policy_target_ent', 'policy_kl': 'policy_kl',
-        'ce_gain_frac': 'ce_gain_frac',
-        'top1_exact': 'top1_exact',
-        'top1_mass': 'top1_mass', 'top3_mass': 'top3_mass',
-        'top3_mass_target': 'top3_mass_target',
-        'n': 'n_samples',
-        'mass_on_legal': 'mass_on_legal',
-        'avg_top_prob': 'avg_top_prob',
-        'avg_top_prob_target': 'avg_top_prob_target',
+    return {
+        "mch_ce": mch_ce,
+        "mch_kl": mch_kl,
+        "mch_mate_mae": mean_or_nan(np.abs(mch[mate] - mch_t[mate])),
+        "mch_mate_sign": mean_or_nan(np.sign(mch[mate]) == np.sign(md[mate])),
+        "mch_hn_fp": mean_or_nan(np.abs(mch[hn]) > HN_MCH),
+        "mch_quiet_abs": mean_or_nan(np.abs(mch[quiet])),
     }
 
-    def save_csv(path, b, row_epoch):
-        if not b:
-            return
-        row = {'model_epoch': row_epoch}
-        for k, col in col_map.items():
-            if k in b:
-                row[col] = round(b[k], 4)
-        if 'policy_ce' in b and 'ce' in b:
-            row['chess_loss'] = round(b['policy_ce'] + 4.0 * b['ce'], 4)
-        if train_stats:
-            row.update(train_stats)
 
-        if not os.path.exists(path):
-            pd.DataFrame([row]).round(4).to_csv(path, index=False)
-            return
+def _metrics_block(g):
+    if not g or not len(g['wdl_pred']):
+        return None
+    eps = 1e-7
+    pp = np.array(g['wdl_pred'], dtype=np.float64)
+    pt = np.array(g['wdl_true'], dtype=np.float64)
+    pp = np.clip(pp, eps, 1 - eps)
+    pp /= pp.sum(axis=1, keepdims=True)
 
-        # positional append rather than concat: a one-row frame whose
-        # pretrain-only columns are all-NA is exactly the case pandas
-        # deprecated the dtype inference for, and it warned every retrain.
-        all_df = pd.read_csv(path)
-        cols = list(dict.fromkeys(list(all_df.columns) + list(row)))
-        all_df = all_df.reindex(columns=cols)
-        all_df.loc[len(all_df)] = [row.get(c, np.nan) for c in cols]
-        all_df.round(4).to_csv(path, index=False)
+    # scalar value for correlation: expected score from WDL
+    pred_v = pp[:, 0] - pp[:, 2]
+    true_v = pt[:, 0] - pt[:, 2]
+    ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
+    ent = float(-np.mean(np.sum(pt * np.log(np.clip(pt, eps, 1.0)), axis=1)))
+    mse = float(np.mean((pred_v - true_v) ** 2))
+    corr = float(np.corrcoef(pred_v, true_v)[0, 1]) if len(pred_v) > 1 else 0.0
 
-    run_dir = os.path.dirname(progress_csv_path)
-    historic_csv = os.path.join(run_dir, PRETRAIN_CONTINUED_CSV)
-    # the historic stream continues pretraining's own epoch axis, which
-    # advanced PRETRAIN_EPOCH_STEP at a time rather than the retrain counter,
-    # so the two halves of the curve share a scale. An empty slice (historic
-    # draw off, no lc0/sf records) writes no row.
-    writes = [
-        (progress_csv_path, pb, epoch),
-        (historic_csv, hb, next_pretrain_epoch(historic_csv)),
-        (os.path.join(run_dir, LC0_PROGRESS_CSV), lb, epoch),
-        (os.path.join(run_dir, SF_PROGRESS_CSV), sb, epoch),
-    ]
-    for path, b, row_epoch in writes:
-        save_csv(path, b, row_epoch)
-    print("[retrain] all CSVs saved")
+    # Same metrics pretraining validates with, on the same target-support
+    # mask it uses (labels > 0), so every column lines up across the
+    # pretrain/selfplay seam.
+    out = policy_metric_means(g['policy'])
+    out.update({
+        'value_ce': ce,
+        'value_q_mse': mse,
+        'value_q_corr': corr,
+        'value_target_ent': ent,
+        'value_wdl_kl': ce - ent,
+        'draw_bias': float(np.mean(pp[:, 1] - pt[:, 1])),
+        'value_bias': float(np.mean(pred_v - true_v)),
+        'n_val': int(len(g['wdl_pred'])),
+        'avg_top_prob_target': float(np.mean(g['top_prob_target'])),
+    })
 
-    parts = [g for g in slices.values() if len(g['wdl_pred'])]
+    mch_pred = g.get('mch_pred')
+    md_true = g.get('md_true')
+    if mch_pred is not None and md_true is not None and len(mch_pred) == len(pp):
+        out.update(_mch_metrics_block(mch_pred, pt, md_true))
+        out['val_loss'] = POLICY_W * out['policy_ce'] + VALUE_W * ce + MCH_W * out['mch_ce']
+    else:
+        out['val_loss'] = POLICY_W * out['policy_ce'] + VALUE_W * ce
+    return out
+
+
+def _combine_slices(parts):
+    if not parts:
+        return None
     combined = {
         'wdl_pred': np.concatenate([g['wdl_pred'] for g in parts]),
         'wdl_true': np.concatenate([g['wdl_true'] for g in parts]),
         'source': [s for g in parts for s in g['source']],
+        'policy': {
+            k: np.concatenate([g['policy'][k] for g in parts])
+            for k in parts[0]['policy']
+        },
+        'top_prob_target': np.concatenate([g['top_prob_target'] for g in parts]),
     }
-    for k in (1, 3):
-        combined[f'top{k}_mass'] = np.concatenate(
-            [g['policy'][f'top{k}_mass'] for g in parts])
-    save_validation_plots(
-        epoch, os.path.join(run_dir, 'validation_latest.png'), combined)
+    if all(g.get('mch_pred') is not None and g.get('md_true') is not None for g in parts):
+        combined['mch_pred'] = np.concatenate([g['mch_pred'] for g in parts])
+        combined['md_true'] = np.concatenate([g['md_true'] for g in parts])
+    return combined
+
+
+def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
+                      checkin_stats=None):
+    """Write the 5 unified eval_*.csv files and validation_latest.png from
+    the retrain worker's validation slices (retrain_worker.validate_slice).
+
+    Slice keys: 'xc0' (or legacy 'primary'), 'historic', 'lc0', 'sf'.
+    Per-source CSVs (eval_historic/xc0/lc0/sf.csv) are only written when that
+    slice has n_val > 0. eval_overall.csv always receives 1 row per retrain,
+    carrying combined validation metrics, cumulative optimizer `samples`,
+    `model_epoch`, `n_val`, `train_stats`, and folded `checkin_stats`.
+    """
+    if csv_dir.endswith(".csv"):
+        csv_dir = os.path.dirname(csv_dir)
+    os.makedirs(csv_dir, exist_ok=True)
+
+    # Normalize 'primary' -> 'xc0' so both caller conventions work
+    by_source = {
+        "xc0": slices.get("xc0") if "xc0" in slices else slices.get("primary"),
+        "historic": slices.get("historic"),
+        "lc0": slices.get("lc0"),
+        "sf": slices.get("sf"),
+    }
+
+    # internal key -> csv column. Names match pretrain_v2.py EVAL_COLS so
+    # eval_historic.csv stacks seamlessly across the pretrain/selfplay seam.
+    col_map = {
+        'val_loss': 'val_loss',
+        'value_ce': 'value_ce',
+        'policy_ce': 'policy_ce',
+        'mch_ce': 'mch_ce',
+        'mch_kl': 'mch_kl',
+        'value_wdl_kl': 'value_wdl_kl',
+        'value_q_mse': 'value_q_mse',
+        'value_q_corr': 'value_q_corr',
+        'policy_kl': 'policy_kl',
+        'top1_exact': 'top1_exact',
+        'avg_top_prob': 'avg_max_prob',
+        'top1_mass': 'top1_mass',
+        'top3_mass': 'top3_mass',
+        'mch_mate_mae': 'mch_mate_mae',
+        'mch_mate_sign': 'mch_mate_sign',
+        'mch_hn_fp': 'mch_hn_fp',
+        'mch_quiet_abs': 'mch_quiet_abs',
+        'draw_bias': 'draw_bias',
+        'value_bias': 'value_bias',
+        'value_target_ent': 'value_target_ent',
+        'policy_target_ent': 'policy_target_ent',
+        'uniform_ce': 'uniform_ce',
+        'ce_gain': 'ce_gain',
+        'ce_gain_frac': 'ce_gain_frac',
+        'top3_mass_target': 'top3_mass_target',
+        'mass_on_legal': 'mass_on_legal',
+        'avg_top_prob_target': 'avg_top_prob_target',
+    }
+
+    def _round_val(v):
+        if isinstance(v, (float, np.floating)):
+            return round(float(v), 6) if np.isfinite(v) else np.nan
+        return v
+
+    def append_row(path, row):
+        if not os.path.exists(path):
+            pd.DataFrame([row]).to_csv(path, index=False)
+            return
+        # positional append rather than concat avoids pandas all-NA dtype
+        # deprecation warnings when new columns appear
+        all_df = pd.read_csv(path)
+        cols = list(dict.fromkeys(list(all_df.columns) + list(row)))
+        all_df = all_df.reindex(columns=cols)
+        all_df.loc[len(all_df)] = [row.get(c, np.nan) for c in cols]
+        all_df.to_csv(path, index=False)
+
+    def build_row(block, include_extras=False):
+        row = {
+            'samples': int(samples) if samples is not None else np.nan,
+            'model_epoch': int(epoch),
+            'n_val': int(block['n_val']) if block else 0,
+        }
+        if include_extras and train_stats:
+            for k, v in train_stats.items():
+                if k == 'checkin':
+                    continue
+                col = 'grad_norm_mean' if k == 'gn_mean' else k
+                row[col] = _round_val(v)
+        if block:
+            for k, col in col_map.items():
+                if k in block:
+                    row[col] = _round_val(block[k])
+        if include_extras and checkin_stats:
+            for k, v in checkin_stats.items():
+                row[k] = _round_val(v)
+        return row
+
+    # 1. Per-source CSVs: write only when n_val > 0
+    for src_key in ("historic", "xc0", "lc0", "sf"):
+        block = _metrics_block(by_source[src_key])
+        if block and block['n_val'] > 0:
+            append_row(os.path.join(csv_dir, EVAL_CSVS[src_key]),
+                       build_row(block, include_extras=False))
+
+    # 2. Combined eval_overall.csv: 1 guaranteed row per selfplay retrain
+    parts = [g for g in by_source.values() if g is not None and len(g['wdl_pred'])]
+    combined = _combine_slices(parts)
+    overall_block = _metrics_block(combined) if combined is not None else None
+    append_row(os.path.join(csv_dir, EVAL_CSVS["overall"]),
+               build_row(overall_block, include_extras=True))
+    print("[retrain] all CSVs saved")
+
+    if combined is not None:
+        plot_g = {
+            'wdl_pred': combined['wdl_pred'],
+            'wdl_true': combined['wdl_true'],
+            'source': combined['source'],
+            'top1_mass': combined['policy']['top1_mass'],
+            'top3_mass': combined['policy']['top3_mass'],
+        }
+        save_validation_plots(
+            epoch, os.path.join(csv_dir, 'validation_latest.png'), plot_g)
 
 
 def save_validation_plots(epoch, out_path, g):

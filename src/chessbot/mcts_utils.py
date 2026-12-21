@@ -8,7 +8,7 @@ import numpy as np
 
 from pyfastchess import MCTSTree as fasttree
 from pyfastchess import Board as fastboard
-from pyfastchess import terminal_value_white_pov
+from pyfastchess import LEAF_XC0BPA, terminal_value_white_pov
 
 from pyfastchess import SearchParams
 
@@ -117,6 +117,8 @@ class MCTSTree(fasttree):
         params.update(scout_params(cfg))
         params.update(self.move_params())
         super().__init__(board, params)
+        if cfg.encoding_type == "xc0-bpa":
+            self.set_leaf_encoding(LEAF_XC0BPA)
 
         # sim_stop_reason stays Python-owned: apply_expert_result writes the
         # expert's stop code into it directly, which C++ has no way to produce.
@@ -532,13 +534,16 @@ class ChessGame(object):
             "best_wdl": best_wdl,
             "root_wdl_nn": root_wdl_nn,
             "root_mch_nn": rnd(root.nn_mch_stm, 4),
-            "xc0h": np.asarray(self.board.history_tokens(XC0H_K), dtype=np.int16),
             "raw_visits": build_raw_visits_sparse(self.board, ucis, visits),
             "avg_depth": rnd(avg_depth, 2), "max_depth": max_depth,
             "sharp_by_depth": list(self.tree.sharp_by_depth()),
             "children_visited": visited_children,
             "total_children": total_children,
         }
+        if self.config.encoding_type == "xc0-bpa":
+            data["xc0bpa"] = np.asarray(self.board.encode("xc0-bpa"), dtype=np.uint8)
+        else:
+            data["xc0h"] = np.asarray(self.board.history_tokens(XC0H_K), dtype=np.int16)
         # xc0's proven mates, pov_mate convention
         played = next((cd for cd in details if cd.uci == mv), None)
         data["xc0_mate_distance"] = proven_mate(root.lo, root.hi, root.end_plies, turn)
@@ -641,8 +646,9 @@ class ChessGame(object):
                          else rnd(_now() - start, 3) if start is not None else None),
                    expert_move_time=lc0.get("time"))
         if own is not None:
-            rec["root_wdl_nn"] = own["root_wdl_nn"]
-            rec["xc0h"] = own["xc0h"]
+            for k in ("root_wdl_nn", "root_mch_nn", "xc0h", "xc0bpa"):
+                if k in own:
+                    rec[k] = own[k]
             priors = {c["uci"]: (c["P_raw"], c["P"]) for c in own["candidate_moves"]}
             rec["candidate_moves"] = [
                 {**c, "P_raw": priors.get(c["uci"], (0.0, 0.0))[0],

@@ -25,7 +25,7 @@ from chessbot.utils import (
 )
 from chessbot.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
-    new_shard_path, write_pkl_gz_shard, flush_correction_shards, is_lc0_record,
+    new_shard_path, write_v2_shard, flush_correction_shards, is_lc0_record,
 )
 from chessbot.opening_counts import (
     COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
@@ -293,6 +293,14 @@ def merge_mate(own, proof):
     return own
 
 
+def ply_md(node):
+    """Best-known STM-POV mate distance (fullmoves, int8, 0 = none) for MCH."""
+    m = merge_mate(node.get('mate_distance'), node.get('xc0_mate_distance'))
+    if not m:
+        return 0
+    return max(-127, min(127, int(m)))
+
+
 def mate_after(p):
     """Mate distance of the position a move of mate distance p leads to."""
     return -(p - 1) if p > 0 else -p
@@ -406,7 +414,10 @@ class SFRescoreThread:
         if self.t is not None:
             self.t.join()
         if self.eng is not None:
-            self.eng.quit()
+            try:
+                self.eng.quit()
+            except Exception:
+                pass
             self.eng = None
 
     def search(self, ply_idx, board, xerces_uci, limits, side=None):
@@ -634,16 +645,18 @@ class Rescorer(object):
         self.game_q   = sf_game_q
         self.res_q    = sf_res_q
 
-        self.opening_counts = OpeningCounts(cfg.layout.opening_counts_file)
+        self.layout = LineageLayout.from_config(cfg)
+        self.layout.ensure_dirs()
+        self.opening_counts = OpeningCounts(self.layout.opening_counts_file)
         loaded = self.opening_counts.load()
         n = self.opening_counts.occupancy()
         console.out(f"{RS} opening counts: {'loaded' if loaded else 'cold start'}, "
               f"{n} slots occupied")
 
-        self.live_buffer = LiveBuffer(cfg.primary_buffer_dir, counts=self.opening_counts)
+        self.live_buffer = LiveBuffer(self.layout.primary_buffer_dir, counts=self.opening_counts)
         # the fast track: lc0 blunder corrections, written as their own
         # shards. Never flushed on its own; flush_correction_shards drains it.
-        self.correction_buffer = LiveBuffer(cfg.primary_buffer_dir)
+        self.correction_buffer = LiveBuffer(self.layout.primary_buffer_dir)
         self.analyzed_results = []
         self.closed = False
 
@@ -800,14 +813,14 @@ class Rescorer(object):
             self.start_game(self.intake.popleft())
 
     def init_analyzer(self):
-        run_dir = self.config.run_dir
+        run_dir = self.layout.root
 
         # first merge any existing analysis
         _ = combine_analysis_staging(run_dir)
 
         # seen games from existing analyze pkl
         self.games_seen = set()
-        analyze_pkl_path = os.path.join(run_dir, ANALYZE_PKL)
+        analyze_pkl_path = self.layout.analyze_pkl
 
         if os.path.exists(analyze_pkl_path):
             with open(analyze_pkl_path, "rb") as f:
@@ -825,7 +838,7 @@ class Rescorer(object):
         in staging/raw_games/ and load ONLY the game_index_run{r}.json files
         for the runs those staged games belong to.
         """
-        layout = self.config.layout
+        layout = self.layout
         raw_dir = layout.raw_games_dir
         if not os.path.isdir(raw_dir):
             return deque()
@@ -847,7 +860,7 @@ class Rescorer(object):
             gid = str(rec.get("game_id"))
             if gid not in surviving or gid in self.games_seen:
                 continue
-            r = run_for_epoch(rec.get("epoch", 0))
+            r = run_for_epoch(rec.get("model_epoch", 0))
             needed_runs.add(r)
             candidates.append((rec, gid, r))
 
@@ -888,9 +901,19 @@ class Rescorer(object):
         boundary (retrain / infer). board must carry full move history for lc0."""
         if self.config.encoding_type == "lc0":
             return board.lc0_features()
+        if self.config.encoding_type == "xc0-bpa":
+            return board.encode("xc0-bpa")
         if self.config.encoding_type == "xc0h":
             return board.history_tokens(XC0H_K)
         return board.encode_64_tokens()
+
+    def ply_x(self, tr, board):
+        """Encoded board for a ply record, preferring the cached encoding from
+        play time and falling back to encode_board(board)."""
+        key = "xc0bpa" if self.config.encoding_type == "xc0-bpa" else "xc0h"
+        if key in tr:
+            return tr[key]
+        return self.encode_board(board)
 
     def track_accepted(self, cpl, tsl, klv, klp):
         a = 2.0 / (ACC_EMA_SPAN + 1.0)
@@ -986,7 +1009,7 @@ class Rescorer(object):
         kl = kl_divergence(list(vmap.values()),
                            [priors_map.get(u, 0.0) for u in vmap])
         pwht = 1.0
-        x = tr['xc0h']
+        x = self.ply_x(tr, board)
         policy = np.zeros(1858, dtype=np.float32)
         for idx, prob in tr['policy']:
             policy[idx] = prob
@@ -1138,7 +1161,7 @@ class Rescorer(object):
 
             lms = b_fast.legal_moves()
             idx_map = dict(zip(lms, b_fast.moves_to_indices(lms)))
-            x = tr['xc0h']
+            x = self.ply_x(tr, b_fast)
             # short_fen still needed for the lc0 waypoint FEN check
             short_fen = b_fast.fen(include_counters=False)
 
@@ -1414,7 +1437,7 @@ class Rescorer(object):
             shard, self.lc0_pretrain_buffer = (
                 self.lc0_pretrain_buffer[:SHARD_SIZE], self.lc0_pretrain_buffer[SHARD_SIZE:])
             os.makedirs(LC0_BRP_SHARD_DIR, exist_ok=True)
-            write_pkl_gz_shard(shard, new_shard_path(LC0_BRP_SHARD_DIR))
+            write_v2_shard(shard, new_shard_path(LC0_BRP_SHARD_DIR))
 
     def add_lc0_replay_training_example(self, board, tr):
         """Teacher visits to policy: 1-visit floor on every legal move, then the
@@ -1442,7 +1465,7 @@ class Rescorer(object):
 
         Y = np.array(wdl, dtype=np.float32)
         record = (self.encode_board(board), None, sparsify_policy(policy),
-                  Y, 1.0, 1.0, 'lc0')
+                  Y, 1.0, 1.0, 'lc0', ply_md(tr))
         self.correction_buffer.append(record, REWEIGHT_INELIGIBLE)
         return record
 
@@ -1632,7 +1655,7 @@ class Rescorer(object):
             vwht = 1.0
             self.opening_counts.bump(okey)
             self.count_offer('sf', self.admit(
-                (x, None, sparsify_policy(policy), Y, vwht, pwht, SF_SOURCE),
+                (x, None, sparsify_policy(policy), Y, vwht, pwht, SF_SOURCE, ply_md(node)),
                 okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
 
         # lc0 plies: valued as an xc0 ply is, cliff-walker cut included, and
@@ -1649,7 +1672,7 @@ class Rescorer(object):
             vwht = 1.0
             self.opening_counts.bump(okey)
             self.count_offer('vsl', self.admit(
-                (x, None, sparsify_policy(policy), Y, vwht, pwht, 'lc0'),
+                (x, None, sparsify_policy(policy), Y, vwht, pwht, 'lc0', ply_md(node)),
                 okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
 
         # loop 2: compute WDL targets and add to training
@@ -1715,7 +1738,7 @@ class Rescorer(object):
                 vwht *= LC0_SENT_XC0_WEIGHT
                 pwht *= LC0_SENT_XC0_WEIGHT
 
-            entry = (x, None, sparsify_policy(policy), Y, vwht, pwht, 'xc0')
+            entry = (x, None, sparsify_policy(policy), Y, vwht, pwht, 'xc0', ply_md(node))
             sc['offered'] += 1
             scw['offered'] += 1
             if self.admit(entry, okey, 1000 * aux['esl'], klv, aux['kl'],
@@ -1823,7 +1846,7 @@ class Rescorer(object):
                 'stm', 'move_played', 'z_wdl', 'wdl_target', 'policy',
                 'kl', 'kl_value')}
             for k in ('abs_ply', 'sel_method', 'xc0_move', 'stop_reason',
-                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'xc0h', 'raw_visits',
+                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'xc0h', 'xc0bpa', 'raw_visits',
                       'pv_len', 'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
@@ -1872,12 +1895,12 @@ class Rescorer(object):
         esl_vals = [p['esl'] for p in out_plies if 'esl' in p]
         header['mean_esl'] = round(sum(esl_vals) / len(esl_vals), 4) if esl_vals else None
 
-        epoch = int(header.get('epoch', 0))
+        epoch = int(header.get('model_epoch', 0))
         run_num = run_for_epoch(epoch)
         header['run'] = run_num
 
         record = {'header': header, 'plies': out_plies}
-        out_path = self.config.layout.game_log_path(header['game_id'], epoch)
+        out_path = self.layout.game_log_path(header['game_id'], epoch)
         write_pkl_zst(record, out_path)
 
         self.append_final_index(header, out_path, run_num)
@@ -1892,7 +1915,7 @@ class Rescorer(object):
         the final pkl.zst path, beat_sf, and analysis stats. This row is the
         done marker."""
         if run_num is None:
-            run_num = run_for_epoch(header.get('epoch', 0))
+            run_num = run_for_epoch(header.get('model_epoch', 0))
         beat_sf = False
         if header.get('vs_stockfish'):
             result = header.get('result', 0)
@@ -1900,7 +1923,7 @@ class Rescorer(object):
             beat_sf = bool((result > 0 and not sf_white) or (result < 0 and sf_white))
 
         row = {**header, 'run': run_num, 'pkl_file': pkl_zst_path, 'beat_sf': beat_sf}
-        idx_path = self.config.layout.game_index_file(run_num)
+        idx_path = self.layout.game_index_file(run_num)
         os.makedirs(os.path.dirname(idx_path), exist_ok=True)
         with open(idx_path, 'a', encoding='utf-8') as f:
             f.write(json.dumps(row, default=str) + '\n')
@@ -2036,7 +2059,7 @@ class Rescorer(object):
     def push_analyzed(self):
         """Write the analyzed games out as one staging chunk."""
         if self.analyzed_results:
-            save_analysis_chunk_simple(self.config.run_dir, self.analyzed_results)
+            save_analysis_chunk_simple(self.layout.root, self.analyzed_results)
         self.analyzed_results = []
 
     def print_report(self):
@@ -2337,9 +2360,6 @@ def combine_analysis_staging(run_dir):
     """
     layout = LineageLayout(run_dir)
     staging = layout.analysis_staging_dir
-    if not os.path.isdir(staging):
-        legacy = os.path.join(run_dir, "analysis_staging")
-        staging = legacy if os.path.isdir(legacy) else staging
     out_pkl = layout.analyze_pkl
 
     # nothing to do if staging doesn't exist

@@ -14,7 +14,7 @@ import pytest
 
 import chessbot.rescore as rescore_mod
 from chessbot.config import Config
-from chessbot.eval_metrics import PRETRAIN_CONTINUED_CSV, migrate_pretrain_progress
+from chessbot.eval_metrics import last_total_samples, report_validation
 from chessbot.layout import LineageLayout, read_pkl_zst, run_for_epoch, write_pkl_zst
 from chessbot.rescore import Rescorer
 from chessbot.review import GameViewer, load_game_index
@@ -29,8 +29,9 @@ def _make_cfg(tmp_path):
     cfg = Config()
     cfg.selfplay_dir = str(tmp_path)
     cfg.run_tag = "test_lineage"
-    cfg.init_paths()
-    return cfg
+    layout = LineageLayout.from_config(cfg)
+    layout.ensure_dirs()
+    return cfg, layout
 
 
 def test_run_for_epoch_boundaries():
@@ -90,13 +91,13 @@ def test_model_rotation_order(tmp_path):
     assert read_tag(layout.pretrain_model) == "pretrain"
 
 
-def _dummy_game_state(cfg, gid, epoch, reviewable=True):
-    raw_pkl = cfg.layout.raw_game_path(gid)
+def _dummy_game_state(layout, gid, epoch, reviewable=True):
+    raw_pkl = layout.raw_game_path(gid)
     with open(raw_pkl, "wb") as f:
         pickle.dump({"stub": True}, f)
     header = {
         "game_id": gid,
-        "epoch": epoch,
+        "model_epoch": epoch,
         "scenario": "selfplay",
         "start_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
         "init_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -132,60 +133,71 @@ def _dummy_game_state(cfg, gid, epoch, reviewable=True):
     return {"header": header, "plies": [ply], "pkl_path": raw_pkl}
 
 
+def test_config_is_pure_pod(tmp_path):
+    """Creating/copying Config touches zero files or directories."""
+    cfg = Config()
+    cfg.selfplay_dir = str(tmp_path)
+    cfg.run_tag = "untouched_dir"
+    assert not os.path.exists(tmp_path / "untouched_dir")
+    assert cfg["run_tag"] == "untouched_dir"
+    assert "c_puct" in cfg and cfg.get("missing_key", 42) == 42
+    assert not hasattr(cfg, "init_paths")
+
+
 def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
-    cfg = _make_cfg(tmp_path)
+    cfg, layout = _make_cfg(tmp_path)
     rs = Rescorer(cfg, queue.Queue(), queue.Queue())
     rs.decide_reviewable = lambda _scen: True
 
     epochs = [7, 11, 61, 20, 9, 10, 11, 8]
     for i, ep in enumerate(epochs):
         gid = f"g{i}_e{ep}"
-        gs = _dummy_game_state(cfg, gid, ep)
+        gs = _dummy_game_state(layout, gid, ep)
         rs.write_lean_record(gs, {})
         expected_run = run_for_epoch(ep)
-        zst_path = cfg.layout.game_log_path(gid, ep)
+        zst_path = layout.game_log_path(gid, ep)
         assert os.path.exists(zst_path)
-        assert not os.path.exists(cfg.layout.raw_game_path(gid))
+        assert not os.path.exists(layout.raw_game_path(gid))
         rec = read_pkl_zst(zst_path)
         assert rec["header"]["run"] == expected_run
         assert rec["plies"][0]["root_mch_nn"] == pytest.approx(0.15)
 
     # Verify per-run index counts: run0 (7,9,10,8)=4, run1 (11,20,11)=3, run6 (61)=1
-    assert len(load_game_index(cfg.run_dir, run_num=0)) == 4
-    assert len(load_game_index(cfg.run_dir, run_num=1)) == 3
-    assert len(load_game_index(cfg.run_dir, run_num=6)) == 1
-    merged = load_game_index(cfg.run_dir)
+    assert len(load_game_index(layout.root, run_num=0)) == 4
+    assert len(load_game_index(layout.root, run_num=1)) == 3
+    assert len(load_game_index(layout.root, run_num=6)) == 1
+    merged = load_game_index(layout.root)
     assert len(merged) == 8
     assert [r["run"] for r in merged] == [0, 0, 0, 0, 1, 1, 1, 6]
 
     # GameViewer opens .pkl.zst transparently with full reviewable fields
-    gv = GameViewer(cfg.layout.game_log_path("g2_e61", 61))
+    gv = GameViewer(layout.game_log_path("g2_e61", 61))
     assert gv.log["game_id"] == "g2_e61"
     assert gv.log["tree_search_data"]["0"]["candidate_moves"][0]["mch"] == pytest.approx(0.25)
 
 
 def test_get_unprocessed_only_reads_needed_runs(tmp_path):
-    cfg = _make_cfg(tmp_path)
+    cfg, layout = _make_cfg(tmp_path)
     rs = Rescorer(cfg, queue.Queue(), queue.Queue())
     rs.decide_reviewable = lambda _scen: False
 
     # Already-completed games in run0 and run6
-    rs.write_lean_record(_dummy_game_state(cfg, "done_r0", 8), {})
-    rs.write_lean_record(_dummy_game_state(cfg, "done_r6", 61), {})
+    rs.write_lean_record(_dummy_game_state(layout, "done_r0", 8), {})
+    rs.write_lean_record(_dummy_game_state(layout, "done_r6", 61), {})
 
     # Two surviving raw pkls: done_r0 (already in run0 index!) and todo_r1 (epoch 12 -> run1)
     for gid in ("done_r0", "todo_r1"):
-        with open(cfg.layout.raw_game_path(gid), "wb") as f:
+        with open(layout.raw_game_path(gid), "wb") as f:
             pickle.dump({"stub": True}, f)
     # Plant a partial .pkl.zst for todo_r1 to verify crash cleanup
-    partial_zst = cfg.layout.game_log_path("todo_r1", 12)
+    partial_zst = layout.game_log_path("todo_r1", 12)
     write_pkl_zst({"partial": True}, partial_zst)
 
-    with open(cfg.layout.game_index_staging_file, "w", encoding="utf-8") as f:
+    with open(layout.game_index_staging_file, "w", encoding="utf-8") as f:
         for row in (
-            {"game_id": "done_r0", "epoch": 8},
-            {"game_id": "done_r6", "epoch": 61},
-            {"game_id": "todo_r1", "epoch": 12},
+            {"game_id": "done_r0", "model_epoch": 8},
+            {"game_id": "done_r6", "model_epoch": 61},
+            {"game_id": "todo_r1", "model_epoch": 12},
         ):
             f.write(json.dumps(row) + "\n")
 
@@ -206,19 +218,443 @@ def test_get_unprocessed_only_reads_needed_runs(tmp_path):
     assert "game_index_run0.json" in opened
 
 
-def test_validation_history_and_pretrain_migration(tmp_path):
-    cfg = _make_cfg(tmp_path)
-    append_validation_summary(cfg.run_dir, {"model_epoch": 0, "depth": 10, "score": 0.55})
-    assert os.path.exists(cfg.layout.validation_history_jsonl)
-    last = find_last_history_entry_for_run(cfg.run_dir)
+def test_validation_history_and_five_eval_csvs(tmp_path):
+    cfg, layout = _make_cfg(tmp_path)
+    append_validation_summary(layout.root, {"model_epoch": 0, "depth": 10, "score": 0.55})
+    assert os.path.exists(layout.validation_history_jsonl)
+    last = find_last_history_entry_for_run(layout.root)
     assert last["model_epoch"] == 0 and last["depth"] == 10
 
-    # Pretrain eval_progress.csv uses 'samples' column; migration resets selfplay to epoch 0
+    # Pretrain writes straight to eval_historic.csv with blank model_epoch and n_val=10240
     pd.DataFrame([
-        {"samples": 102400, "val_loss": 3.5},
-        {"samples": 204800, "val_loss": 3.1},
-    ]).to_csv(cfg.layout.eval_progress_csv, index=False)
+        {"samples": 102400, "model_epoch": "", "n_val": 10240, "val_loss": 3.5},
+        {"samples": 204800, "model_epoch": "", "n_val": 10240, "val_loss": 3.1},
+    ]).to_csv(layout.eval_historic_csv, index=False)
 
-    migrate_pretrain_progress(cfg.run_dir)
-    assert os.path.exists(os.path.join(cfg.layout.csv_dir, PRETRAIN_CONTINUED_CSV))
-    assert next_model_epoch(cfg.layout.eval_progress_csv) == 0
+    assert next_model_epoch(layout.eval_overall_csv) == 0
+    assert last_total_samples(layout.csv_dir) == 204800
+
+    def _slice(n, src):
+        if n == 0:
+            return {
+                "wdl_pred": np.zeros((0, 3), dtype=np.float32),
+                "wdl_true": np.zeros((0, 3), dtype=np.float64),
+                "source": [],
+                "policy": {},
+                "top_prob_target": np.zeros(0, dtype=np.float64),
+                "md_true": np.zeros(0, dtype=np.int8),
+                "mch_pred": np.zeros(0, dtype=np.float32),
+            }
+        return {
+            "wdl_pred": np.tile(np.array([[0.5, 0.3, 0.2]], dtype=np.float32), (n, 1)),
+            "wdl_true": np.tile(np.array([[0.6, 0.2, 0.2]], dtype=np.float64), (n, 1)),
+            "source": [src] * n,
+            "policy": {
+                "policy_ce": np.full(n, 1.5),
+                "uniform_ce": np.full(n, 3.0),
+                "ce_gain": np.full(n, 1.5),
+                "policy_target_ent": np.full(n, 0.5),
+                "policy_kl": np.full(n, 1.0),
+                "ce_gain_frac": np.full(n, 0.5),
+                "top1_exact": np.ones(n),
+                "top1_mass": np.full(n, 0.7),
+                "top3_mass": np.full(n, 0.9),
+                "top3_mass_target": np.full(n, 0.95),
+                "mass_on_legal": np.ones(n),
+                "avg_top_prob": np.full(n, 0.7),
+            },
+            "top_prob_target": np.full(n, 0.8),
+            "md_true": np.array([3 if i == 0 else 0 for i in range(n)], dtype=np.int8),
+            "mch_pred": np.array([0.8 if i == 0 else 0.05 for i in range(n)], dtype=np.float32),
+        }
+
+    # Epoch 0: xc0 + historic present, lc0 + sf empty -> only xc0, historic, overall written
+    slices0 = {
+        "xc0": _slice(4, "xc0"),
+        "historic": _slice(2, "seed"),
+        "lc0": _slice(0, "lc0"),
+        "sf": _slice(0, "sf"),
+    }
+    checkin0 = {
+        "checkin_loss": 2.45, "checkin_policy": 1.55, "checkin_value": 0.65,
+        "checkin_mch": 0.50, "checkin_unw_loss": 2.44,
+        "checkin_unw_policy": 1.54, "checkin_unw_value": 0.65, "checkin_unw_mch": 0.50,
+    }
+    report_validation(
+        0, layout.csv_dir, slices0,
+        train_stats={"train_loss": 2.40, "gn_mean": 1.25},
+        samples=last_total_samples(layout.csv_dir) + 50_000,
+        checkin_stats=checkin0,
+    )
+    assert next_model_epoch(layout.eval_overall_csv) == 1
+    assert last_total_samples(layout.csv_dir) == 254800
+    assert os.path.exists(layout.eval_xc0_csv)
+    assert not os.path.exists(layout.eval_lc0_csv)
+    assert not os.path.exists(layout.eval_sf_csv)
+
+    ov = pd.read_csv(layout.eval_overall_csv)
+    assert len(ov) == 1
+    assert int(ov.loc[0, "samples"]) == 254800
+    assert int(ov.loc[0, "model_epoch"]) == 0
+    assert int(ov.loc[0, "n_val"]) == 6
+    assert ov.loc[0, "checkin_loss"] == pytest.approx(2.45)
+    assert ov.loc[0, "grad_norm_mean"] == pytest.approx(1.25)
+    assert "mch_ce" in ov.columns and np.isfinite(ov.loc[0, "mch_ce"])
+
+    hist = pd.read_csv(layout.eval_historic_csv)
+    assert len(hist) == 3
+    assert int(hist.loc[2, "samples"]) == 254800
+    assert int(hist.loc[2, "model_epoch"]) == 0
+    assert int(hist.loc[2, "n_val"]) == 2
+
+    # Epoch 1: historic empty -> eval_historic.csv must NOT get a new row
+    slices1 = {
+        "xc0": _slice(3, "xc0"),
+        "historic": _slice(0, "seed"),
+        "lc0": _slice(2, "lc0_eval"),
+        "sf": _slice(0, "sf"),
+    }
+    report_validation(
+        1, layout.csv_dir, slices1,
+        train_stats={"train_loss": 2.38, "gn_mean": 1.10},
+        samples=last_total_samples(layout.csv_dir) + 50_000,
+        checkin_stats=checkin0,
+    )
+    assert next_model_epoch(layout.eval_overall_csv) == 2
+    assert len(pd.read_csv(layout.eval_historic_csv)) == 3
+    assert len(pd.read_csv(layout.eval_lc0_csv)) == 1
+    assert len(pd.read_csv(layout.eval_overall_csv)) == 2
+
+
+def test_load_opt_state_pretrain_two_group_and_flat(tmp_path):
+    """Both pretrain_v2's 2-group AdamW state_dict and retrain_pt's 1-group
+    flat_opt_state load into a 2-group AdamW without clobbering hyperparams."""
+    import torch
+    from chessbot.train_pytorch import decay_groups, flat_opt_state, load_opt_state
+
+    torch.manual_seed(0)
+    src_model = torch.nn.Sequential(
+        torch.nn.Linear(8, 16),
+        torch.nn.LayerNorm(16),
+        torch.nn.Linear(16, 4),
+    )
+    # 2-group AdamW matching pretrain_v2.py (ndim >= 2 vs ndim < 2)
+    pretrain_opt = torch.optim.AdamW(decay_groups(src_model, 0.01), lr=1e-4)
+    x = torch.randn(4, 8)
+    src_model(x).pow(2).mean().backward()
+    pretrain_opt.step()
+    pretrain_sd = pretrain_opt.state_dict()
+    assert len(pretrain_sd["param_groups"]) == 2
+
+    # Load 2-group pretrain state into a fresh retrain optimizer
+    dst_model = torch.nn.Sequential(
+        torch.nn.Linear(8, 16),
+        torch.nn.LayerNorm(16),
+        torch.nn.Linear(16, 4),
+    )
+    retrain_opt = torch.optim.AdamW(decay_groups(dst_model, 0.05), lr=3e-5)
+    load_opt_state(dst_model, retrain_opt, pretrain_sd, torch.device("cpu"))
+
+    assert len(retrain_opt.state) == sum(1 for _ in dst_model.parameters())
+    assert retrain_opt.param_groups[0]["lr"] == pytest.approx(3e-5)
+    assert retrain_opt.param_groups[0]["weight_decay"] == pytest.approx(0.05)
+    assert retrain_opt.param_groups[1]["weight_decay"] == pytest.approx(0.0)
+    for p_src, p_dst in zip(src_model.parameters(), dst_model.parameters()):
+        assert torch.allclose(
+            retrain_opt.state[p_dst]["exp_avg"],
+            pretrain_opt.state[p_src]["exp_avg"],
+        )
+        assert torch.allclose(
+            retrain_opt.state[p_dst]["exp_avg_sq"],
+            pretrain_opt.state[p_src]["exp_avg_sq"],
+        )
+        assert retrain_opt.state[p_dst]["step"].dtype == torch.float32
+
+    # Round-trip through 1-group flat_opt_state (as saved by retrain_pt)
+    flat_sd = flat_opt_state(dst_model, retrain_opt)
+    assert len(flat_sd["param_groups"]) == 1
+    retrain_opt2 = torch.optim.AdamW(decay_groups(dst_model, 0.05), lr=2e-5)
+    load_opt_state(dst_model, retrain_opt2, flat_sd, torch.device("cpu"))
+    assert len(retrain_opt2.state) == sum(1 for _ in dst_model.parameters())
+    assert retrain_opt2.param_groups[0]["lr"] == pytest.approx(2e-5)
+    for p in dst_model.parameters():
+        assert torch.allclose(
+            retrain_opt2.state[p]["exp_avg"],
+            retrain_opt.state[p]["exp_avg"],
+        )
+
+
+def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
+    import pyfastchess
+    from chessbot.infer_ort_trt import ENC_DTYPE, ENC_SHAPE, enc_dummy
+    from chessbot.mcts_utils import MCTSTree
+    from chessbot.opening_counts import OpeningCounts
+
+    assert ENC_SHAPE["xc0-bpa"] == "1349"
+    assert ENC_DTYPE["xc0-bpa"] == "uint8"
+    dum = enc_dummy(32, "xc0-bpa")
+    assert dum.shape == (32, 1349) and dum.dtype == np.uint8
+
+    cfg = Config()
+    cfg.encoding_type = "xc0-bpa"
+    b = pyfastchess.Board()
+    tree = MCTSTree(b, cfg)
+    assert tree.leaf_encoding == pyfastchess.LEAF_XC0BPA
+    assert tree.leaf_row_width == 1349
+
+    forest = pyfastchess.MCTSForest()
+    forest.add_tree(tree)
+    tree.collect_many_leaves(2)
+    keys, rows = forest.get_all_leaf_rows()
+    assert len(keys) >= 1
+    assert rows.dtype == np.uint8 and rows.shape[1] == 1349
+
+    oc = OpeningCounts()
+    slot = oc.key(b, rows[0])
+    assert isinstance(slot, int) and slot >= 0
+
+
+def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
+    from chessbot.pretrain_data import read_shard as read_raw_zst, write_shard as write_raw_zst
+    from chessbot.replay_buffer import (
+        LiveBuffer,
+        SEED_SOURCE,
+        list_shard_files,
+        read_live_buffer,
+        read_shard,
+        sparsify_policy,
+        sync_live_buffer,
+    )
+    from chessbot.rescore import ply_md
+
+    # ply_md merges SF + xc0 mate distances (shorter proof wins, clamps to int8)
+    assert ply_md({}) == 0
+    assert ply_md({"mate_distance": 5, "xc0_mate_distance": 3}) == 3
+    assert ply_md({"mate_distance": None, "xc0_mate_distance": -2}) == -2
+    assert ply_md({"mate_distance": 200}) == 127
+
+    # Pretrain-seeded columnar live_buffer.pkl (no vw/pw/source) unpacks to 8-tuples
+    x0 = np.arange(1349, dtype=np.uint8) % 251
+    pretrain_dict = {
+        "x": np.stack([x0, x0]),
+        "pol_off": np.array([0, 2, 3], dtype=np.int32),
+        "pol_idx": np.array([10, 42, 7], dtype=np.int16),
+        "pol_val": np.array([0.7, 0.3, 1.0], dtype=np.float16),
+        "wdl": np.array([[0.8, 0.1, 0.1], [0.0, 0.0, 1.0]], dtype=np.float16),
+        "md": np.array([4, -1], dtype=np.int8),
+    }
+    seed_zst = str(tmp_path / "seed.pkl.zst")
+    write_raw_zst(pretrain_dict, seed_zst)
+    recs = read_shard(seed_zst)
+    assert len(recs) == 2 and len(recs[0]) == 8
+    assert recs[0][6] == SEED_SOURCE and recs[0][7] == 4
+    assert recs[1][6] == SEED_SOURCE and recs[1][7] == -1
+    assert np.array_equal(recs[0][0], x0)
+
+    # LiveBuffer flushes v2 columnar .pkl.zst shards preserving md + source + weights
+    prim_dir = str(tmp_path / "buffers" / "primary")
+    lb = LiveBuffer(prim_dir, capacity=2, shard_size=2)
+    pol = np.zeros(1858, dtype=np.float32)
+    pol[15] = 0.6
+    pol[99] = 0.4
+    lb.append((x0, None, sparsify_policy(pol), np.array([0.9, 0.05, 0.05], np.float32), 1.0, 0.8, "xc0", 3))
+    lb.append((x0, None, sparsify_policy(pol), np.array([0.1, 0.8, 0.1], np.float32), 0.5, 1.0, "sf", -2))
+    flushed = lb.flush_all_ready()
+    assert len(flushed) == 1 and flushed[0].endswith(".pkl.zst")
+    assert list_shard_files(prim_dir) == flushed
+
+    raw = read_raw_zst(flushed[0])
+    assert raw["x"].shape == (2, 1349) and raw["x"].dtype == np.uint8
+    assert raw["md"].dtype == np.int8 and set(raw["md"].tolist()) == {3, -2}
+
+    back = read_shard(flushed[0])
+    assert len(back) == 2 and {r[7] for r in back} == {3, -2}
+    assert {r[6] for r in back} == {"xc0", "sf"}
+
+    # sync_live_buffer writes columnar v2 live_buffer.pkl + zst backup and reads back cleanly
+    pkl_path = sync_live_buffer(str(tmp_path), back)
+    reloaded = read_live_buffer(pkl_path)
+    assert len(reloaded) == 2 and {r[7] for r in reloaded} == {3, -2}
+
+
+def test_fit_checkin_auto_seed_mix_and_retrain_csv_dir(tmp_path):
+    from chessbot.replay_buffer import (
+        ensure_fit_checkin_shard,
+        list_shard_files,
+        mix_holdout_shards,
+        new_shard_path,
+        read_shard,
+        sparsify_policy,
+        write_v2_shard,
+    )
+    from chessbot.train_pytorch import write_csv_row
+
+    cfg, layout = _make_cfg(tmp_path)
+    x = np.zeros(1349, dtype=np.uint8)
+    pol = np.zeros(1858, dtype=np.float32)
+    pol[5] = 1.0
+    sp = sparsify_policy(pol)
+    y = np.array([0.5, 0.3, 0.2], dtype=np.float32)
+
+    for s in range(4):
+        recs = [(x, None, sp, y, 1.0, 1.0, f"s{s}", s) for _ in range(20)]
+        write_v2_shard(recs, new_shard_path(layout.primary_buffer_dir))
+
+    assert ensure_fit_checkin_shard(layout.primary_buffer_dir, layout.fit_checkin_shard) is True
+    assert len(list_shard_files(layout.primary_buffer_dir)) == 2
+    assert len(read_shard(layout.fit_checkin_shard)) == 40
+    assert ensure_fit_checkin_shard(layout.primary_buffer_dir, layout.fit_checkin_shard) is False
+
+    held = list_shard_files(layout.primary_buffer_dir)
+    assert mix_holdout_shards(held, layout.fit_checkin_shard, frac=0.05) == 2
+
+    write_csv_row(cfg, "patience_tracking.csv", {"epoch": 0, "loss": 2.5})
+    assert os.path.isfile(os.path.join(layout.csv_dir, "patience_tracking.csv"))
+    assert not os.path.exists(os.path.join(layout.root, "patience_tracking.csv"))
+
+
+def test_three_head_start_pass_and_eval_set_losses_cpu():
+    import torch
+    from chessbot.replay_buffer import sparsify_policy
+    from chessbot.retrain_worker import records_to_arrays
+    from chessbot.train_pytorch import (
+        eval_set_losses,
+        prep_eval_set,
+        start_pass,
+    )
+
+    class Tiny3Head(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(1349, 16)
+            self.pol = torch.nn.Linear(16, 1858)
+            self.wdl = torch.nn.Linear(16, 3)
+            self.mch = torch.nn.Linear(16, 1)
+            self.mch_logit = False
+
+        def forward(self, x):
+            h = torch.relu(self.fc(x.float()))
+            z = self.mch(h)
+            return self.pol(h), self.wdl(h), (z if self.mch_logit else torch.tanh(z))
+
+    torch.manual_seed(0)
+    m = Tiny3Head()
+    x = np.arange(1349, dtype=np.uint8) % 17
+    pol = np.zeros(1858, dtype=np.float32)
+    pol[12] = 0.7
+    pol[44] = 0.3
+    sp_pol = sparsify_policy(pol)
+    recs = [
+        (x, None, sp_pol, np.array([0.9, 0.05, 0.05], np.float32), 1.0, 1.0, "xc0", 2),
+        (x, None, sp_pol, np.array([0.1, 0.8, 0.1], np.float32), 1.0, 1.0, "xc0", 0),
+        (x, None, sp_pol, np.array([0.05, 0.05, 0.9], np.float32), 1.0, 1.0, "sf", -3),
+    ]
+    X, P, Y, vw, pw, md = records_to_arrays(recs)
+    assert X.dtype == np.uint8 and md.tolist() == [2, 0, -3]
+
+    sp = start_pass(m, X, P, Y, batch_size=2, encoding_type="xc0-bpa",
+                    keep=[0, 2], md=md, device="cpu")
+    assert sp["lp"].shape == (3,) and sp["lv"].shape == (3,) and sp["lm"].shape == (3,)
+    assert np.isfinite(sp["lm"]).all()
+    assert sp["wdl"].shape == (2, 3) and sp["logits"].shape == (2, 1858)
+
+    m.mch_logit = True
+    prepped = prep_eval_set((X, P, Y, vw, pw, md))
+    vec, lp_m, lv_m = eval_set_losses(m, prepped, batch_size=2, policy_lw=1.0,
+                                      value_lw=1.0, encoding_type="xc0-bpa",
+                                      mch_lw=0.5, device="cpu")
+    assert vec.shape == (3,) and np.isfinite(vec).all()
+    assert vec.mean() > lp_m + lv_m  # MCH contribution is strictly positive
+
+
+def test_pretrain_val_files_and_unseen_fit_checkin_seed(tmp_path):
+    from chessbot.replay_buffer import (
+        ensure_fit_checkin_shard,
+        list_shard_files,
+        pretrain_val_files,
+        read_shard,
+        sparsify_policy,
+        write_v2_shard,
+    )
+
+    _, layout = _make_cfg(tmp_path)
+    val_dir = tmp_path / "pretrain_val"
+    val_dir.mkdir()
+    x = np.zeros(1349, dtype=np.uint8)
+    pol = np.zeros(1858, dtype=np.float32)
+    pol[5] = 1.0
+    sp = sparsify_policy(pol)
+
+    def _rec(tag):
+        return (x, None, sp, np.array([0.5, 0.3, 0.2], np.float32), 1.0, 1.0, tag, 0)
+
+    vf = []
+    for i in range(2):
+        p = str(val_dir / f"val_{i}.pkl.zst")
+        write_v2_shard([_rec("historic_seeded")] * 4, p)
+        vf.append(p)
+    # Plant 2 primary shards so we can verify they are untouched when val_files exist
+    for i in range(2):
+        write_v2_shard([_rec("xc0")] * 4, os.path.join(layout.primary_buffer_dir, f"p_{i}.pkl.zst"))
+
+    os.makedirs(layout.pretrain_dir, exist_ok=True)
+    with open(os.path.join(layout.pretrain_dir, "run_state.json"), "w", encoding="utf-8") as f:
+        json.dump({"val_files": vf + [str(val_dir / "missing.pkl.zst")]}, f)
+
+    found = pretrain_val_files(layout.pretrain_dir)
+    assert found == vf
+
+    created = ensure_fit_checkin_shard(
+        layout.primary_buffer_dir, layout.fit_checkin_shard, n_shards=2, val_files=found
+    )
+    assert created is True
+    assert len(read_shard(layout.fit_checkin_shard)) == 8
+    # primary/ was NOT popped, and val_files remain intact on disk
+    assert len(list_shard_files(layout.primary_buffer_dir)) == 2
+    assert all(os.path.exists(p) for p in vf)
+
+
+def test_macro_epoch_lr_and_three_buffer_rotation(tmp_path):
+    from chessbot.replay_buffer import (
+        discard_files,
+        list_shard_files,
+        rotate_to_last_chance,
+        rotate_to_replay,
+    )
+    from chessbot.train_pytorch import macro_epoch_lr, macro_epoch_phase
+
+    peak = 5.0e-5
+    floor = 1.0e-5
+    # Retrains 0..9 -> pos 1..10 so pos 10 lands on retrain 9 (validated at current_epoch 10)
+    assert macro_epoch_phase(0) == (1, "rewarm")
+    assert macro_epoch_lr(0, 99, 100, peak) == pytest.approx(0.6 * peak)
+    assert macro_epoch_phase(1) == (2, "rewarm")
+    assert macro_epoch_lr(1, 99, 100, peak) == pytest.approx(peak)
+    # Pos 3..6 (retrains 2..5): stable peak
+    for e in (2, 3, 4, 5):
+        assert macro_epoch_phase(e)[1] == "stable"
+        assert macro_epoch_lr(e, 50, 100, peak) == pytest.approx(peak)
+    # Pos 7..8 (retrains 6..7): decay1 (0.5*peak), Pos 9..10 (retrains 8..9): decay2 (floor)
+    assert macro_epoch_phase(6) == (7, "decay1")
+    assert macro_epoch_lr(6, 50, 100, peak) == pytest.approx(0.5 * peak)
+    assert macro_epoch_phase(9) == (10, "decay2")
+    assert macro_epoch_lr(9, 50, 100, peak) == pytest.approx(floor)
+    # Retrain 10 starts next macro-epoch at pos 1; retrain 19 lands at pos 10
+    assert macro_epoch_phase(10) == (1, "rewarm")
+    assert macro_epoch_phase(19) == (10, "decay2")
+
+    # 3-buffer rotation: primary -> replay -> last_chance -> discard (strips lc0- and no-swap-)
+    _, layout = _make_cfg(tmp_path)
+    p_file = os.path.join(layout.primary_buffer_dir, "lc0-s1.pkl.zst")
+    ns_file = os.path.join(layout.primary_buffer_dir, "no-swap-s4.pkl.zst")
+    r_file = os.path.join(layout.replay_buffer_dir, "s2.pkl.zst")
+    lc_file = os.path.join(layout.last_chance_buffer_dir, "s3.pkl.zst")
+    for f in (p_file, ns_file, r_file, lc_file):
+        open(f, "wb").close()
+    rotate_to_replay([p_file, ns_file], layout.replay_buffer_dir)
+    rotate_to_last_chance([r_file], layout.last_chance_buffer_dir)
+    discard_files([lc_file])
+    assert list_shard_files(layout.primary_buffer_dir) == []
+    assert sorted(os.path.basename(p) for p in list_shard_files(layout.replay_buffer_dir)) == ["s1.pkl.zst", "s4.pkl.zst"]
+    assert [os.path.basename(p) for p in list_shard_files(layout.last_chance_buffer_dir)] == ["s2.pkl.zst"]
+    assert os.path.isdir(layout.historic_val_dir)

@@ -123,8 +123,8 @@ notes chances to simplify. Read-only; nothing was run.
     - `analyze_results_combined.pkl` and `game_index.json` are read by
       rescore crash recovery (`get_unprocessed`, which relies on a
       write → index → delete order), the runner, `review.GameViewer`,
-      `review_cli`, `val_test`, `run_validation_only`, the data scripts and
-      `experimentation/corpus.py`.
+      `val_test`, `run_validation_only`, the data scripts and
+      `experimentation/corpus.py`. (`review_cli` deleted 2026-12-15.)
     - Design the schema first: per-game rows plus per-ply rows that carry
       the MCH fields, best/played mate distance and source.
     - `rescore.init_analyzer` loads the combined pkl only to build

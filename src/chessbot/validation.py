@@ -10,7 +10,7 @@ from chessbot.layout import LineageLayout
 VALIDATION_CONFIG_FILENAME = "validation_config.yaml"
 HISTORY_FILENAME = "validation_history.jsonl"
 V = "[validation]"
-DEFAULT_START_DEPTH = 10
+DEFAULT_START_DEPTH = 15
 
 SF_TABLE_DEFAULT = [
   {"depth": 1,  "elo": 1575, "name": "SF17d1"},
@@ -46,24 +46,23 @@ def create_validation_config(cfg, yaml_file=None, verbose=True):
     vcfg.sf_validation_depth = vcfg.sf_table[vcfg.sf_index]['depth']
     vcfg.sf_elo = vcfg.sf_table[vcfg.sf_index]['elo']
     vcfg.consec_over_50 = 0
-    vcfg.init_paths()
+    layout = LineageLayout.from_config(vcfg)
 
     if yaml_file is None:
-        v_yaml = os.path.join(vcfg.run_dir, VALIDATION_CONFIG_FILENAME)
+        v_yaml = os.path.join(layout.root, VALIDATION_CONFIG_FILENAME)
     else:
         v_yaml = yaml_file
     
-    if os.path.exists(v_yaml):
-        vcfg.update_via(v_yaml)
-        if verbose:
-            print(f"{V} config updated with local yaml")
-    elif verbose:
-        print(f"{V} no local yaml config found.")
+    if not os.path.exists(v_yaml):
+        raise FileNotFoundError(
+            f"{V} missing required validation config: {v_yaml} "
+            f"(refusing to fall back to noisy selfplay config)"
+        )
+    vcfg.update_via(v_yaml)
+    if verbose:
+        print(f"{V} config updated with local yaml")
 
-    prev_last = find_last_history_entry_for_run(
-        vcfg.run_dir, selfplay_dir=vcfg.selfplay_dir,
-        previous_run_tag=vcfg.previous_run_tag
-    )
+    prev_last = find_last_history_entry_for_run(layout.root)
 
     if prev_last is not None:
         vcfg = continue_depth_from_previous_cfg(vcfg, prev_last)
@@ -77,56 +76,26 @@ def create_validation_config(cfg, yaml_file=None, verbose=True):
 def print_validation_info(cfg):
     """Ladder status block. Called when a batch starts, not at process start,
     so it reports the depth that batch is actually about to play."""
-    prev_last = find_last_history_entry_for_run(
-        cfg.run_dir, selfplay_dir=cfg.selfplay_dir,
-        previous_run_tag=cfg.previous_run_tag,
-    )
+    prev_last = find_last_history_entry_for_run(LineageLayout.from_config(cfg).root)
     format_and_print_validation_info(cfg, prev_last)
 
 
 def find_last_history_entry_for_run(run_dir, selfplay_dir=None, previous_run_tag=None):
-    """Return the last JSON object from the lineage's validation_history.jsonl
-    (csv/validation_history.jsonl, with legacy fallback to run_dir/validation_history.jsonl
-    and previous_run_tag if given)."""
-    layout = LineageLayout(run_dir)
-    candidates = [
-        layout.validation_history_jsonl,
-        os.path.join(run_dir, HISTORY_FILENAME),
-    ]
-
-    def last_from_path(p):
-        last_obj = None
-        if not os.path.exists(p):
-            return None
-        with open(p, "r", encoding="utf-8") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    last_obj = json.loads(s)
-                except Exception:
-                    continue
-        return last_obj
-
-    for cand in candidates:
-        last = last_from_path(cand)
-        if last is not None:
-            return last
-
-    # fallback to previous run if provided
-    if previous_run_tag and selfplay_dir:
-        prev_run_dir = os.path.abspath(os.path.join(selfplay_dir, previous_run_tag))
-        for prev_hist in (
-            LineageLayout(prev_run_dir).validation_history_jsonl,
-            os.path.join(prev_run_dir, HISTORY_FILENAME),
-        ):
-            prev_last = last_from_path(prev_hist)
-            if prev_last is not None:
-                print(f"{V} using last history from: {previous_run_tag}")
-                return prev_last
-
-    return None
+    """Return the last JSON object from the lineage's csv/validation_history.jsonl."""
+    hist_path = LineageLayout(run_dir).validation_history_jsonl
+    if not os.path.exists(hist_path):
+        return None
+    last_obj = None
+    with open(hist_path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                last_obj = json.loads(s)
+            except Exception:
+                continue
+    return last_obj
 
 
 def continue_depth_from_previous_cfg(cfg, last_entry):
@@ -137,7 +106,7 @@ def continue_depth_from_previous_cfg(cfg, last_entry):
     """
     prev_depth = last_entry.get("depth", 0)
     prev_bumped = last_entry["bumped"]
-    target_depth = prev_depth + (1 if prev_bumped else 0)
+    target_depth = max(DEFAULT_START_DEPTH, prev_depth + (1 if prev_bumped else 0))
 
     n_rows = len(cfg.sf_table)
     new_index = n_rows - 1
@@ -280,7 +249,8 @@ def build_validation_summary_from_rows(recent, cfg, model_epoch=None):
     print(f"[sf results] sf_elo {sf_elo}  model_elo {model_elo:.1f}  bumped {bumped}")
 
     # append to JSONL history (this will create the file if needed)
-    append_validation_summary(cfg.run_dir, summary)
+    from chessbot.layout import LineageLayout
+    append_validation_summary(LineageLayout.from_config(cfg).root, summary)
     return summary
 
 

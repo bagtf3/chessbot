@@ -26,6 +26,7 @@ from chessbot.config import Config
 from chessbot.infer_ort_trt import prepare_trt, selfplay_trt_paths
 from chessbot.game_utils import GameGenerator
 from chessbot.infer_server import server_main
+from chessbot.layout import LineageLayout
 from chessbot.looper import child_looper
 
 from chessbot.lc0_confirm import Lc0Confirmer
@@ -33,9 +34,9 @@ from chessbot.lc0_replay import create_lc0_replay_config
 from chessbot.lc0_server import lc0_mode_configs, lc0_server_main
 from chessbot.request_router import RequestRouter
 
-from chessbot.eval_metrics import migrate_pretrain_progress
-from chessbot.rescore import Rescorer, SFRescoreThread
+from chessbot.rescore import Rescorer
 from chessbot.retrain_worker import run_retrain_worker
+from chessbot.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
 from chessbot.review import RecordKeeper
 from chessbot.utils import (
     format_time, make_jsonable, next_model_epoch, score_ema_start,
@@ -362,7 +363,7 @@ class SelfPlayRunner:
         self.rescorer = None
         self.recorder = None
         self.game_gen = None
-        self.sf_rescore_threads = []
+        self.sf_server = None
 
         self.ctx = mp.get_context()
         self.game_q = None
@@ -393,8 +394,12 @@ class SelfPlayRunner:
         self.val_batch_started_at = None
         self.val_batch_epoch = None
         self.last_validated_epoch = None
+        self.val_draining_to_workers = False
+        self.quick_val_started = False
+        self.quick_val_done = False
 
         self.retrain_worker = None
+        self.retrain_failed_at_shards = None
         # why each kind is held. A kind is paused while its set is non-empty,
         # and each path adds and clears only its own reason (see EXTERNAL).
         self.holds = {k: set() for k in HOLD_KINDS}
@@ -414,9 +419,10 @@ class SelfPlayRunner:
 
         self.sf_game_q = None
         self.sf_res_q = None
-        self.next_sf_id = 0
-        # retired threads, still finishing the game they were mid-way through
-        self.sf_retiring = []
+
+    @property
+    def is_quick_val(self):
+        return bool(getattr(self.cfg or self.base_cfg, "quick_validation", False))
 
     def setup(self):
         """One-time startup: SF threads, rescorer, buffers, epoch counter."""
@@ -424,37 +430,47 @@ class SelfPlayRunner:
 
         self.sf_game_q = sf_game_q = queue.Queue()
         self.sf_res_q = sf_res_q = queue.Queue()
-        for _ in range(max(1, cfg.rescore_n_sf_workers)):
-            self.add_sf_thread()
+        n_sf = max(1, cfg.rescore_n_sf_workers)
+        self.sf_server = SFServer(self.ctx, cfg, sf_game_q, sf_res_q, n_workers=n_sf)
+        self.sf_server.start()
+        console.out(
+            f"[sf] started unified SFServer ({n_sf} base workers; "
+            f"val>rescore>vs while val active, else vs>rescore)",
+            flush=True,
+        )
 
+        self.layout = LineageLayout.from_config(cfg)
+        self.layout.ensure_dirs()
         self.rescorer = Rescorer(cfg, sf_game_q, sf_res_q)
-        self.finished_games = self.rescorer.get_unprocessed()
+        if self.is_quick_val:
+            self.finished_games = deque()
+            console.out(
+                "[runner] QUICK VALIDATION MODE: validation batch + rescoring only "
+                "(no selfplay, lc0, or retrain); will stop once validation & rescoring complete",
+                flush=True,
+            )
+        else:
+            self.finished_games = self.rescorer.get_unprocessed()
+            # two unrelated startup chores: adopt the previous process's
+            # untrained samples and top the replay buffer up from historic
+            self.load_live_buffer()
+            rb.seed_replay_buffer(self.layout.historic_dir, self.layout.replay_buffer_dir)
 
-        # three unrelated startup chores: adopt the previous process's
-        # untrained samples, top the replay buffer up from historic, and split
-        # pretraining's rows out of eval_progress.csv before the epoch counter
-        # below reads it
-        self.load_live_buffer()
-        rb.seed_replay_buffer(cfg.historic_dir, cfg.replay_buffer_dir)
-        migrate_pretrain_progress(cfg.run_dir)
-
-        self.current_epoch = next_model_epoch(cfg.progress_csv_path)
-        # an epoch already in this run's (or the previous run's) history is
-        # never validated again
-        last_val = find_last_history_entry_for_run(
-            cfg.run_dir, cfg.selfplay_dir, cfg.previous_run_tag)
+        self.current_epoch = next_model_epoch(self.layout.eval_overall_csv)
+        # an epoch already in this lineage's history is never validated again
+        last_val = find_last_history_entry_for_run(self.layout.root)
         if last_val is not None:
             self.last_validated_epoch = last_val.get("model_epoch")
         self.recorder = RecordKeeper(self.current_epoch, every_sec=60.0)
         self.recorder.training_queue = self.rescorer.training_data_size
-        self.recorder.primary_buffer_dir = cfg.primary_buffer_dir
+        self.recorder.primary_buffer_dir = self.layout.primary_buffer_dir
         self.recorder.primary_buffer_trigger = rb.PRIMARY_TRIGGER_SHARDS
         self.recorder.quality_rows = self.rescorer.report_rows
 
         self.reload_config()
         self.val_cfg = create_validation_config(
             self.cfg, self.val_yaml_path, verbose=False)
-        self.crash_log_path = self.cfg.layout.worker_crash_log
+        self.crash_log_path = self.layout.worker_crash_log
 
         # credit games already on disk against the completed counter.
         self.games_at_start = self.games_already_completed()
@@ -478,7 +494,7 @@ class SelfPlayRunner:
         The budget is a property of the run, not of one process, so a restart
         resumes against it instead of starting the count over.
         """
-        path = self.base_cfg.game_index_staging_file
+        path = self.layout.game_index_staging_file
         if not os.path.exists(path):
             return 0
         with open(path, "r", encoding="utf-8") as f:
@@ -486,28 +502,25 @@ class SelfPlayRunner:
 
     def load_live_buffer(self):
         """Adopt the untrained samples the previous process left behind."""
-        cfg = self.base_cfg
-        path = rb.find_live_buffer(cfg.run_dir)
+        path = rb.find_live_buffer(self.layout.root)
         if not path:
             return
 
         rs = self.rescorer
         flushed = rs.load_buffered_records(
-            rb.read_live_buffer(path), rb.read_correction_buffer(cfg.run_dir))
+            rb.read_live_buffer(path), rb.read_correction_buffer(self.layout.root))
         console.out(f"[runner] loaded from {os.path.basename(path)}: "
               f"{len(rs.live_buffer)} live, {len(rs.correction_buffer)} "
               f"correction samples after flushing {len(flushed)} shards",
               flush=True)
-        # re-sync to canonical names immediately, so there is never a window
-        # with no valid on-disk copy
         self.save_buffers()
-        canonical = os.path.join(cfg.run_dir, rb.LIVE_BUFFER_PKL)
+        canonical = self.layout.live_buffer_file
         if os.path.abspath(path) != os.path.abspath(canonical):
             os.remove(path)
 
     def save_buffers(self):
         rs = self.rescorer
-        return rb.sync_live_buffer(self.base_cfg.run_dir, rs.buffered_records(),
+        return rb.sync_live_buffer(self.layout.root, rs.buffered_records(),
                                    rs.correction_records())
 
     def reload_config(self):
@@ -517,7 +530,9 @@ class SelfPlayRunner:
         shapes exactly, and its search params travel per-game on the spec's
         own cfg, so there is no separate val_trt build.
         """
-        self.cfg = Config.from_yaml(self.yaml_path, init=True)
+        self.cfg = Config.from_yaml(self.yaml_path)
+        if getattr(self.base_cfg, "quick_validation", False):
+            self.cfg.quick_validation = True
         if self.cfg.inference_backend == 'ort_trt':
             trt_dir, model_name, _ = selfplay_trt_paths(self.cfg)
             self.cfg = prepare_trt(self.cfg, trt_dir, model_name)
@@ -559,11 +574,15 @@ class SelfPlayRunner:
         if self.lc0_router is not None:
             lc0_link = (c.id, self.lc0_router.in_q,
                         self.lc0_router.add_client(c.id))
+        sf_link = None
+        if self.sf_server is not None:
+            sf_link = (c.id, self.sf_server.in_q,
+                       self.sf_server.add_client(c.id))
         p = self.ctx.Process(
             target=child_looper,
             args=(c, stop_ev, self.recent_q, self.telemetry_q, msg_q,
                   self.game_q, release_ev, self.sf_q if sf_owner else None,
-                  remote, lc0_link),
+                  remote, lc0_link, sf_link),
             daemon=True,
         )
         p.start()
@@ -661,7 +680,7 @@ class SelfPlayRunner:
         self.sf_q = self.ctx.Queue()
 
         # the router comes first: every xc0 worker is spawned as its client
-        if self.cfg.lc0_server:
+        if self.cfg.lc0_server and not self.is_quick_val:
             self.lc0_router = RequestRouter(self.ctx, "lc0", LC0_REQUEST_TIMEOUT_S)
             self.lc0_router.start()
             self.lc0_confirmer = Lc0Confirmer(self.lc0_router, LC0_RUNNER_CLIENT)
@@ -685,7 +704,7 @@ class SelfPlayRunner:
                   f"({self.lc0_cfg.lc0_distill_model_name})", flush=True)
 
     def lc0_backlog_path(self):
-        return self.base_cfg.layout.lc0_backlog_file
+        return self.layout.lc0_backlog_file
 
     def load_lc0_backlog(self):
         path = self.lc0_backlog_path()
@@ -922,7 +941,7 @@ class SelfPlayRunner:
 
     def server_load_cmd(self):
         # reload_config's prepare_trt points these at the current engine
-        return {"cmd": "load", "onnx": self.cfg.model_path,
+        return {"cmd": "load", "onnx": self.cfg.onnx_path,
                 "model_name": self.cfg.trt_model_name,
                 "trt_dir": self.cfg.trt_cache}
 
@@ -1076,8 +1095,12 @@ class SelfPlayRunner:
         from queueing behind selfplay -- see GAME_QUEUE_TARGET. The startup
         fill passes a deeper target so the fleet reaches capacity at once
         instead of over several loop passes."""
-        if self.stop_signal_sent or self.controls.no_new_games.is_set():
+        if self.stop_signal_sent or self.controls.no_new_games.is_set() or self.is_quick_val:
             return 0
+        if self.val_draining_to_workers:
+            if not self.game_q.empty():
+                return 0
+            self.val_draining_to_workers = False
 
         if self.epoch_budget_reached():
             console.out(f"[runner] epoch budget {self.cfg.n_epochs} reached, draining",
@@ -1108,14 +1131,19 @@ class SelfPlayRunner:
         advance depth roughly twice as fast."""
         if self.stop_signal_sent:
             return
-        every = self.cfg.validate_every_n_retrains
-        if not every or self.current_epoch % every:
-            return
-        if self.last_validated_epoch == self.current_epoch:
-            return
-        if (self.current_epoch == 0
-                and self.total_games < self.cfg.validation_warmup_games):
-            return
+        if self.is_quick_val:
+            if self.quick_val_started:
+                return
+            self.quick_val_started = True
+        else:
+            every = self.cfg.validate_every_n_retrains
+            if not every or self.current_epoch % every:
+                return
+            if self.last_validated_epoch == self.current_epoch:
+                return
+            if (self.current_epoch == 0
+                    and self.total_games < self.cfg.validation_warmup_games):
+                return
         if self.val_pending:
             self.close_partial_validation_batch("superseded by next cadence")
 
@@ -1126,8 +1154,11 @@ class SelfPlayRunner:
             console.out("[validation] no specs generated, skipping", flush=True)
             return
 
-        # validation starts on a clean TT; the SF worker keeps its engine
-        self.broadcast("clear_sf_hash", kinds={"xc0"})
+        # validation starts on a clean TT across the unified SFServer pool
+        if self.sf_server is not None:
+            self.sf_server.clear_hash()
+        else:
+            self.broadcast("clear_sf_hash", kinds={"xc0"})
         for spec in specs:
             self.game_q.put(spec)
 
@@ -1135,6 +1166,7 @@ class SelfPlayRunner:
         # so the two sides of total_queued/total_games agree
         self.total_queued += len(specs)
         self.val_pending = len(specs)
+        self.val_draining_to_workers = True
         self.val_rows = []
         self.val_batch_started_at = time.monotonic()
         # a retrain can land mid-batch, so the stamp is taken here, not at
@@ -1163,6 +1195,11 @@ class SelfPlayRunner:
         self.val_cfg = create_validation_config(
             self.cfg, self.val_yaml_path, verbose=False)
         self.sync_sf_depth()
+        if self.is_quick_val:
+            console.out("[validation] quick_validation complete -- stopping", flush=True)
+            self.broadcast("drain_and_stop", {"xc0"})
+            self.stop_signal_sent = True
+            self.quick_val_done = True
 
     def close_partial_validation_batch(self, why):
         """Summarise whatever came back. The batch is colour-imbalanced, so
@@ -1200,7 +1237,8 @@ class SelfPlayRunner:
             scenario = meta.get("scenario")
 
             self.recorder.ingest_recents(game)
-            self.update_game_index(meta)
+            if not self.is_quick_val:
+                self.update_game_index(meta)
             self.finished_games.append(game)
             self.total_games += 1
             if scenario == "vs_stockfish":
@@ -1229,7 +1267,7 @@ class SelfPlayRunner:
                 (result > 0 and not sf_white) or (result < 0 and sf_white))
 
         game = make_jsonable(game)
-        idx_file = self.base_cfg.game_index_staging_file
+        idx_file = self.layout.game_index_staging_file
         os.makedirs(os.path.dirname(idx_file), exist_ok=True)
         with open(idx_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(game, ensure_ascii=False) + '\n')
@@ -1241,77 +1279,19 @@ class SelfPlayRunner:
         self.scale_sf()
         self.recorder.training_queue = self.rescorer.training_data_size
 
-    def sf_target(self):
-        cfg = self.cfg or self.base_cfg
-        return max(1, cfg.rescore_n_sf_workers)
-
-    def add_sf_thread(self, why="config"):
-        """Start one SF rescore thread and append it to the tail."""
-        cfg = self.cfg or self.base_cfg
-        t = SFRescoreThread(self.sf_game_q, self.sf_res_q, cfg)
-        t.id = f"sf{self.next_sf_id}"
-        self.next_sf_id += 1
-        t.start()
-        self.sf_rescore_threads.append(t)
-        console.out(f"[sf] added {t.id} ({why}), now "
-              f"{len(self.sf_rescore_threads)} threads", flush=True)
-        return t.id
-
-    def retire_sf_thread(self, why="operator"):
-        """Retire the newest thread, keeping the long-lived engines and their
-        warm TTs. Asynchronous by design: the thread checks its stop flag once
-        per game, so joining here would block the run loop for the length of a
-        full analysis."""
-        if len(self.sf_rescore_threads) <= 1:
-            console.out("[sf] refusing to retire the last thread", flush=True)
-            return None
-        t = self.sf_rescore_threads.pop()
-        t.stop_ev.set()
-        self.sf_retiring.append(t)
-        console.out(f"[sf] retiring {t.id} ({why}), finishing its current game; "
-              f"{len(self.sf_rescore_threads)} threads left", flush=True)
-        return t.id
-
-    def reap_sf_threads(self):
-        """Quit the engine of any retired thread that has exited its loop.
-
-        run() does not quit the engine on the way out -- close() did that after
-        the join -- so the Stockfish process is only released here.
-        """
-        still = []
-        for t in self.sf_retiring:
-            if t.t is not None and t.t.is_alive():
-                still.append(t)
-                continue
-            if t.eng is not None:
-                t.eng.quit()
-                t.eng = None
-            console.out(f"[sf] {t.id} finished and gone", flush=True)
-        self.sf_retiring = still
-
     def scale_sf(self):
-        """Run one extra SF thread while the rescore backlog is deep.
-
-        Bounded at target + 1, which is what makes it self-limiting: the add
-        condition goes false as soon as the extra exists, so no cooldown or
-        counter is needed. Dropping under the low mark returns it to config.
-        """
-        self.reap_sf_threads()
+        """Sync rescorer backlog & movetime with unified SFServer."""
         backlog = len(self.rescorer.intake) + len(self.rescorer.pending)
-        target = self.sf_target()
-        n = len(self.sf_rescore_threads)
-        self.rescorer.current_movetime_ms = self.sf_rescore_threads[0].movetime_ms
-
-        if backlog > 150 and n < target + 1:
-            self.add_sf_thread("backlog")
-        elif backlog < 10 and n > target:
-            self.retire_sf_thread("backlog cleared")
+        self.sf_server.set_rescore_backlog(backlog)
+        self.rescorer.current_movetime_ms = self.sf_server.movetime_ms
 
     def check_retrain(self):
         self.maybe_launch_retrain()
         self.poll_retrain()
 
     def maybe_launch_retrain(self):
+        if self.is_quick_val:
+            return
         if self.retrain_worker is not None:
             return
         # an operator retrain or xc0 hold blocks retraining, and with it
@@ -1321,15 +1301,18 @@ class SelfPlayRunner:
         # the validation batch finishes on the model it started on
         if self.val_pending:
             return
-        primary = rb.list_shard_files(self.cfg.primary_buffer_dir)
+        primary = rb.list_shard_files(self.layout.primary_buffer_dir)
         if len(primary) < rb.PRIMARY_TRIGGER_SHARDS:
+            return
+        if (self.retrain_failed_at_shards is not None
+                and len(primary) <= self.retrain_failed_at_shards):
             return
 
         msg_q = self.ctx.Queue()
         result_q = self.ctx.Queue()
         p = self.ctx.Process(
             target=run_retrain_worker,
-            args=(self.cfg.run_dir, msg_q, result_q, self.current_epoch),
+            args=(self.layout.root, msg_q, result_q, self.current_epoch),
             daemon=True,
         )
         p.start()
@@ -1338,7 +1321,7 @@ class SelfPlayRunner:
         msg_q.put({"cmd": "start"})
         self.retrain_worker = {
             "p": p, "msg_q": msg_q, "result_q": result_q,
-            "go_wait_since": None,
+            "go_wait_since": None, "launch_shards": len(primary),
         }
         console.hold()
         console.out(f"[retrain] launched at {len(primary)}/"
@@ -1445,45 +1428,43 @@ class SelfPlayRunner:
             return
 
         ok = result.get("ok")
-        console.out(f"[retrain] done ok={ok}", flush=True)
+        err = result.get("error")
+        console.out(f"[retrain] done ok={ok}" + (f" error={err}" if err else ""), flush=True)
         p.join(timeout=15.0)
         if p.is_alive():
             p.terminate()
             console.out("[retrain] worker did not exit, terminated", flush=True)
 
-        # reload_config deletes and rebuilds the .engine file, so the fleet
-        # and the xc0 server must have dropped their sessions first.
-        # retrain_ready already held them on the normal path; a retrain that
-        # died before sending it did not, so hold here and allow the same
-        # settle window the retrain worker gives itself after the handshake.
-        if not all(RETRAIN in self.holds[k] for k in WORKER_KINDS):
-            self.hold(WORKER_KINDS, RETRAIN)
-            time.sleep(WORKER_PAUSE_SETTLE_S)
-        self.wait_xc0_server_released()
+        if ok:
+            self.retrain_failed_at_shards = None
+            # reload_config deletes and rebuilds the .engine file, so the fleet
+            # and the xc0 server must have dropped their sessions first.
+            if not all(RETRAIN in self.holds[k] for k in WORKER_KINDS):
+                self.hold(WORKER_KINDS, RETRAIN)
+                time.sleep(WORKER_PAUSE_SETTLE_S)
+            self.wait_xc0_server_released()
 
-        self.reload_config()
-        for t in self.sf_rescore_threads:
-            t.update_config(self.cfg)
-        self.rescorer.current_movetime_ms = self.sf_rescore_threads[0].movetime_ms
-        self.check_sf_owner()
+            self.reload_config()
+            self.sf_server.update_config(self.cfg)
+            self.rescorer.current_movetime_ms = self.sf_server.movetime_ms
+            self.check_sf_owner()
 
-        # hard rule: release as soon as training is done, the TRT rebuild in
-        # reload_config being the one unavoidable prerequisite. The server
-        # loads the rebuilt engine as part of the release. An operator hold
-        # placed mid-retrain survives -- only the retrain reason goes -- and
-        # blocks the next retrain until cleared. A failed retrain leaves the
-        # weights, and so the epoch, where they were.
-        self.release(WORKER_KINDS, RETRAIN,
-                     epoch=self.current_epoch + (1 if ok else 0))
-        # after reload_config, so playxerces restarts on the rebuilt engine
-        self.unpause_playxerces()
-
-        if not ok:
+            self.release(WORKER_KINDS, RETRAIN, epoch=self.current_epoch + 1)
+            self.unpause_playxerces()
+        else:
+            self.retrain_failed_at_shards = self.retrain_worker.get("launch_shards")
+            # Weights did not change on a failed retrain: skip TRT rebuild and
+            # just release any holds if retrain_ready had already paused the fleet.
+            if any(RETRAIN in self.holds[k] for k in WORKER_KINDS):
+                self.release(WORKER_KINDS, RETRAIN, epoch=self.current_epoch)
+            self.unpause_playxerces()
             console.out(f"[retrain] failed: {result.get('error')} -- epoch stays "
-                  f"{self.current_epoch}, no csv rows written", flush=True)
+                  f"{self.current_epoch}, no csv rows written "
+                  f"(waiting for >{self.retrain_failed_at_shards} primary shards to retry)",
+                  flush=True)
 
         # disk is the one source of truth for the epoch
-        self.current_epoch = next_model_epoch(self.cfg.progress_csv_path)
+        self.current_epoch = next_model_epoch(self.layout.eval_overall_csv)
         self.recorder.n_retrains = self.current_epoch
         self.retrain_worker = None
         console.release()
@@ -1566,11 +1547,11 @@ class SelfPlayRunner:
 
         while c.add_sf_n > 0:
             c.add_sf_n -= 1
-            self.add_sf_thread("operator")
+            self.sf_server.add_worker("operator")
 
         while c.kill_sf_n > 0:
             c.kill_sf_n -= 1
-            self.retire_sf_thread("operator")
+            self.sf_server.retire_worker("operator")
 
         if c.save_training_data.is_set():
             c.save_training_data.clear()
@@ -1594,11 +1575,7 @@ class SelfPlayRunner:
                 console.out(f"[cmd] full clear: {k} still held by "
                       f"{self.describe_holds(k)}", flush=True)
 
-        while len(self.sf_rescore_threads) > self.sf_target():
-            if self.retire_sf_thread("full clear") is None:
-                break
-        while len(self.sf_rescore_threads) < self.sf_target():
-            self.add_sf_thread("full clear")
+        self.sf_server.reset_workers("full clear")
 
     def save_training_snapshot(self):
         data = (self.rescorer.buffered_records()
@@ -1607,7 +1584,7 @@ class SelfPlayRunner:
         if n and n < len(data):
             data = random.sample(data, n)
         name = f"training_snapshot_{int(time.time())}.pkl"
-        with open(os.path.join(self.base_cfg.run_dir, name), "wb") as f:
+        with open(os.path.join(self.layout.root, name), "wb") as f:
             pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
         console.out(f"[cmd] saved {len(data)} samples to {name}", flush=True)
 
@@ -1687,10 +1664,11 @@ class SelfPlayRunner:
         passes to bring the fleet up to capacity.
         """
         self.maybe_start_validation()
-        self.top_up_queue(
-            target=self.cfg.n_workers * self.cfg.games_at_once
-            + GAME_QUEUE_TARGET
-        )
+        if not self.is_quick_val:
+            self.top_up_queue(
+                target=self.cfg.n_workers * self.cfg.games_at_once
+                + GAME_QUEUE_TARGET
+            )
 
     def report(self):
         elapsed = time.time() - self.started_at
@@ -1717,14 +1695,17 @@ class SelfPlayRunner:
         fleets.append(f"px {px}")
         console.out(f"[status]  {' | '.join(fleets)}", flush=True)
 
-        retiring = f" +{len(self.sf_retiring)} retiring" if self.sf_retiring \
-            else ""
-        ids = ",".join(t.id for t in self.sf_rescore_threads)
         backlog = len(self.rescorer.intake) + len(self.rescorer.pending)
-        console.out(f"[status]  sf {len(self.sf_rescore_threads)}/"
-              f"{self.sf_target()}{retiring} [{ids}] at "
-              f"{self.rescorer.current_movetime_ms}ms | backlog {backlog}",
-              flush=True)
+        st = self.sf_server.stats()
+        o = st["outstanding"]
+        d = st["done"]
+        console.out(
+            f"[status]  sf {st['workers']} unified at {self.rescorer.current_movetime_ms}ms | "
+            f"out v={o[PRIO_VAL]}/vs={o[PRIO_VS]}/rs={o[PRIO_RESCORE]} | "
+            f"done v={d[PRIO_VAL]}/vs={d[PRIO_VS]}/rs={d[PRIO_RESCORE]} | "
+            f"retries={st['retries']} fail={st['failures']} | backlog {backlog}",
+            flush=True,
+        )
 
         if self.retrain_worker is not None:
             retrain = "in flight"
@@ -1753,16 +1734,16 @@ class SelfPlayRunner:
         self.rescorer.push_analyzed()
         # after the drain, never before: pending only empties as these threads
         # return results
-        for t in self.sf_rescore_threads + self.sf_retiring:
-            t.close()
-        self.sf_retiring = []
-        n = self.rescorer.training_data_size
-        if n:
-            path = self.save_buffers()
-            console.out(f"[runner] saved {n} samples to "
-                  f"{os.path.basename(path)} and {rb.CORRECTION_BUFFER_PKL}",
-                  flush=True)
-        self.rescorer.close()
+        if self.sf_server is not None:
+            self.sf_server.close()
+        if not self.is_quick_val:
+            n = self.rescorer.training_data_size
+            if n:
+                path = self.save_buffers()
+                console.out(f"[runner] saved {n} samples to "
+                      f"{os.path.basename(path)} and {rb.CORRECTION_BUFFER_PKL}",
+                      flush=True)
+            self.rescorer.close()
         self.stop_workers()
         self.report()
 
@@ -1832,12 +1813,12 @@ def parse_paths(run_tag):
     if yaml_path is None:
         raise Exception(f"[error] no config.yaml or config.yml in {run_dir}")
 
-    base_cfg = Config.from_yaml(yaml_path, init=True)
-    val_yaml_path = os.path.join(base_cfg.run_dir, "validation_config.yaml")
+    base_cfg = Config.from_yaml(yaml_path)
+    val_yaml_path = os.path.join(run_dir, "validation_config.yaml")
     return base_cfg, yaml_path, val_yaml_path
 
 
-def run_roundless(run_tag):
+def run_roundless(run_tag, quick_validation=False):
     """Entry point. scripts/run_selfplay.py is a shim over this.
 
     Exits with os._exit once shutdown has saved everything: a normal
@@ -1845,7 +1826,7 @@ def run_roundless(run_tag):
     one that never finishes keeps the process alive after a stop."""
     code = 1
     try:
-        code = run_runner(run_tag)
+        code = run_runner(run_tag, quick_validation=quick_validation)
     except BaseException:
         traceback.print_exc()
     finally:
@@ -1854,8 +1835,10 @@ def run_roundless(run_tag):
         os._exit(code)
 
 
-def run_runner(run_tag):
+def run_runner(run_tag, quick_validation=False):
     base_cfg, yaml_path, val_yaml_path = parse_paths(run_tag)
+    if quick_validation:
+        base_cfg.quick_validation = True
     controls = Controls()
     runner = SelfPlayRunner(
         run_tag, base_cfg, yaml_path, val_yaml_path, controls=controls)

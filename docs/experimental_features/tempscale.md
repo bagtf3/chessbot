@@ -1,5 +1,7 @@
 # Prior Temperature Scaling
 
+> **Status: Retired.** Disabled and removed from the active search path. Kept below for historical context.
+
 After priors are built for a node (softmax, `uniform_eps` blending, `prior_clip_max` clamping), Xerces optionally sharpens them further if the resulting distribution is still too spread out. The intuition: a high-entropy prior over legal moves — several moves rated near-equally plausible — is a weak signal for PUCT to explore with, even when the position itself is not actually balanced. Sharpening toward a target entropy gives search a clearer starting point without hand-picking a move.
 
 ## When It Fires

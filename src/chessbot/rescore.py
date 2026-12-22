@@ -658,6 +658,8 @@ class Rescorer(object):
         # shards. Never flushed on its own; flush_correction_shards drains it.
         self.correction_buffer = LiveBuffer(self.layout.primary_buffer_dir)
         self.analyzed_results = []
+        self.analysis_chunks_since_combine = 0
+        self.combine_thread = None
         self.closed = False
 
         self.start_time = None  # set on first game to exclude idle startup time
@@ -815,19 +817,15 @@ class Rescorer(object):
     def init_analyzer(self):
         run_dir = self.layout.root
 
-        # first merge any existing analysis
+        # first merge any existing analysis staging chunks into analysis/df_runN.parquet
         _ = combine_analysis_staging(run_dir)
 
-        # seen games from existing analyze pkl
+        # seen games from existing per-run parquets (or legacy fallback)
         self.games_seen = set()
-        analyze_pkl_path = self.layout.analyze_pkl
-
-        if os.path.exists(analyze_pkl_path):
-            with open(analyze_pkl_path, "rb") as f:
-                combined = pickle.load(f)
-            df_all = combined.get("df_all")
-            if df_all is not None:
-                self.games_seen = set(df_all["game_id"].astype(str).unique())
+        from chessbot.review import load_analysis_df
+        df_ids = load_analysis_df(run_dir, columns=["game_id"])
+        if df_ids is not None and not df_ids.empty and "game_id" in df_ids.columns:
+            self.games_seen = set(df_ids["game_id"].astype(str).unique())
 
     def get_unprocessed(self):
         """Staged games not yet processed.
@@ -1773,6 +1771,7 @@ class Rescorer(object):
                 val = int(val)
             out[key] = val
             out_df[key] = val
+        out_df['run'] = run_for_epoch(game_data.get('model_epoch', 0))
 
         out['df'] = out_df
 
@@ -1846,7 +1845,7 @@ class Rescorer(object):
                 'stm', 'move_played', 'z_wdl', 'wdl_target', 'policy',
                 'kl', 'kl_value')}
             for k in ('abs_ply', 'sel_method', 'xc0_move', 'stop_reason',
-                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'xc0h', 'xc0bpa', 'raw_visits',
+                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'root_mch', 'xc0h', 'xc0bpa', 'raw_visits',
                       'pv_len', 'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
@@ -1880,7 +1879,7 @@ class Rescorer(object):
             if reviewable:
                 for k in ('sims', 'time', 'expert_move_time', 'avg_depth', 'max_depth',
                           'children_visited', 'total_children', 'pv',
-                          'pv_played', 'sharp_by_depth'):
+                          'pv_played', 'sharp_by_depth', 'scout'):
                     if k in node:
                         entry[k] = node[k]
                 entry['candidate_moves'] = node.get('candidate_moves', [])
@@ -2057,9 +2056,27 @@ class Rescorer(object):
               f"   ties {a.ties / max(1, a.checkins):.2%}")
 
     def push_analyzed(self):
-        """Write the analyzed games out as one staging chunk."""
+        """Write analyzed games as one staging chunk; every 100 chunks,
+        kick off an async background merge into analysis/df_runN.parquet."""
         if self.analyzed_results:
             save_analysis_chunk_simple(self.layout.root, self.analyzed_results)
+            self.analysis_chunks_since_combine += 1
+            if (self.analysis_chunks_since_combine >= ANALYSIS_COMBINE_EVERY
+                    and (self.combine_thread is None
+                         or not self.combine_thread.is_alive())):
+                self.analysis_chunks_since_combine = 0
+                root = self.layout.root
+
+                def run_combine():
+                    try:
+                        combine_analysis_staging(root)
+                    except Exception as e:
+                        console.out(f"{RS} async combine failed: {e}")
+
+                self.combine_thread = threading.Thread(
+                    target=run_combine, name="analysis-combine", daemon=True
+                )
+                self.combine_thread.start()
         self.analyzed_results = []
 
     def print_report(self):
@@ -2347,88 +2364,101 @@ def build_policy_sparse(board, candidate_moves, prior_clip_max):
     return list(zip(nz.tolist(), policy[nz].tolist()))
 
 
+ANALYSIS_COMBINE_EVERY = 100
+
+
 def combine_analysis_staging(run_dir):
     """
-    Combine all chunked pickles in run_dir/analysis_staging into the single
-    ANALYZE_PKL file at run_dir/ANALYZE_PKL. After a successful combine,
-    delete the chunk files.
-
-    Behavior:
-      - If ANALYZE_PKL exists, new chunks are appended to it.
-      - If ANALYZE_PKL does not exist, a new combined file is created.
-      - Chunk files are removed only after the combined pkl is written.
+    Combine all chunked pickles in staging/analysis_staging into per-run
+    Parquet files under analysis/df_runN.parquet (mirroring runs/runN/ and
+    game_indices/game_index_runN.json). Only the affected runs are touched.
+    Chunk files are removed only after all affected parquets are written.
     """
     layout = LineageLayout(run_dir)
     staging = layout.analysis_staging_dir
-    out_pkl = layout.analyze_pkl
 
-    # nothing to do if staging doesn't exist
     if not os.path.isdir(staging):
         console.out("[combine] no /analysis_staging dir")
         return None
 
-    # list chunk files
     fns = sorted([fn for fn in os.listdir(staging) if fn.endswith(".pkl")])
     if not fns:
         console.out("[combine] no chunk files in /analysis_staging dir")
         return None
 
-    # load existing combined (if any)
-    if os.path.exists(out_pkl):
-        with open(out_pkl, "rb") as f:
-            combined = pickle.load(f)
-        prev_df_all = combined.get("df_all", None)
-    else:
-        prev_df_all = None
-
-    # accumulate chunk content
     chunk_dfs = []
-
     for fn in fns:
         path = os.path.join(staging, fn)
-        # load each chunk (let exceptions propagate)
         with open(path, "rb") as f:
             chunk = pickle.load(f)
-
         cdf = chunk.get("df_all", None)
-        if cdf is not None:
+        if cdf is not None and len(cdf):
             chunk_dfs.append(cdf)
 
-    # merge df_all
-    if prev_df_all is None:
-        if chunk_dfs:
-            df_all = pd.concat(chunk_dfs, ignore_index=True)
-        else:
-            df_all = None
-    else:
-        if chunk_dfs:
-            df_all = pd.concat([prev_df_all] + chunk_dfs, ignore_index=True)
-        else:
-            df_all = prev_df_all
+    if not chunk_dfs:
+        for fn in fns:
+            os.remove(os.path.join(staging, fn))
+        return None
+
+    new_df = pd.concat(chunk_dfs, ignore_index=True)
 
     # columns dropped from the written file are recoverable: ts/scenario/
     # stockfish_color from game_index on game_id; best_cp/played_cp as
     # clip(<absolute> * stm_sign); loss is an exact duplicate of delta
     drop_cols = ['ts', 'scenario', 'stockfish_color',
                  'best_cp', 'played_cp', 'loss']
-    df_all = (df_all.drop_duplicates(['game_id', 'move_num'])
-              .sort_values(['game_id', 'move_num']))
-    df_all = df_all.drop(columns=[c for c in drop_cols if c in df_all.columns])
+    new_df = new_df.drop(columns=[c for c in drop_cols if c in new_df.columns])
 
-    combined_new = {"df_all": df_all}
+    # Route rows to runN via explicit 'run' column or game_index fallback
+    if 'run' not in new_df.columns or new_df['run'].isna().any():
+        gi_rows = load_game_index(run_dir)
+        gid_to_run = {
+            str(r['game_id']): int(r.get('run', run_for_epoch(r.get('model_epoch', 0))))
+            for r in gi_rows if 'game_id' in r
+        }
+        mapped = new_df['game_id'].astype(str).map(gid_to_run).fillna(0).astype(int)
+        if 'run' in new_df.columns:
+            new_df['run'] = new_df['run'].fillna(mapped).astype(int)
+        else:
+            new_df['run'] = mapped
+    else:
+        new_df['run'] = new_df['run'].astype(int)
 
-    # persist atomically using existing helper
-    save_pickle_atomic(combined_new, out_pkl)
-    console.out(f"[combine] wrote combined ANALYZE_PKL -> {Path(out_pkl).name} "
-          f"({df_all['game_id'].nunique()} games)")
+    os.makedirs(layout.analysis_dir, exist_ok=True)
+    touched_runs = []
+    total_games = 0
+    for rnum, grp in new_df.groupby('run', sort=True):
+        rnum = int(rnum)
+        out_pq = layout.analysis_run_file(rnum)
+        grp_clean = grp.drop(columns=['run'])
+        if os.path.exists(out_pq):
+            prev = pd.read_parquet(out_pq)
+            merged = pd.concat([prev, grp_clean], ignore_index=True)
+        else:
+            merged = grp_clean
+        merged = (merged.drop_duplicates(['game_id', 'move_num'])
+                  .sort_values(['game_id', 'move_num'])
+                  .reset_index(drop=True))
+        for col in merged.select_dtypes("float64").columns:
+            merged[col] = merged[col].astype("float32")
+        for col in merged.select_dtypes("int64").columns:
+            merged[col] = merged[col].astype("int32")
+        tmp_pq = out_pq + ".tmp"
+        merged.to_parquet(tmp_pq, index=False)
+        os.replace(tmp_pq, out_pq)
+        touched_runs.append(rnum)
+        total_games += int(merged['game_id'].nunique())
 
-    # delete the chunk files that we just combined
+    console.out(
+        f"[combine] updated {len(touched_runs)} analysis parquet(s) "
+        f"(run{touched_runs[0]}..run{touched_runs[-1]}, {total_games} games in touched runs)"
+    )
+
     for fn in fns:
-        path = os.path.join(staging, fn)
-        os.remove(path)
+        os.remove(os.path.join(staging, fn))
     console.out(f"[combine] removed {len(fns)} chunk files from {Path(staging).name}")
 
-    return combined_new
+    return {"runs": touched_runs}
 
 
 def save_analysis_chunk_simple(run_dir, batch):

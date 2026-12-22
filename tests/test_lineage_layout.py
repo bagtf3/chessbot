@@ -56,38 +56,50 @@ def test_model_rotation_order(tmp_path):
         with open(path, "rb") as f:
             return f.read().decode()
 
-    # Seed all 5 with pretrain
-    for p in (layout.pretrain_model, layout.player_model, layout.backup_model,
-              layout.end_of_last_run_model, layout.run_minus5_model):
+    # Seed trainer + backups + live SWA player with pretrain
+    for p in (layout.pretrain_model, layout.trainer_model, layout.player_model,
+              layout.backup_model, layout.end_of_last_run_model, layout.run_minus5_model):
         write_bytes(p, "pretrain")
 
-    # Epoch 1: player -> backup, new -> player; end_of_last_run & run_minus5 unchanged
-    tmp = layout.player_model + ".tmp"
-    write_bytes(tmp, "e1")
-    layout.rotate_models(1, tmp)
-    assert read_tag(layout.player_model) == "e1"
+    # Epoch 1: trainer -> backup, new trainer -> trainer, new swa -> player
+    tmp_tr = layout.trainer_model + ".tmp"
+    tmp_pl = layout.player_model + ".tmp"
+    write_bytes(tmp_tr, "tr1")
+    write_bytes(tmp_pl, "pl1")
+    layout.rotate_models(1, tmp_tr, tmp_player_path=tmp_pl)
+    assert read_tag(layout.trainer_model) == "tr1"
+    assert read_tag(layout.player_model) == "pl1"
     assert read_tag(layout.backup_model) == "pretrain"
     assert read_tag(layout.end_of_last_run_model) == "pretrain"
     assert read_tag(layout.run_minus5_model) == "pretrain"
 
-    # Epoch 10: player ("e1") -> end_of_last_run & backup, new -> player
-    write_bytes(tmp, "e10")
-    layout.rotate_models(10, tmp)
-    assert read_tag(layout.player_model) == "e10"
-    assert read_tag(layout.backup_model) == "e1"
-    assert read_tag(layout.end_of_last_run_model) == "e1"
+    # Epoch 10: trainer ("tr1") -> end_of_last_run & backup, new -> trainer & player
+    write_bytes(tmp_tr, "tr10")
+    write_bytes(tmp_pl, "pl10")
+    layout.rotate_models(10, tmp_tr, tmp_player_path=tmp_pl)
+    assert read_tag(layout.trainer_model) == "tr10"
+    assert read_tag(layout.player_model) == "pl10"
+    assert read_tag(layout.backup_model) == "tr1"
+    assert read_tag(layout.end_of_last_run_model) == "tr1"
     assert read_tag(layout.run_minus5_model) == "pretrain"
 
-    # Epoch 50: old backup ("e1") -> run_minus5, old player ("e10") -> end_of_last_run & backup
+    # Epoch 50: old backup ("tr1") -> run_minus5, old trainer ("tr10") -> end_of_last_run & backup
     tmp_opt = layout.player_opt + ".tmp"
-    write_bytes(tmp, "e50")
+    tmp_mopt = layout.muon_opt + ".tmp"
+    write_bytes(tmp_tr, "tr50")
+    write_bytes(tmp_pl, "pl50")
     write_bytes(tmp_opt, "opt50")
-    layout.rotate_models(50, tmp, tmp_opt)
-    assert read_tag(layout.player_model) == "e50"
+    write_bytes(tmp_mopt, "mopt50")
+    layout.rotate_models(
+        50, tmp_tr, tmp_player_path=tmp_pl, tmp_opt_path=tmp_opt, tmp_muon_opt_path=tmp_mopt
+    )
+    assert read_tag(layout.trainer_model) == "tr50"
+    assert read_tag(layout.player_model) == "pl50"
     assert read_tag(layout.player_opt) == "opt50"
-    assert read_tag(layout.backup_model) == "e10"
-    assert read_tag(layout.end_of_last_run_model) == "e10"
-    assert read_tag(layout.run_minus5_model) == "e1"
+    assert read_tag(layout.muon_opt) == "mopt50"
+    assert read_tag(layout.backup_model) == "tr10"
+    assert read_tag(layout.end_of_last_run_model) == "tr10"
+    assert read_tag(layout.run_minus5_model) == "tr1"
     assert read_tag(layout.pretrain_model) == "pretrain"
 
 
@@ -121,12 +133,14 @@ def _dummy_game_state(layout, gid, epoch, reviewable=True):
         "best_wdl": (0.3, 0.4, 0.3),
         "root_wdl_nn": (0.3, 0.4, 0.3),
         "root_mch_nn": 0.15,
+        "root_mch": 0.22,
+        "scout": {"calls": 3, "wins": 1, "losses": 0, "nodes": 420, "ms": 0.11},
         "sims": 100,
         "time": 0.2,
         "candidate_moves": [
             {"uci": "e2e4", "visits": 80, "visit_share": 0.8, "Q": 0.1,
              "P": 0.5, "P_raw": 0.5, "U": 0.1, "Qema": 0.1, "Qdelta_sign": 0.0,
-             "mch": 0.25, "Q_draw": 0.4, "is_terminal": False},
+             "mch": 0.25, "nn_mch": 0.18, "Q_draw": 0.4, "is_terminal": False},
         ],
         "pv": [{"uci": "e2e4", "visits": 80, "P": 0.5, "Q": 0.1, "mch": 0.25}],
     }
@@ -161,6 +175,8 @@ def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
         rec = read_pkl_zst(zst_path)
         assert rec["header"]["run"] == expected_run
         assert rec["plies"][0]["root_mch_nn"] == pytest.approx(0.15)
+        assert rec["plies"][0]["root_mch"] == pytest.approx(0.22)
+        assert rec["plies"][0]["scout"]["calls"] == 3
 
     # Verify per-run index counts: run0 (7,9,10,8)=4, run1 (11,20,11)=3, run6 (61)=1
     assert len(load_game_index(layout.root, run_num=0)) == 4
@@ -174,6 +190,7 @@ def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
     gv = GameViewer(layout.game_log_path("g2_e61", 61))
     assert gv.log["game_id"] == "g2_e61"
     assert gv.log["tree_search_data"]["0"]["candidate_moves"][0]["mch"] == pytest.approx(0.25)
+    assert gv.log["tree_search_data"]["0"]["candidate_moves"][0]["nn_mch"] == pytest.approx(0.18)
 
 
 def test_get_unprocessed_only_reads_needed_runs(tmp_path):
@@ -382,6 +399,70 @@ def test_load_opt_state_pretrain_two_group_and_flat(tmp_path):
             retrain_opt2.state[p]["exp_avg"],
             retrain_opt.state[p]["exp_avg"],
         )
+
+
+def test_muon_and_adamw_opt_state_roundtrip_cpu():
+    """Muon-paired 2-group AdamW [adam_2d, adam_1d] + Muon [trunk_2d] round-trips
+    cleanly through load_opt_state and muon_opt.load_state_dict without clobbering
+    lr, weight_decay, or ns_steps."""
+    import torch
+    from chessbot.muon import Muon, split_muon_params
+    from chessbot.train_pytorch import load_opt_state
+
+    class TinyTrunkModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = torch.nn.Linear(8, 16)
+            self.blocks = torch.nn.ModuleList([torch.nn.Linear(16, 16)])
+            self.ln = torch.nn.LayerNorm(16)
+            self.head = torch.nn.Linear(16, 4)
+
+        def forward(self, x):
+            h = self.ln(self.blocks[0](torch.relu(self.emb(x))))
+            return self.head(h)
+
+    torch.manual_seed(0)
+    src = TinyTrunkModel()
+    t2, a2, a1 = split_muon_params(src)
+    assert len(t2) == 1 and len(a2) >= 2 and len(a1) >= 3
+    src_adam = torch.optim.AdamW(
+        [{"params": a2, "weight_decay": 0.01}, {"params": a1, "weight_decay": 0.0}],
+        lr=4e-4,
+    )
+    src_muon = Muon(t2, lr=4e-4, weight_decay=0.01, ns_steps=4)
+    src(torch.randn(4, 8)).pow(2).mean().backward()
+    src_adam.step()
+    src_muon.step()
+    adam_sd = src_adam.state_dict()
+    muon_sd = src_muon.state_dict()
+
+    dst = TinyTrunkModel()
+    dt2, da2, da1 = split_muon_params(dst)
+    dst_adam = torch.optim.AdamW(
+        [{"params": da2, "weight_decay": 0.05}, {"params": da1, "weight_decay": 0.0}],
+        lr=6e-5,
+    )
+    dst_muon = Muon(dt2, lr=6e-5, weight_decay=0.05, ns_steps=5)
+
+    load_opt_state(dst, dst_adam, adam_sd, torch.device("cpu"))
+    assert len(dst_adam.state) == len(da2) + len(da1)
+    assert dst_adam.param_groups[0]["lr"] == pytest.approx(6e-5)
+    assert dst_adam.param_groups[0]["weight_decay"] == pytest.approx(0.05)
+    assert dst_adam.param_groups[1]["weight_decay"] == pytest.approx(0.0)
+    for p_s, p_d in zip(a2 + a1, da2 + da1):
+        assert torch.allclose(dst_adam.state[p_d]["exp_avg"], src_adam.state[p_s]["exp_avg"])
+
+    dst_muon.load_state_dict(muon_sd)
+    for pg in dst_muon.param_groups:
+        pg["lr"] = 6e-5
+        pg["weight_decay"] = 0.05
+        pg["ns_steps"] = 5
+    assert dst_muon.param_groups[0]["ns_steps"] == 5
+    assert dst_muon.param_groups[0]["lr"] == pytest.approx(6e-5)
+    assert torch.allclose(
+        dst_muon.state[dt2[0]]["momentum_buffer"],
+        src_muon.state[t2[0]]["momentum_buffer"],
+    )
 
 
 def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
@@ -614,34 +695,18 @@ def test_pretrain_val_files_and_unseen_fit_checkin_seed(tmp_path):
     assert all(os.path.exists(p) for p in vf)
 
 
-def test_macro_epoch_lr_and_three_buffer_rotation(tmp_path):
+def test_flat_swa_and_three_buffer_rotation(tmp_path):
     from chessbot.replay_buffer import (
         discard_files,
         list_shard_files,
         rotate_to_last_chance,
         rotate_to_replay,
     )
-    from chessbot.train_pytorch import macro_epoch_lr, macro_epoch_phase
+    from chessbot.train_pytorch import RETRAIN_SWA_EVERY, RETRAIN_SWA_SPAN
 
-    peak = 5.0e-5
-    floor = 1.0e-5
-    # Retrains 0..9 -> pos 1..10 so pos 10 lands on retrain 9 (validated at current_epoch 10)
-    assert macro_epoch_phase(0) == (1, "rewarm")
-    assert macro_epoch_lr(0, 99, 100, peak) == pytest.approx(0.6 * peak)
-    assert macro_epoch_phase(1) == (2, "rewarm")
-    assert macro_epoch_lr(1, 99, 100, peak) == pytest.approx(peak)
-    # Pos 3..6 (retrains 2..5): stable peak
-    for e in (2, 3, 4, 5):
-        assert macro_epoch_phase(e)[1] == "stable"
-        assert macro_epoch_lr(e, 50, 100, peak) == pytest.approx(peak)
-    # Pos 7..8 (retrains 6..7): decay1 (0.5*peak), Pos 9..10 (retrains 8..9): decay2 (floor)
-    assert macro_epoch_phase(6) == (7, "decay1")
-    assert macro_epoch_lr(6, 50, 100, peak) == pytest.approx(0.5 * peak)
-    assert macro_epoch_phase(9) == (10, "decay2")
-    assert macro_epoch_lr(9, 50, 100, peak) == pytest.approx(floor)
-    # Retrain 10 starts next macro-epoch at pos 1; retrain 19 lands at pos 10
-    assert macro_epoch_phase(10) == (1, "rewarm")
-    assert macro_epoch_phase(19) == (10, "decay2")
+    assert RETRAIN_SWA_EVERY == 40_960
+    assert RETRAIN_SWA_SPAN == 50
+    assert RETRAIN_SWA_EVERY * RETRAIN_SWA_SPAN == 2_048_000
 
     # 3-buffer rotation: primary -> replay -> last_chance -> discard (strips lc0- and no-swap-)
     _, layout = _make_cfg(tmp_path)
@@ -658,3 +723,112 @@ def test_macro_epoch_lr_and_three_buffer_rotation(tmp_path):
     assert sorted(os.path.basename(p) for p in list_shard_files(layout.replay_buffer_dir)) == ["s1.pkl.zst", "s4.pkl.zst"]
     assert [os.path.basename(p) for p in list_shard_files(layout.last_chance_buffer_dir)] == ["s2.pkl.zst"]
     assert os.path.isdir(layout.historic_val_dir)
+
+
+def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
+    import torch
+    from chessbot.muon import Muon
+    from chessbot.train_pytorch import (
+        load_wd_state,
+        measure_trunk_act_max,
+        save_wd_state,
+        update_retrain_wd,
+    )
+
+    _, layout = _make_cfg(tmp_path)
+    os.makedirs(layout.pretrain_dir, exist_ok=True)
+    with open(os.path.join(layout.pretrain_dir, "run_state.json"), "w", encoding="utf-8") as f:
+        json.dump({
+            "wd": 0.0152,
+            "act_window": [68.0, 69.0, 70.0, 71.0, 70.5],
+            "gn_window": [0.6, 0.6, 0.6, 0.6, 0.6],
+        }, f)
+
+    # First load falls back to pretrain/run_state.json
+    st, src = load_wd_state(layout, 0.005)
+    assert src == "pretrain" and st["wd"] == pytest.approx(0.0152)
+    assert len(st["act_window"]) == 5
+
+    # Deadband (65..90): no change
+    p = torch.nn.Parameter(torch.randn(4, 4))
+    opt = torch.optim.AdamW([{"params": [p], "weight_decay": st["wd"]}], lr=1e-4)
+    mopt = Muon([p], lr=1e-4, weight_decay=st["wd"])
+    assert update_retrain_wd(st, opt, 72.0, 0.6, samples_seen=1_000_000, muon_opt=mopt) is None
+    assert st["wd"] == pytest.approx(0.0152)
+
+    # High activation (>90): +8% nudge and 6M-sample cooldown
+    st["act_window"] = [92.0, 93.0, 94.0, 95.0]
+    banner = update_retrain_wd(st, opt, 96.0, 0.6, samples_seen=1_000_000, muon_opt=mopt)
+    assert banner and "[WD]" in banner
+    assert st["wd"] == pytest.approx(0.0152 * 1.08)
+    assert opt.param_groups[0]["weight_decay"] == pytest.approx(st["wd"])
+    assert mopt.param_groups[0]["weight_decay"] == pytest.approx(st["wd"])
+    assert st["wd_cooldown_samples"] == 6_000_000
+
+    # Save and reload from models/wd_state.json (takes precedence over pretrain)
+    save_wd_state(layout, st)
+    st2, src2 = load_wd_state(layout, 0.005)
+    assert src2 == "wd_state" and st2["wd"] == pytest.approx(st["wd"])
+
+    # TrunkActProbe measures max |output| on blocks
+    class TinyTrunk(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([torch.nn.Linear(1349, 8)])
+        def forward(self, x):
+            return self.blocks[0](x.float())
+
+    m = TinyTrunk()
+    with torch.no_grad():
+        m.blocks[0].weight.fill_(0.0)
+        m.blocks[0].bias.fill_(42.5)
+    act_max = measure_trunk_act_max(
+        m, np.zeros((4, 1349), dtype=np.uint8), "xc0-bpa", batch_size=2, device="cpu"
+    )
+    assert act_max == pytest.approx(42.5)
+
+
+def test_per_run_analysis_parquet_staging_and_loader(tmp_path):
+    from chessbot.rescore import combine_analysis_staging, save_analysis_chunk_simple
+    from chessbot.review import load_analysis_df
+
+    _, layout = _make_cfg(tmp_path)
+    df0 = pd.DataFrame({
+        "game_id": ["g1", "g1", "g2"],
+        "move_num": [0, 1, 0],
+        "delta": [0.0, 15.0, 5.0],
+        "best_absolute": [20.0, 25.0, -10.0],
+        "played_absolute": [20.0, 10.0, -15.0],
+        "stm": [True, False, True],
+        "run": [0, 0, 2],
+        "loss": [0.0, 15.0, 5.0],  # redundant col should be dropped
+    })
+    save_analysis_chunk_simple(layout.root, [{"df": df0}])
+    res = combine_analysis_staging(layout.root)
+    assert res == {"runs": [0, 2]}
+    assert os.path.exists(layout.analysis_run_file(0))
+    assert os.path.exists(layout.analysis_run_file(2))
+    assert not os.path.exists(layout.analysis_run_file(1))
+    assert os.listdir(layout.analysis_staging_dir) == []
+
+    # Per-run load & full load
+    r0 = load_analysis_df(layout.root, run_num=0)
+    assert len(r0) == 2 and "loss" not in r0.columns and "run" not in r0.columns
+    full = load_analysis_df(layout.root)
+    assert len(full) == 3 and set(full["game_id"]) == {"g1", "g2"}
+
+    # Incremental update to run2 only (dedupes g2 move 0, adds move 1, leaves run0 untouched)
+    df1 = pd.DataFrame({
+        "game_id": ["g2", "g2"],
+        "move_num": [0, 1],
+        "delta": [5.0, 30.0],
+        "best_absolute": [-10.0, 0.0],
+        "played_absolute": [-15.0, -30.0],
+        "stm": [True, False],
+        "run": [2, 2],
+    })
+    save_analysis_chunk_simple(layout.root, [{"df": df1}])
+    res2 = combine_analysis_staging(layout.root)
+    assert res2 == {"runs": [2]}
+    assert len(load_analysis_df(layout.root, run_num=2)) == 2
+    assert len(load_analysis_df(layout.root, columns=["game_id"])) == 4

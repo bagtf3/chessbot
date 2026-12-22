@@ -84,11 +84,9 @@ def scheduled(schedule, ply, default):
 
 def micro_batch_for(tree, cfg):
     """Leaves to ask for in one collect: mbs_schedule at the tree's root
-    visits when set, else micro_batch, doubled under dynamic_mbs."""
+    visits when set, else micro_batch."""
     if cfg.mbs_schedule:
         return int(scheduled(cfg.mbs_schedule, int(tree.root().N), cfg.micro_batch))
-    if cfg.dynamic_mbs:
-        return tree.effective_mbs(cfg.micro_batch, cfg.dynamic_mbs_min or 0)
     return cfg.micro_batch
 
 
@@ -339,6 +337,7 @@ class ChessGame(object):
         # scenario overrides are already applied to the spec's cfg
         self.tree = MCTSTree(self.board, self.config)
         self.sync_controller()
+        self._prev_scout = {"calls": 0, "nodes": 0, "wins": 0, "losses": 0, "ms": 0.0}
         self.tree_data = {}
         self.moves_played = []
         self.recents = []
@@ -534,6 +533,7 @@ class ChessGame(object):
             "best_wdl": best_wdl,
             "root_wdl_nn": root_wdl_nn,
             "root_mch_nn": rnd(root.nn_mch_stm, 4),
+            "root_mch": rnd(root.mch if turn else -root.mch, 4),
             "raw_visits": build_raw_visits_sparse(self.board, ucis, visits),
             "avg_depth": rnd(avg_depth, 2), "max_depth": max_depth,
             "sharp_by_depth": list(self.tree.sharp_by_depth()),
@@ -565,6 +565,20 @@ class ChessGame(object):
         if sp["ctrl_enable"]:
             data["ctrl_sum"] = self.tree.get_ctrl_summary()
 
+        # per-ply mate scout delta (reviewable logs only)
+        cur_sc = self.tree.get_scout_stats()
+        prev_sc = self._prev_scout
+        d_calls = int(cur_sc["calls"] - prev_sc["calls"])
+        if d_calls > 0:
+            data["scout"] = {
+                "calls": d_calls,
+                "wins": int(cur_sc["wins"] - prev_sc["wins"]),
+                "losses": int(cur_sc["losses"] - prev_sc["losses"]),
+                "nodes": int(cur_sc["nodes"] - prev_sc["nodes"]),
+                "ms": rnd(cur_sc["ms"] - prev_sc["ms"], 3),
+            }
+        self._prev_scout = cur_sc
+
         # sumN for U term
         sumN = max(1, root.N)
 
@@ -579,6 +593,7 @@ class ChessGame(object):
                 "Qema": rnd(cd.Qema, 4), "Qdelta_sign": rnd(cd.Qdelta_sign, 4),
                 "boosted": cd.boosted_N,
                 "mch": rnd(cd.mch, 4),
+                "nn_mch": rnd(cd.nn_mch, 4),
                 "Q_draw": rnd(cd.draw, 4) if cd.n_done > 0 else float("nan"),
                 "is_terminal": cd.is_terminal,
             }
@@ -646,7 +661,7 @@ class ChessGame(object):
                          else rnd(_now() - start, 3) if start is not None else None),
                    expert_move_time=lc0.get("time"))
         if own is not None:
-            for k in ("root_wdl_nn", "root_mch_nn", "xc0h", "xc0bpa"):
+            for k in ("root_wdl_nn", "root_mch_nn", "root_mch", "xc0h", "xc0bpa"):
                 if k in own:
                     rec[k] = own[k]
             priors = {c["uci"]: (c["P_raw"], c["P"]) for c in own["candidate_moves"]}

@@ -1,8 +1,7 @@
 # Roadmap: Search
 
-Planned and candidate work on MCTS, the search controller and the C++
-search. `pyfastchess/perf_review.md` is a separate backlog of C++
-performance items.
+Planned and candidate work on MCTS, the search controller, the C++ search
+and its performance.
 
 ## Search controller
 
@@ -12,6 +11,17 @@ Current design: `SEARCH_CONTROLLER.md`.
   optional: it learned on one network's searches, and its stability and
   quality reads drift as the network changes. Retrain on `ctrl_record` data
   regularly so it stays in sync.
+  - The current controller was trained on m137_8c8t. On the new model, 40%
+    of validation moves run every extension at quality ~0.
+  - Live data capture: `ctrl_record` keeps every check-in or none. Sample
+    ~20% of positions during play, and downsample to ~10% by usefulness in
+    rescore.
+  - Missing from `ctrl_record`: the per-child N/Q that `collector.py` logs.
+  - Stability labels need the search continued past the controller's stop,
+    so sampled plies need a forced longer search, which costs throughput.
+  - Quality labels need SF evals of each check-in leader (SFServer).
+  - The Qmm check-in slots (slot 5 = Q, `lead[4]` = 0) go with the retrain:
+    bump `CTRL_FEATURE_VERSION`.
 
 Incremental tuning:
 - **Extension A/B.** Sample `ctrl_ext_max` 0 vs 2 on the same scenarios to
@@ -24,14 +34,13 @@ Incremental tuning:
   `ctrl_rej` from the lean logs: if blunder locks sit just above the bar,
   raising it helps; if they read 0.95+, only retraining does.
 
-## Cache as a transposition table: update cached W/D/L (and maybe priors)
+## Cache as a transposition table: RESOLVED
 
 - W/D/L: built and swept (`update_cache_wdl_every` 0 vs 100, ~17k games),
   a dead heat on TSL, CPL and sims; removed.
-- Priors: a slower schedule (every 200, 400, 800, ...) and EMA (span 8-10),
-  possibly only when a KL divergence is detected.
-- Updating priors was tried before and was worse, but that was before the
-  rep-aware salted cache.
+- Priors: live as the cache priors override (`cache_priors_start`), with
+  check-ins at S, 2S, 4S and then on a widening schedule, and a top-1
+  disagree gate.
 
 ## MateLock++: mate scout + MateLock + sticky bounds
 
@@ -54,8 +63,15 @@ Incremental tuning:
 - Bounds are tracked with sticky off too; sticky only decides whether they
   are used.
 
-**Scout: DONE, in testing** (off by default: `scout_plies` 0)
-- Fires once on a fresh leaf whose parent |Q| is at least `scout_gate`.
+**Scout: DONE, live** in selfplay and validation (`scout_plies` 32; the
+C++ and `config.py` defaults of 0 leave it off)
+- Fires once on a fresh leaf whose parent's backed-up |mch| is at least
+  `scout_mch_gate` (selfplay 0.12, validation 0.10; 0 = every leaf). The
+  root always qualifies. The leaf's own NN mch is not checked.
+- Per-call time cap from `scout_limits.time`, in microseconds (selfplay 60,
+  validation 70).
+- Validation (256 games vs SF d15): of 307 plies where xc0 had a mate, 269
+  proven at the root; every mate in 1-5 proven; no false proofs.
 - No-NN proof search, `scout_plies` deep, full width (checks, then
   captures, then quiet moves; checks only on the last ply), both
   directions, iterative deepening. Caps per call: time (us) and nodes.
@@ -80,6 +96,12 @@ Incremental tuning:
   threshold distance, to avoid sac-everything survival lines.
 
 **Still to do**
+- Mandatory adjudication: when either side proves a mate, stop the game and
+  generate synthetic data that plays the mate out (follow `proof_move` node
+  to node, or through MateTT). More throughput and more MCH data. The hook
+  goes in `mcts_utils.py` after `best()` returns `"proven"`, next to the
+  resign and max-length logic. Undecided: how adjudicated games count in
+  stats, controller data and validation games against SF.
 - Training targets for proven plies: value 1/0/0 and a point-mass policy,
   tagged so the pipeline accepts a missing visit distribution.
 - Scout trigger beyond parent backed-up |mch|: `scout_leaf` currently checks
@@ -87,6 +109,20 @@ Incremental tuning:
   the net doesn't smell. Consider gating on `max(parent |mch|, leaf NN |mch|)`
   or scouting top-K root children.
 - Per-game scout counts in the game logs (loop stats only today).
+- Scout depth finishing at high |mch|. Selfplay telemetry: ~27k scouts/min,
+  5.3% hits, ~70 us average, right at the time cap, so many calls likely time
+  out mid-depth and lose that depth's work. Idea: when the parent's |mch| is
+  at or above `scout_finish_gate`, a scout that hits its time cap finishes the
+  current depth instead of quitting.
+  - Two deadlines: soft (`time_us`, checked only before starting a new depth)
+    and hard (`scout_finish_us`, checked in `push`). Without finish mode they
+    are the same, so behavior is unchanged.
+  - The hard cap is required: full width grows exponentially per depth.
+  - Decide per call in `scout_leaf`, from the same parent |mch| the gate uses.
+  - Count `timeouts` and `finished` (and their us) in ScoutStats and the loop
+    stats; `ScoutResult.timed_out` exists but is not counted today. This also
+    gives the proof / disproof / timeout split.
+  - Simpler fallback: a bigger time budget for high-|mch| calls.
 - Reviewable log completeness: write `cd.nn_mch`, child NN WDL, proven bounds
   `lo`/`hi`, `end_plies`, and `select_q` in `mcts_utils.py`, keep `sims_max`
   in `write_lean_record`, and investigate per-child `visit_share > 1.0`.
@@ -104,8 +140,9 @@ Incremental tuning:
 ## Slimmer priors cache and tree
 
 - fp16 `prior` / `raw_prior` in `ChildEntry`: DONE.
-- Arena tree (pyfastchess `arena`, in progress): child stats live in a 32 B
-  `ChildEntry`, arena pools, Q_eff computed at read time.
+- Arena tree: DONE. Child stats (`NodeStats`) live in the parent's
+  `ChildEntry` array, nodes in per-tree arena pools, Q_eff and `select_q`
+  computed at read time, no atomics on the node.
 - Flat priors cache: DONE. `FlatCache` replaces the `unordered_map` + LRU
   list: preallocated 192 B entries in 8-way buckets with two candidate
   buckets per key, the top 41 raw priors plus the left-out mass, age-stamp
@@ -124,42 +161,6 @@ derived; NN MCH as f16 on the node. Differences from the plan: `forced_N`
 is gone with Qmm; `pool` and the root's NN WDL stay on the node; MCH is not
 copied into `RootChildStats` (details read the node).
 
-`MCTSNode` is 160 B. Most of the excess is data only the root, its children
-or the whole tree needs. Move it to the tree; nothing is lost.
-
-| Moves to | Fields | Saves |
-|---|---|---|
-| `RootChildStats`, on the tree | `Qema`, `Qdelta_sign`, `last_visit`, `visit_share`, `forced_N`, `boosted_N` | 24 B |
-| Tree constants | `visit_share_span`, `vs_alpha`, `vs_decay` | 12 B |
-| Tree (one pool per tree) | `pool` | 8 B |
-
-- That gives about 116 B after a reorder, with room left under 128.
-- `RootChildStats` is indexed by a `uint8_t root_slot` on the node (0 = not a
-  root child; 218 legal moves at most). It is set when a root child is
-  created.
-- `forced_N` / `boosted_N` are then counted for root children only. Check
-  first that nothing deeper reads them.
-- The tree also owns:
-  - the pristine root board and the player board
-  - root stats and root noise state
-  - the root's NN WDL and each root child's NN WDL, kept so the root never
-    needs a second NN call and the data ships cleanly with training data
-- On tree reuse, a new root's children seed their `RootChildStats` from
-  their nodes, with `Qema` taken from Q. That matches how they are seeded
-  today.
-- Stays on the node:
-  - `proof_move`: `update_bounds` sets it on inner nodes and it goes to
-    MateTT.
-  - `value` (NN WDL), shrunk to 2x f16 W / L with D derived (saves 8 B).
-    Tree reuse needs it to seed the new root children.
-- Mate closeness (NN output), f16, 2 B: `sign(d) / (1 + (|d| / k)^p)`, in
-  [-1, 1]. f16 keeps short mates distinct (M1 / M2 / M3 round apart). Also
-  copied into `RootChildStats` for training data.
-- Spare room if needed later:
-  - the 7 bools packed into one flags byte (+6 B)
-  - `stm_pov` as a flag bit (+4 B)
-  - `cache_misses` as a `u8`, or moved to tree counters
-
 ### `expand_with_uniform_priors` becomes `expand`
 
 - A miss leaf gets its children before the NN result only to hold the legal
@@ -176,40 +177,31 @@ MCH and a u16 move-list signature checked on every hit. Differences:
 `FLAT_K` is 35; `n_legal` / `n_stored` stay beside the signature; search
 W / L is not stored.
 
-Today: 28 B header + 40 slots x 4 B (packed move + f16 prior) = 188 B, padded
-to 192.
+## C++ performance
 
-- **Priors stay f16.**
-- **To explore: slots hold a `u8` index into the legal move list**, not the
-  packed move. `expand_from_cache` already has the list
-  (`terminal_or_legal_moves` runs before the lookup), and movegen order is
-  fixed per position. Slot = `u8` index + f16 prior, 3 B, kept as two
-  arrays for alignment.
-- **Override moves are `u8` indexes too** (saves 5 B).
-- **`tail_mass` is derived** as 1 - sum of stored priors (saves 2 B).
-- **A u16 move-list signature replaces `n_legal` / `n_stored`.**
-  - It is a hash of the legal move list, mixed in movegen order.
-  - `n_legal` comes from the list size and `n_stored` from min(n_legal, K).
-  - A hit must match the 64-bit key and the signature. That checks the
-    moves themselves, not just their count, so a colliding entry can no
-    longer put illegal moves into the tree.
-  - It costs about 40 multiply-XORs per lookup, on a list already in hand.
-- **Search W/D/L for the cache**, as 2x f16 W / L with D derived. `prior_n`
-  doubles as its write weight. uint8 is too coarse: its ~0.004 steps blur
-  the near +-1 differences vscale relies on.
+Open items carried over from the pyfastchess performance review. Measure
+each on fixed positions (`scripts/bench/speedtest`).
 
-| Field | Bytes |
-|---|---|
-| NN W, L (f16) | 4 |
-| Search W, L (f16) | 4 |
-| NN mate closeness (f16) | 2 |
-| move-list signature, `prior_n` | 4 |
-| Override: 5 indexes + 5 shares | 10 |
-| 34 slots x 3 B | 102 |
-| Total | 126 |
-
-- 34 slots is plenty: runs keeping only the top 16 worked fine. Left-out
-  moves are kept and share the tail mass uniformly, and the search's policy
-  update corrects them.
-- Gain: 1.5x more entries in the same memory, and one less cache line read
-  per hit.
+- **CPU/GPU overlap (the main remaining win).** The looper runs leaf
+  collection and inference in series, so the GPU idles while trees collect
+  and the CPU idles during inference. Double-buffer: infer batch k on a
+  worker thread while the main thread collects batch k+1. ORT releases the
+  GIL inside `sess.run`. Upside is bounded by min(collect, infer) / total.
+- **Release the GIL on long C++ calls** (`collect_many_leaves`,
+  `resolve_all_inflight`, the batch encoders). No binding releases it today,
+  which blocks the overlap above. Scope the release past any
+  `py::object` cast (`MCTSForest` holds Python tree objects).
+- **Stop shipping full policy rows through the raw cache.** Each NN result
+  goes through `RawPolicyCache` as 1858 f32 logits, and C++ reads only the
+  legal-move entries. A batch apply that gathers legal logits straight from
+  the numpy buffer removes the per-row copies, the cache's memory and the
+  fp32 upcast in `infer_ort_trt.py` (`outs[0].astype(np.float32)`).
+- **Compiler flags.** `/arch:AVX2` is set; `/fp:fast` and `/GL` + `/LTCG`
+  are not. `/fp:fast` changes float results, so recapture determinism
+  baselines after it.
+- **Hot-path chain check.** The backprop chain-integrity `fprintf`
+  (`mcts.cpp`, end of `back_up_along_path`) runs on every backup; make it
+  debug-only.
+- **`n_fastpath` tuning.** `collect_many_leaves` burns up to `n_fastpath`
+  cached descents to find `micro_batch` new leaves; check the cached /
+  collected ratio in telemetry before tuning it.

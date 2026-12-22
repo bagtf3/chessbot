@@ -99,10 +99,7 @@ class Config(object):
     games_at_once = 128
     micro_batch = 4
     macro_batch = 256
-    # 2x micro_batch past min(dynamic_mbs_min, half the sims ceiling)
-    dynamic_mbs = False
-    dynamic_mbs_min = None
-    # {root_visits: micro_batch}; when set it replaces micro_batch/dynamic_mbs
+    # {root_visits: micro_batch}; when set it overrides micro_batch
     mbs_schedule = None
 
     max_game_length = 200
@@ -205,6 +202,9 @@ class Config(object):
     contempt_min_completed = 100   # root results before contempt latches
     retrain_clip_norm = 10.0      # grad norm ceiling per retrain step
     retrain_batch_size = 512
+    retrain_use_muon = True       # Muon on hidden 2D/4D trunk matrices + AdamW on stem/heads/1D
+    retrain_grad_accum = 4        # effective batch = retrain_batch_size * retrain_grad_accum
+    retrain_muon_ns_steps = 5     # Newton-Schulz iterations per Muon step
 
     # LC0 distillation enrichment
     lc0_distill_model_name = ''   # e.g. 't1-large'; trt cache path via LC0_DISTILL_TRT_CACHE env

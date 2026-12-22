@@ -6,7 +6,8 @@ Less formed thoughts that are interesting but not on the agenda.
 
 Built in pyfastchess (`sticky_bounds`): one walk board per tree, nodes hold
 no board, and each NN leaf's history tokens are written during its descent.
-Results: `pyfastchess/bench/RESULTS.md`.
+Tree CPU -19%, leaves/s +23%, node size -55% in the bench, with search
+output byte-identical.
 
 ## Controller as an oracle, with non-blocking check-ins
 

@@ -65,15 +65,17 @@ SPLIT_SEED = 0
 PROTECTED_LINEAGES = {"m137_4g10t_d256s"}
 
 LR_MAX = 1e-3
-# WSD schedule: L0/L1 warmup -> L2 Stable (to 400M) -> L3/L4 Decay (2 steps, >=15M each, patience 50)
-LR_LEVELS = [1.0e-3, 4.0e-4, 2.0e-4, 6.0e-5, 1.5e-5]
-DECAY_LEVEL_START = 3                    # index of first decay level in LR_LEVELS
+# WSD schedule: L0/L1 warmup -> L2 Stable (to 400M) -> L3 swa_shelf (1e-4, >=30M, pat 25 or new best >=40M)
+LR_LEVELS = [1.0e-3, 4.0e-4, 2.0e-4, 1.0e-4]
+DECAY_LEVEL_START = 3                    # index of swa_shelf level in LR_LEVELS
 L0_END = 10_240_000                      # 10M (20 check-ins of 512K)
 L1_END = 25_600_000                      # +15M (30 check-ins of 512K)
-DECAY_START = 400_000_000                # start WSD Decay phase here
-DECAY_MIN_SAMPLES = 15_000_000           # >=15M per decay step (>=30M total decay)
-DECAY_PATIENCE = 50                      # check-ins at 102.4K cadence (~5.12M)
+DECAY_START = 400_000_000                # start swa_shelf phase here
+DECAY_MIN_SAMPLES = 30_000_000           # >=30M in swa_shelf
+DECAY_BEST_STOP_SAMPLES = 40_000_000     # stop on first new best >=40M
+DECAY_PATIENCE = 25                      # check-ins at 204.8K cadence (~5.12M)
 SNAPSHOT_EVERY = 50_000_000              # save ckpt_stable_{M}M.pt during L2
+MAX_AMP_SCALE = 131_072.0                # cap GradScaler at 2^17 so fp16 can't double to 524288 & NaN
 
 ADAM_BETA2 = 0.95
 WEIGHT_DECAY = 0.05
@@ -86,13 +88,15 @@ WD_COOLDOWN_STABLE = 24
 WD_RELAX_COOLDOWN_STABLE = 40
 VAL_SMA_STABLE = 10
 VAL_SAMPLES_STABLE = int(1.5 * CHUNK)    # 15,360 val samples per 256K check-in
-# Decay cadence (102.4K check-ins, pretrain_v2 lifestyle): 60 * 102.4K = 6.1M cooldown, 100 * 102.4K = 10.2M relax
-DECAY_CHECKIN = 10 * CHUNK               # 102,400 samples
-WD_COOLDOWN_DECAY = 60
-WD_RELAX_COOLDOWN_DECAY = 100
-VAL_SMA_DECAY = 10
-VAL_SAMPLES_DECAY = CHUNK                # 10,240 val samples per 102.4K check-in
-DROPOUT = (0.10, 0.05)
+# Shelf cadence (204.8K check-ins): 30 * 204.8K = 6.14M cooldown, 50 * 204.8K = 10.24M relax
+DECAY_CHECKIN = 20 * CHUNK               # 204,800 samples
+WD_SMA_DECAY = 5
+WD_COOLDOWN_DECAY = 30
+WD_RELAX_COOLDOWN_DECAY = 50
+VAL_SMA_DECAY = 7                        # SMA(7) on swa_long total_KL for shelf patience
+VAL_SAMPLES_DECAY = CHUNK                # 10,240 val samples per 204.8K check-in
+DROPOUT_L2_STEP = 350_000_000            # drop 0.10 -> 0.05 at 350M
+DROPOUT = (0.10, 0.05, 0.025)            # <350M: 0.10, 350M-400M: 0.05, swa_shelf: 0.025
 
 # Active SWA shadow bank: (name, update_every_chunks, span_updates, run_probes)
 SWA_ARMS = [
@@ -450,14 +454,27 @@ def wsd_level(total_samples, current_level=0, decay_start=DECAY_START):
     return DECAY_LEVEL_START
 
 
+def total_kl(ev):
+    return float(ev["policy_kl"]) + float(ev["value_wdl_kl"]) + 0.5 * float(ev["mch_kl"])
+
+
+def expected_dropout(total_samples, lr_level):
+    if lr_level >= DECAY_LEVEL_START:
+        return DROPOUT[2]
+    if total_samples >= DROPOUT_L2_STEP:
+        return DROPOUT[1]
+    return DROPOUT[0]
+
+
 def phase_params(s, prof):
-    """Cadence parameters for Stable (256K) vs Decay (102.4K pretrain_v2 lifestyle)."""
+    """Cadence parameters for Stable (256K) vs swa_shelf (204.8K)."""
     if s["lr_level"] >= DECAY_LEVEL_START:
         return {
             "checkin": DECAY_CHECKIN,
             "val_samples": VAL_SAMPLES_DECAY,
             "val_burn": 2 * VAL_SAMPLES_DECAY,
             "sma_win": VAL_SMA_DECAY,
+            "wd_sma_win": WD_SMA_DECAY,
             "wd_cooldown": WD_COOLDOWN_DECAY,
             "wd_relax_cooldown": WD_RELAX_COOLDOWN_DECAY,
         }
@@ -466,6 +483,7 @@ def phase_params(s, prof):
         "val_samples": VAL_SAMPLES_STABLE,
         "val_burn": 2 * VAL_SAMPLES_STABLE,
         "sma_win": VAL_SMA_STABLE,
+        "wd_sma_win": VAL_SMA_STABLE,
         "wd_cooldown": WD_COOLDOWN_STABLE,
         "wd_relax_cooldown": WD_RELAX_COOLDOWN_STABLE,
     }
@@ -527,6 +545,8 @@ def train_chunk(model, opt, scaler, c, s, prof, scan,
         if muon_opt is not None:
             scaler.step(muon_opt)
         scaler.update()
+        if scaler._scale is not None:
+            scaler._scale.clamp_(max=MAX_AMP_SCALE)
         model.project_params()
         opt.zero_grad(set_to_none=True)
         if muon_opt is not None:
@@ -802,11 +822,17 @@ def make_lineage(sp_dir, lineage):
     return p
 
 
-def save_lineage_models(paths, model, opt, name):
-    sd = {"model": model.state_dict(), "arch": name}
+def save_lineage_models(paths, swa_model, opt, name, trainer_model=None, muon_opt=None):
+    sd = {"model": swa_model.state_dict(), "arch": name}
     for m in LINEAGE_MODELS:
         torch.save(sd, os.path.join(paths["models"], f"{m}.pt"))
+    torch.save(swa_model.state_dict(), os.path.join(paths["models"], "swa_state.pt"))
+    if trainer_model is not None:
+        torch.save({"model": trainer_model.state_dict(), "arch": name},
+                   os.path.join(paths["models"], "trainer.pt"))
     torch.save(opt.state_dict(), os.path.join(paths["models"], "player_opt.pt"))
+    if muon_opt is not None:
+        torch.save(muon_opt.state_dict(), os.path.join(paths["models"], "muon_opt.pt"))
 
 
 def seed_selfplay_buffers(paths, val_pool, train_pool, val_budget):
@@ -981,6 +1007,8 @@ def main():
             if "muon_optimizer" in ck:
                 opt.load_state_dict(ck["optimizer"])
                 muon_opt.load_state_dict(ck["muon_optimizer"])
+                for pg in muon_opt.param_groups:
+                    pg["ns_steps"] = args.muon_ns_steps
                 s.setdefault("muon_start_samples", 0)
             else:
                 copied = extract_adam_subset(model, ck["optimizer"], opt)
@@ -1008,7 +1036,11 @@ def main():
         opt.param_groups[0]["weight_decay"] = float(s["wd"])
         if muon_opt is not None:
             muon_opt.param_groups[0]["weight_decay"] = float(s["wd"])
-        scaler.load_state_dict(ck["scaler"])
+        sc_sd = dict(ck["scaler"])
+        if sc_sd.get("scale", 0) > MAX_AMP_SCALE:
+            sc_sd["scale"] = MAX_AMP_SCALE
+            sc_sd["_growth_tracker"] = 0
+        scaler.load_state_dict(sc_sd)
         swa_sds = ck.get("swa_models") or {}
         del ck
         if "val_window" not in s:
@@ -1022,8 +1054,7 @@ def main():
               f"best {best:.4f}  patience {s.get('patience', 0)}  "
               f"swa_arms restored {len(swa_sds)}/{len(SWA_ARMS)}",
               flush=True)
-    if s["lr_level"] >= DECAY_LEVEL_START:
-        s["dropout"] = DROPOUT[1]
+    s["dropout"] = expected_dropout(s["total_samples"], s["lr_level"])
     set_dropout(model, s["dropout"])
 
     model_params = list(model.parameters())
@@ -1077,8 +1108,9 @@ def main():
     win = {"t": time.time(), "samples": s["total_samples"], "wait": 0.0,
            "reads": 0, "loss": [], "gn": []}
     print(f"[wsd] decay_start {compact_count(args.decay_start)}  "
-          f"decay_steps L3={LR_LEVELS[3]:.1e} -> L4={LR_LEVELS[4]:.1e}  "
-          f"min {compact_count(args.decay_min)}/step  patience {DECAY_PATIENCE} @ {compact_count(DECAY_CHECKIN)}",
+          f"swa_shelf L3={LR_LEVELS[3]:.1e}  min {compact_count(args.decay_min)}  "
+          f"best_stop {compact_count(DECAY_BEST_STOP_SAMPLES)}  "
+          f"patience {DECAY_PATIENCE} @ {compact_count(DECAY_CHECKIN)} on swa_long SMA({VAL_SMA_DECAY}) total_KL",
           flush=True)
     print("[pool] filling", flush=True)
 
@@ -1123,23 +1155,36 @@ def main():
             s["level_samples"] = 0
             s["patience"] = 0
             if new_lvl >= DECAY_LEVEL_START:
-                s["dropout"] = DROPOUT[1]
+                s["dropout"] = expected_dropout(s["total_samples"], new_lvl)
                 set_dropout(model, s["dropout"])
                 s["best_val_ema"] = None
+                s["best_pat_kl"] = None
+                s["best_swa_kl"] = None
+                s["best_trainer_kl"] = None
                 s["val_window"] = []
                 s["swa_window"] = []
+                s["tr_kl_window"] = []
+                s["swa_kl_window"] = []
                 s["act_window"] = []
                 s["gn_window"] = []
                 s["wd_cooldown"] = 0
-                print(f"[WSD DECAY] L{prev_lvl} ({LR_LEVELS[prev_lvl]:.1e}) -> "
+                print(f"[WSD SHELF] L{prev_lvl} ({LR_LEVELS[prev_lvl]:.1e}) -> "
                       f"L{new_lvl} ({LR_LEVELS[new_lvl]:.1e}) at {s['total_samples']:,} "
                       f"(switching to {DECAY_CHECKIN:,} check-ins, val {VAL_SAMPLES_DECAY:,}, "
-                      f"wd_cooldown {WD_COOLDOWN_DECAY}, dropout {s['dropout']:.2f})", flush=True)
+                      f"wd_cooldown {WD_COOLDOWN_DECAY}, dropout {s['dropout']:.3f}, "
+                      f"patience {DECAY_PATIENCE} on swa_long SMA({VAL_SMA_DECAY}) total_KL)", flush=True)
             else:
                 print(f"[LR STEP] L{prev_lvl} ({LR_LEVELS[prev_lvl]:.1e}) -> "
                       f"L{new_lvl} ({LR_LEVELS[new_lvl]:.1e}) at {s['total_samples']:,}",
                       flush=True)
             ph = phase_params(s, prof)
+        else:
+            want_dr = expected_dropout(s["total_samples"], s["lr_level"])
+            if abs(want_dr - float(s["dropout"])) > 1e-9:
+                old_dr = float(s["dropout"])
+                s["dropout"] = want_dr
+                set_dropout(model, want_dr)
+                print(f"[DROPOUT] {old_dr:.3f} -> {want_dr:.3f} at {s['total_samples']:,}", flush=True)
 
         if s["total_samples"] % ph["checkin"] and s["total_samples"] < s["target_samples"]:
             continue
@@ -1169,45 +1214,66 @@ def main():
             return
 
         sma_win = ph["sma_win"]
-        win_vals = s.setdefault("val_window", [])
-        win_vals.append(float(vl))
-        if len(win_vals) > sma_win:
-            del win_vals[:-sma_win]
-        s["val_ema"] = float(sum(win_vals) / len(win_vals))
-
-        swa_vals = s.setdefault("swa_window", [])
-        swa_vals.append(float(ev_long["val_loss"]))
-        if len(swa_vals) > sma_win:
-            del swa_vals[:-sma_win]
-        s["swa_ema"] = float(sum(swa_vals) / len(swa_vals))
+        tr_kl = total_kl(ev)
+        sw_kl = total_kl(ev_long)
+        for wkey, wval in (
+            ("val_window", float(vl)),
+            ("swa_window", float(ev_long["val_loss"])),
+            ("tr_kl_window", tr_kl),
+            ("swa_kl_window", sw_kl),
+        ):
+            arr = s.setdefault(wkey, [])
+            arr.append(wval)
+            if len(arr) > sma_win:
+                del arr[:-sma_win]
+        s["val_ema"] = float(sum(s["val_window"]) / len(s["val_window"]))
+        s["swa_ema"] = float(sum(s["swa_window"]) / len(s["swa_window"]))
+        tr_kl_sma = float(sum(s["tr_kl_window"]) / len(s["tr_kl_window"]))
+        sw_kl_sma = float(sum(s["swa_kl_window"]) / len(s["swa_kl_window"]))
 
         in_decay = s["lr_level"] >= DECAY_LEVEL_START
         decay_drop = False
+        stop_reason = None
         mark = " "
-        if s["total_samples"] > prof["warmup"]:
+        if in_decay:
+            if s.get("best_pat_kl") is None or sw_kl_sma < s["best_pat_kl"]:
+                s["best_pat_kl"] = sw_kl_sma
+                s["best_val_ema"] = s["swa_ema"]
+                s["patience"] = 0
+                mark = "+"
+            else:
+                s["patience"] = s.get("patience", 0) + 1
+                mark = "-"
+
+            if s.get("best_trainer_kl") is None or tr_kl_sma < s["best_trainer_kl"]:
+                s["best_trainer_kl"] = tr_kl_sma
+                s["best_trainer_ema"] = s["val_ema"]
+                s["best_trainer_samples"] = s["total_samples"]
+                save_ckpt(ckpt_trainer_best, model, opt, scaler, s, name, muon_opt=muon_opt)
+            if s.get("best_swa_kl") is None or sw_kl_sma < s["best_swa_kl"]:
+                s["best_swa_kl"] = sw_kl_sma
+                s["best_swa_ema"] = s["swa_ema"]
+                s["best_swa_samples"] = s["total_samples"]
+                save_ckpt(ckpt_swa_best, swa_models["swa_long"], opt, scaler, s, name)
+
+            hit_patience = s["level_samples"] >= args.decay_min and s["patience"] >= DECAY_PATIENCE
+            hit_best_after = (s["level_samples"] >= DECAY_BEST_STOP_SAMPLES and mark == "+")
+            if hit_patience or hit_best_after:
+                stop_reason = "patience" if hit_patience else f"new best >= {DECAY_BEST_STOP_SAMPLES / 1e6:.0f}M"
+                if s["lr_level"] < len(LR_LEVELS) - 1:
+                    decay_drop = True
+                else:
+                    s["early_stopped"] = True
+                    print(f"[SHELF STOP ({stop_reason})] L{s['lr_level']} at {s['total_samples']:,} "
+                          f"(level {s['level_samples'] / 1e6:.1f}M, swa_KL sma{sma_win}={sw_kl_sma:.4f})",
+                          flush=True)
+        elif s["total_samples"] > prof["warmup"]:
             if s["best_val_ema"] is None or s["val_ema"] < s["best_val_ema"]:
                 s["best_val_ema"] = s["val_ema"]
                 s["patience"] = 0
                 mark = "+"
             else:
-                if in_decay:
-                    s["patience"] = s.get("patience", 0) + 1
                 mark = "-"
-
-        if in_decay:
-            if s["best_trainer_ema"] is None or s["val_ema"] < s["best_trainer_ema"]:
-                s["best_trainer_ema"] = s["val_ema"]
-                s["best_trainer_samples"] = s["total_samples"]
-                save_ckpt(ckpt_trainer_best, model, opt, scaler, s, name)
-            if s["best_swa_ema"] is None or s["swa_ema"] < s["best_swa_ema"]:
-                s["best_swa_ema"] = s["swa_ema"]
-                s["best_swa_samples"] = s["total_samples"]
-                save_ckpt(ckpt_swa_best, swa_models["swa_long"], opt, scaler, s, name)
-            if s["level_samples"] >= args.decay_min and s["patience"] >= DECAY_PATIENCE:
-                if s["lr_level"] < len(LR_LEVELS) - 1:
-                    decay_drop = True
-                else:
-                    s["early_stopped"] = True
 
         now = time.time()
         el = now - win["t"]
@@ -1260,17 +1326,26 @@ def main():
         append_csv(pre_csv, PRETRAIN_COLS, row_p)
         append_csv(swa_csv, SWA_SWEEP_COLS, row_s)
 
-        best = s["best_val_ema"] if s["best_val_ema"] is not None else float("nan")
-        pat_str = (f"   patience {s.get('patience', 0)}/{DECAY_PATIENCE} "
-                   f"({s['level_samples'] / 1e6:.1f}/{args.decay_min / 1e6:.0f}M)"
-                   if in_decay else "")
-        head = (f"== checkin {s['checkins']} == {s['total_samples']:,} == wall "
-                f"{fmt_time(s['wall_s'])} == L{s['lr_level']} ({cur_lr:.1e}) ")
-        print()
-        print(head + "=" * max(2, 89 - len(head)))
-        print(f"  val {vl:.4f}{mark}  sma{sma_win} {s['val_ema']:.4f}   "
-              f"best {best:.4f}{pat_str}   wd {s.get('wd', WEIGHT_DECAY):.4f}   "
-              f"grad {gn_mean:.2f}   amp {scaler.get_scale():.0f}")
+        if in_decay:
+            best_kl = s.get("best_pat_kl") if s.get("best_pat_kl") is not None else float("nan")
+            pat_str = (f"   patience {s.get('patience', 0)}/{DECAY_PATIENCE} "
+                       f"({s['level_samples'] / 1e6:.1f}/{args.decay_min / 1e6:.0f}-{DECAY_BEST_STOP_SAMPLES / 1e6:.0f}M)")
+            head = (f"== checkin {s['checkins']} == {s['total_samples']:,} == wall "
+                    f"{fmt_time(s['wall_s'])} == L{s['lr_level']} ({cur_lr:.1e}) [SHELF] ")
+            print()
+            print(head + "=" * max(2, 89 - len(head)))
+            print(f"  swa_KL {sw_kl:.4f}{mark}  sma{sma_win} {sw_kl_sma:.4f}   "
+                  f"best {best_kl:.4f}{pat_str}   wd {s.get('wd', WEIGHT_DECAY):.4f}   "
+                  f"grad {gn_mean:.2f}   amp {scaler.get_scale():.0f}")
+        else:
+            best = s["best_val_ema"] if s["best_val_ema"] is not None else float("nan")
+            head = (f"== checkin {s['checkins']} == {s['total_samples']:,} == wall "
+                    f"{fmt_time(s['wall_s'])} == L{s['lr_level']} ({cur_lr:.1e}) ")
+            print()
+            print(head + "=" * max(2, 89 - len(head)))
+            print(f"  val {vl:.4f}{mark}  sma{sma_win} {s['val_ema']:.4f}   "
+                  f"best {best:.4f}   wd {s.get('wd', WEIGHT_DECAY):.4f}   "
+                  f"grad {gn_mean:.2f}   amp {scaler.get_scale():.0f}")
         print()
         print(f"  {'model':<11}{'val':>8}{'diff':>8}{'pol':>8}{'val_ce':>8}{'mch':>8}"
               f"{'exact':>7}{'q_cor':>7}{'m_mae':>7}{'act':>6}")
@@ -1302,17 +1377,17 @@ def main():
         pol_rng_str = ""
         if hasattr(model, "policy_scale"):
             hd = model.promo_from.in_features
-            pol_rng_str = f"  pol_rng ±{model.policy_scale.item() * (hd ** 0.5):.2f}"
+            pol_rng_str = f"  pol_rng +-{model.policy_scale.item() * (hd ** 0.5):.2f}"
         muon_str = ""
         if muon_opt is not None:
             mlr = muon_lr_now(s, prof, muon_lr_mult=args.muon_lr_mult, muon_warmup=args.muon_warmup)
             muon_str = f"  muon_lr {mlr:.1e}"
-        print(f"  clip {'on' if s['clip']['on'] else 'off'}  dropout {s['dropout']:.2f}{pol_rng_str}{muon_str}  |  "
+        print(f"  clip {'on' if s['clip']['on'] else 'off'}  dropout {s['dropout']:.3f}{pol_rng_str}{muon_str}  |  "
               f"{samp_s:,.0f}/s  wait {win['wait']:.2f}s  ready {ready.qsize()}",
               flush=True)
 
         wd_banner = update_wd(s, opt, ev.get("act_trunk_max"), gn_mean,
-                              sma_win=sma_win, wd_cooldown=ph["wd_cooldown"],
+                              sma_win=ph["wd_sma_win"], wd_cooldown=ph["wd_cooldown"],
                               wd_relax_cooldown=ph["wd_relax_cooldown"],
                               muon_opt=muon_opt)
         if wd_banner:
@@ -1348,18 +1423,32 @@ def main():
 
     stage_stop.set()
     if not os.path.exists(ckpt_trainer_best):
-        save_ckpt(ckpt_trainer_best, model, opt, scaler, s, name)
+        save_ckpt(ckpt_trainer_best, model, opt, scaler, s, name, muon_opt=muon_opt)
     if not os.path.exists(ckpt_swa_best):
         save_ckpt(ckpt_swa_best, swa_models["swa_long"], opt, scaler, s, name)
     print(f"[wsd] done: {s['total_samples']:,} samples, {fmt_time(s['wall_s'])}", flush=True)
     print(f"[wsd] saved trainer best:  {ckpt_trainer_best} "
-          f"(sma={s.get('best_trainer_ema')}, at {s.get('best_trainer_samples')})", flush=True)
+          f"(kl={s.get('best_trainer_kl')}, val={s.get('best_trainer_ema')}, at {s.get('best_trainer_samples')})", flush=True)
     print(f"[wsd] saved swa_long best: {ckpt_swa_best} "
-          f"(sma={s.get('best_swa_ema')}, at {s.get('best_swa_samples')})", flush=True)
-    # Export lineage models/ from swa_long best (with trainer optimizer state)
+          f"(kl={s.get('best_swa_kl')}, val={s.get('best_swa_ema')}, at {s.get('best_swa_samples')})", flush=True)
+    # Export lineage models/player.pt (+ swa_state.pt) from swa_long_best and
+    # models/trainer.pt (+ player_opt.pt, muon_opt.pt) from trainer_best
     best_swa_ck = torch.load(ckpt_swa_best, map_location="cpu", weights_only=False)
     swa_models["swa_long"].load_state_dict(best_swa_ck["model"])
-    save_lineage_models(paths, swa_models["swa_long"], opt, name)
+    best_tr_ck = torch.load(ckpt_trainer_best, map_location="cpu", weights_only=False)
+    model.load_state_dict(best_tr_ck["model"])
+    save_lineage_models(paths, swa_models["swa_long"], opt, name,
+                        trainer_model=model, muon_opt=muon_opt)
+    wd_state_path = os.path.join(paths["models"], "wd_state.json")
+    with open(wd_state_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "wd": float(s.get("wd", WEIGHT_DECAY)),
+            "act_window": [float(v) for v in s.get("act_window", [])[-5:]],
+            "gn_window": [float(v) for v in s.get("gn_window", [])[-5:]],
+            "wd_cooldown_samples": 0,
+        }, f, indent=2)
+    print(f"[wsd] exported player.pt, trainer.pt, swa_state.pt, player_opt.pt"
+          f"{', muon_opt.pt' if muon_opt is not None else ''}, wd_state.json to {paths['models']}", flush=True)
     if args.seed:
         seed_selfplay_buffers(paths, val_pool, train_pool,
                               len(s["val_files"]) * SHARD_SIZE)

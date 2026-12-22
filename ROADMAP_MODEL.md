@@ -58,6 +58,12 @@ All next-gen rows use xc0-bpa. Findings:
   pawn-attacked only as an empty diagonal, the ep-capturable pawn is not
   marked, castling comes only from the meta bits. Kept as is.
 
+### Named model outputs
+- The model output is still a tuple told apart by length (2 = old model,
+  3 = MCH). Name the outputs once through `forward`, both losses,
+  `make_pt_infer`, the ONNX export and `infer_ort_trt.py`, so the next head
+  does not touch every reader.
+
 ## Mate distance head (MDH)
 
 **Superseded (2026-12-15)** by the MCH head (tanh mate closeness,

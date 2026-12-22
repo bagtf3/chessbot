@@ -4,9 +4,7 @@
 
 Before self-play begins, the model is pretrained on static data. This gives it basic chess structure before it has to generate its own training data.
 
-Pretraining can include positions analyzed by Stockfish, published Lc0 data, existing Xc0 game data, or
-other supervised targets. The goal is not to make a perfect engine immediately.
-The goal is to reduce the amount of self-play training required.
+Pretraining runs on a curated ~108M-position `xc0-bpa` corpus (Stockfish-analyzed positions, Lc0 data, and prior Xerces games, with exact mate-distance labels for the Mate-Closeness Head). The pretrainer uses a **Warmup–Stable–Decay (WSD)** schedule with the **Muon** optimizer on hidden trunk matrices, **SWA (Stochastic Weight Averaging)** tracking the river-valley floor during the high-LR stable phase, and a stepped Muon decay phase to lock in policy, value, and MCH sharpness before self-play begins.
 
 A randomly initialized model gives weak priors and noisy values. Search can still
 run, but it wastes a lot of effort. A pretrained model gives the search better

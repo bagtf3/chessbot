@@ -22,7 +22,8 @@ COUNTER_KEYS = (
     "n_groups", "s_collected", "s_fast", "s_terminals", "s_cached",
     "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
     "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
-    "s_scout_found", "s_scout_us", "n_preds",
+    "s_scout_found", "s_scout_us", "s_scout_nodes", "s_scout_depth",
+    "s_scout_hit_ply", "n_preds",
 )
 from collections import defaultdict, deque
 
@@ -1470,6 +1471,42 @@ def load_game_index(path=None, run_num=None):
     return [rows] if isinstance(rows, dict) else rows
 
 
+def load_analysis_df(run_dir, run_num=None, columns=None):
+    """Load move-level SF analysis DataFrame from:
+      - a lineage directory + run_num (analysis/df_run{run_num}.parquet),
+      - a lineage directory (concatenates analysis/df_run*.parquet in run order), or
+      - a legacy run directory (df_all.parquet, falling back to analyze_results_combined.pkl).
+    """
+    if not run_dir:
+        return pd.DataFrame()
+    layout = LineageLayout(run_dir)
+    if run_num is not None:
+        p = layout.analysis_run_file(run_num)
+        return pd.read_parquet(p, columns=columns) if os.path.exists(p) else pd.DataFrame()
+
+    run_files = layout.all_analysis_files()
+    if run_files:
+        parts = [pd.read_parquet(p, columns=columns) for p in run_files]
+        return pd.concat(parts, ignore_index=True) if len(parts) > 1 else parts[0]
+
+    legacy_pq = os.path.join(run_dir, "df_all.parquet")
+    if os.path.exists(legacy_pq):
+        return pd.read_parquet(legacy_pq, columns=columns)
+
+    legacy_pkl = os.path.join(run_dir, ANALYZE_PKL)
+    if os.path.exists(legacy_pkl):
+        with open(legacy_pkl, "rb") as f:
+            df = pickle.load(f).get("df_all")
+        if df is None:
+            return pd.DataFrame()
+        if columns is not None:
+            cols = [c for c in columns if c in df.columns]
+            return df[cols]
+        return df
+
+    return pd.DataFrame()
+
+
 def analyze_with_rank(move, board, limit, eng):
     # Get Stockfish root best at this depth (white-POV score included in info)
     top3 = eng.analyse(board, limit=limit, info=chess.engine.INFO_ALL, multipv=3)
@@ -1672,6 +1709,10 @@ class RecordKeeper(object):
         self.scout_found_ema = SCOUT_FOUND_EMA_SEED
         self.scout_calls_ema = SCOUT_CALLS_EMA_SEED
         self.scout_us_ema = SCOUT_US_EMA_SEED
+        self.scout_depth_ema = None
+        self.scout_hit_ply_ema = None
+        self.scout_nodes_ema = None
+        self.scout_max_ply = 0
         self.lc0_held = 0
         self.lc0_probes_done = 0
         # set by the runner from the rescorer's own audit state each pass
@@ -1719,6 +1760,10 @@ class RecordKeeper(object):
             store[looper_id].update(info)
         else:
             store[looper_id] = info
+        if telemetry.get('kind') != 'lc0':
+            mp = int(info.get("s_scout_max_ply", 0) or 0)
+            if mp > self.scout_max_ply:
+                self.scout_max_ply = mp
 
         self.maybe_log_results()
 
@@ -1747,7 +1792,8 @@ class RecordKeeper(object):
 
             "s_must_visit",
             "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp",
-            "s_scout", "s_scout_found", "s_scout_us", "n_preds",
+            "s_scout", "s_scout_found", "s_scout_us", "s_scout_nodes",
+            "s_scout_depth", "s_scout_hit_ply", "n_preds",
 
             # priors cache (per-worker) telemetry, aggregate across workers
             "cache_size", "cache_capacity", "cache_queries", "cache_hits"
@@ -1929,6 +1975,9 @@ class RecordKeeper(object):
         s_scout = summed.get("s_scout", 0)
         s_scout_found = summed.get("s_scout_found", 0)
         s_scout_us = summed.get("s_scout_us", 0)
+        s_scout_nodes = summed.get("s_scout_nodes", 0)
+        s_scout_depth = summed.get("s_scout_depth", 0)
+        s_scout_hit_ply = summed.get("s_scout_hit_ply", 0)
 
         s_skipped = summed.get("s_skipped", 0)
         s_pruned = summed.get("s_pruned", 0)
@@ -2004,6 +2053,16 @@ class RecordKeeper(object):
         if s_scout:
             self.scout_us_ema = ema_step(self.scout_us_ema, s_scout_us / s_scout,
                                          SCOUT_LOG_SPAN)
+            d_val = s_scout_depth / s_scout
+            nd_val = s_scout_nodes / s_scout
+            self.scout_depth_ema = (d_val if self.scout_depth_ema is None
+                                    else ema_step(self.scout_depth_ema, d_val, SCOUT_LOG_SPAN))
+            self.scout_nodes_ema = (nd_val if self.scout_nodes_ema is None
+                                    else ema_step(self.scout_nodes_ema, nd_val, SCOUT_LOG_SPAN))
+        if s_scout_found:
+            hp_val = s_scout_hit_ply / s_scout_found
+            self.scout_hit_ply_ema = (hp_val if self.scout_hit_ply_ema is None
+                                      else ema_step(self.scout_hit_ply_ema, hp_val, SCOUT_LOG_SPAN))
         found_ema, calls_ema = self.scout_found_ema, self.scout_calls_ema
         found_pct = 100.0 * found_ema / calls_ema if calls_ema else 0.0
         row("cache", [("cached", f"{pct_cached_overall:.1f}%"),
@@ -2011,6 +2070,12 @@ class RecordKeeper(object):
             # EMAs over prints: mates found/scout calls, found %, us per call
             [("scout", f"{compact_count(found_ema)}/{compact_count(calls_ema)} "
                        f"{found_pct:.1f}% {self.scout_us_ema:.0f}us")])
+        if s_scout or self.scout_max_ply:
+            d_str = f"{self.scout_depth_ema:.1f}" if self.scout_depth_ema is not None else "-"
+            hp_str = f"{self.scout_hit_ply_ema:.1f}" if self.scout_hit_ply_ema is not None else "-"
+            nd_str = f"{self.scout_nodes_ema:.0f}" if self.scout_nodes_ema is not None else "-"
+            row("scout", [("depth", d_str), ("hit_ply", hp_str)],
+                [("max_ply", f"{self.scout_max_ply}"), ("nodes/c", nd_str)])
         row("pred", [("fill", f"{apl:.1f}"), ("duty", f"{duty_cycle * 100:.1f}%")],
             [("preds/s",
               f"{realized_preds_per_sec:.0f} / {preds_per_sec:.0f}")])

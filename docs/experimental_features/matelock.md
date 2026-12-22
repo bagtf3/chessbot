@@ -1,40 +1,28 @@
-# MateLock
+# MateLock++ (Mate Scout + Sticky Bounds + MateLock)
 
-When a forced mate is found anywhere in the tree during backpropagation, Xerces locks the next visit through that mating line — bypassing PUCT entirely until the game ends or a non-mating solution is found. Simultaneously, children that lead to the engine losing receive a decaying penalty on their PUCT score to discourage revisiting them.
+Forced mates are handled by a three-part system inside `pyfastchess`:
 
-## How It Works
+1. **Mate Scout** (`scout_leaf`): finds forcing mates beyond the tree's frontier using a fast, no-NN alpha-beta proof search.
+2. **Sticky Bounds & `MateTT`**: propagates exact proven outcomes (`lo == hi` in `{-1, 0, +1}`) with shortest-win / longest-loss `end_plies`, skipping NN evaluation on proven subtrees and caching proofs across moves.
+3. **MateLock** (`must_visit_uci` + `performance_penalty`): forces visits down winning lines and penalizes losing branches during PUCT selection.
 
-During backprop, when a terminal node resolves as a win for the side to move, the parent records the winning move via an atomic compare-and-swap:
+## Mate Scout
 
-```cpp
-// on terminal win during backprop
-if (stm_wins) {
-    p->set_must_visit_uci(n->uci);
-} else if (v_scalar != 0.0f) {
-    n->performance_penalty.fetch_add(1);
-}
-```
+When a fresh leaf is reached whose parent has backed-up `|mch_mean| >= scout_mch_gate` (the root always qualifies), `scout_leaf` runs an iterative-deepening proof search (`scout_plies` deep, full width over checks/captures/quiets with checks-only on the last ply, respecting repetitions and the 50-move rule) under a microsecond time budget (`scout_limits.time`, e.g. `70 us`).
 
-`set_must_visit_uci` uses a three-state machine (`0=empty`, `2=writing`, `1=ready`) so only one thread wins the write under concurrent descent. On subsequent descents into that node, the forced move is checked before any PUCT scoring:
+- Completed disproofs are cached in `MateTT` so positions are never re-scouted to a depth already disproved.
+- Proven mates resolve as exact pseudo-terminals (`WDL = (1,0,0)` or `(0,0,1)`, `MCH = ±1.0`) and feed directly into Sticky Bounds and MateLock.
 
-```cpp
-// selection — checked before PUCT
-char forced_uci[16];
-if (take_must_visit_uci(forced_uci)) {
-    ++cc->count_must_visit;
-    // walk directly to the mating child, no scoring
-}
-```
+## Sticky Bounds & `MateTT`
 
-Losing children accumulate `performance_penalty`. Each time selection evaluates that child, the penalty is subtracted from its PUCT score and then decremented by one — decaying naturally as visits accumulate rather than permanently suppressing the move.
+Every `MCTSNode` carries white-POV bounds `lo` and `hi` in `{-1, 0, +1}` plus `end_plies` and the proving move:
 
-```cpp
-int pen = ch->performance_penalty.load();
-if (pen > 0) {
-    score -= static_cast<float>(pen);
-    ch->performance_penalty.fetch_sub(1);
-}
-```
+- **Proven win**: any proven-winning child proves the parent (`shortest + 1` plies).
+- **Proven loss**: if every child is proven lost, the parent is proven lost (`longest + 1` plies).
+- **Exact leaf short-circuit**: a proven node below the root backs up its exact result without touching the neural network. Proven-lost children are skipped in PUCT when `sticky_bounds` is enabled.
+- **`MateTT`**: a fixed 2-way transposition table keyed by position + repetition history (`proof_sig`) that survives priors-cache clears; disproofs never evict proofs.
+- **Move selection & training**: at move time, a proven win plays the shortest proof and a proven loss plays the longest resistance. Only exact root proofs (`lo == hi`) are logged as `xc0_mate_distance` for MCH training labels.
 
-## Effect
-The side that would deliver mate is forced to replay the moves leading to checkmate and the side the would lose via checkmate is encouraged to keep trying other moves to avoid losing. This effectively creates a forced checkmate test. If its possible for one side to force-checkmate the other, this feature will find it.
+## MateLock (`must_visit_uci` & `performance_penalty`)
+
+When a terminal or proven win backs up, the parent records the winning move via an atomic three-state machine (`must_visit_uci`) so subsequent visits verify the forcing line directly, while losing replies accumulate a decaying `performance_penalty` on their PUCT score.

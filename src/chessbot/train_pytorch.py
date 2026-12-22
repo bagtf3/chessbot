@@ -72,51 +72,166 @@ GATE_W_FLOOR     = 5.0
 # Macro-epoch WSD + SWA schedule (10 epochs per macro-epoch = 1 SF validation cycle).
 # Straight 1-pass fit per retrain (no per-retrain patience / LR drops):
 #   pos 1..2  (ep 0..1, 10..11, ...): linear rewarm  (floor -> 0.6*peak -> peak)
-#   pos 3..6  (ep 2..5, 12..15, ...): stable         (peak)
-#   pos 7..8  (ep 6..7, 16..17, ...): decay 1        (0.5*peak)
-#   pos 9..10 (ep 8..9, 18..19, ...): decay 2 / land (floor = 0.2*peak)
-# Retrain 9, 19, 29... finishes with pos == 10 (freshly decayed + trainer snap),
-# advancing current_epoch to 10, 20, 30... right when SF validation fires.
-MACRO_EPOCH_LEN      = 10
-MACRO_LR_FLOOR_FRAC  = 0.2
-RETRAIN_SWA_EVERY    = 10_240
-RETRAIN_SWA_SPAN     = 64
+# Flat-LR selfplay retrain + SWA player dragger:
+#   - 1 constant LR (cfg.learning_rate), never changes.
+#   - SWA player (models/player.pt) updates every 40,960 samples with span 50
+#     (50 * 40,960 = 2.05M sample window).
+#   - Backups rotate models/trainer.pt; models/player.pt is the single live SWA player.
+RETRAIN_SWA_EVERY    = 40_960
+RETRAIN_SWA_SPAN     = 50      # 50 * 40,960 = 2.05M sample window
+
+# WD hysteresis controller (matches pretrain_v2_wsd_swa_experiment.py; carries over
+# pretrain WD and rolling activation / grad-norm windows into selfplay RL).
+WD_MIN, WD_MAX = 0.003, 0.08
+WD_ACT_LO, WD_ACT_RELAX, WD_ACT_HI = 25.0, 65.0, 90.0
+WD_GN_HI = 3.8
+WD_UP, WD_DOWN, WD_RELAX = 1.08, 0.90, 0.95
+WD_SMA_WIN = 5
+WD_COOLDOWN_SAMPLES = 6_000_000
+WD_RELAX_COOLDOWN_SAMPLES = 10_000_000
+
+
+class TrunkActProbe:
+    """Lightweight forward hook recording max |output| across conv/tx trunk blocks."""
+
+    def __init__(self, model):
+        self.handles = []
+        self.acts = {}
+        trunk = ([(f"c{i}", b) for i, b in enumerate(getattr(model, "convs", []))]
+                 + [(f"t{i}", b) for i, b in enumerate(getattr(model, "blocks", []))])
+        for name, blk in trunk:
+            self.handles.append(blk.register_forward_hook(self._hook(name)))
+
+    def _hook(self, name):
+        def fn(_mod, _inp, out):
+            v = out.detach().abs().amax().float()
+            self.acts[name] = torch.maximum(self.acts[name], v) if name in self.acts else v
+        return fn
+
+    def read(self):
+        for h in self.handles:
+            h.remove()
+        self.handles.clear()
+        if not self.acts:
+            return None
+        return float(torch.stack(list(self.acts.values())).max().item())
+
+
+@torch.no_grad()
+def measure_trunk_act_max(model, X_np, encoding_type, batch_size=256, max_samples=4096, device="cuda"):
+    """Measure eval-mode max |trunk activation| on up to max_samples positions."""
+    if X_np is None or len(X_np) == 0:
+        return None
+    was_training = model.training
+    model.eval()
+    probe = TrunkActProbe(model)
+    n = min(len(X_np), max_samples)
+    use_amp = (torch.device(device).type == "cuda")
+    try:
+        for i in range(0, n, batch_size):
+            xb = x_to_device(X_np[i:i + batch_size], encoding_type, device)
+            if use_amp:
+                with torch.amp.autocast("cuda"):
+                    model(xb)
+            else:
+                model(xb)
+    finally:
+        act_max = probe.read()
+        if was_training:
+            model.train()
+    return act_max
+
+
+def load_wd_state(layout, default_wd):
+    """Load WD hysteresis state from models/wd_state.json, falling back to
+    pretrain/run_state.json so selfplay RL carries over pretrain's WD and
+    rolling activation/grad-norm windows seamlessly."""
+    import json
+    for path, src in (
+        (layout.wd_state, "wd_state"),
+        (os.path.join(layout.pretrain_dir, "run_state.json"), "pretrain"),
+    ):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if "wd" in d:
+                    return {
+                        "wd": float(d["wd"]),
+                        "act_window": [float(v) for v in d.get("act_window", [])[-WD_SMA_WIN:]],
+                        "gn_window": [float(v) for v in d.get("gn_window", [])[-WD_SMA_WIN:]],
+                        "wd_cooldown_samples": int(d.get("wd_cooldown_samples", 0)),
+                    }, src
+            except Exception:
+                pass
+    return {
+        "wd": float(default_wd),
+        "act_window": [],
+        "gn_window": [],
+        "wd_cooldown_samples": 0,
+    }, "default"
+
+
+def save_wd_state(layout, wd_state):
+    import json
+    os.makedirs(layout.models_dir, exist_ok=True)
+    tmp = layout.wd_state + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(wd_state, f, indent=2)
+    os.replace(tmp, layout.wd_state)
+
+
+def update_retrain_wd(wd_state, opt, act_max, grad_norm, samples_seen, muon_opt=None):
+    """Same downward-seeking WD hysteresis controller as pretrain:
+    - act_sma > 90: +8% nudge, 6M-sample cooldown.
+    - act_sma < 25 or gn_sma > 3.8: -10% step, 6M-sample cooldown.
+    - act_sma < 65 and wd > WD_MIN: -5% relax, 10M-sample cooldown."""
+    act_w = wd_state.setdefault("act_window", [])
+    gn_w = wd_state.setdefault("gn_window", [])
+    if act_max is not None and np.isfinite(act_max):
+        act_w.append(float(act_max))
+        if len(act_w) > WD_SMA_WIN:
+            del act_w[:-WD_SMA_WIN]
+    if grad_norm is not None and np.isfinite(grad_norm):
+        gn_w.append(float(grad_norm))
+        if len(gn_w) > WD_SMA_WIN:
+            del gn_w[:-WD_SMA_WIN]
+
+    cd_rem = max(0, int(wd_state.get("wd_cooldown_samples", 0)) - int(samples_seen))
+    wd_state["wd_cooldown_samples"] = cd_rem
+    if cd_rem > 0 or len(act_w) < WD_SMA_WIN or len(gn_w) < WD_SMA_WIN:
+        return None
+
+    act_sma = sum(act_w) / len(act_w)
+    gn_sma = sum(gn_w) / len(gn_w)
+    old_wd = float(wd_state["wd"])
+    if act_sma > WD_ACT_HI:
+        new_wd = min(WD_MAX, old_wd * WD_UP)
+        cd = WD_COOLDOWN_SAMPLES
+        why = f"act_sma {act_sma:.1f} > {WD_ACT_HI:.0f}"
+    elif act_sma < WD_ACT_LO or gn_sma > WD_GN_HI:
+        new_wd = max(WD_MIN, old_wd * WD_DOWN)
+        cd = WD_COOLDOWN_SAMPLES
+        why = f"act_sma {act_sma:.1f}, gn_sma {gn_sma:.2f}"
+    elif act_sma < WD_ACT_RELAX and old_wd > WD_MIN + 1e-7:
+        new_wd = max(WD_MIN, old_wd * WD_RELAX)
+        cd = WD_RELAX_COOLDOWN_SAMPLES
+        why = f"relax (act_sma {act_sma:.1f} < {WD_ACT_RELAX:.0f})"
+    else:
+        return None
+
+    if abs(new_wd - old_wd) < 1e-7:
+        return None
+    wd_state["wd"] = new_wd
+    wd_state["wd_cooldown_samples"] = cd
+    opt.param_groups[0]["weight_decay"] = new_wd
+    if muon_opt is not None:
+        muon_opt.param_groups[0]["weight_decay"] = new_wd
+    return f"[WD] {old_wd:.4f} -> {new_wd:.4f} ({why}, cd={cd // 1_000_000}M)"
 CHECKIN_MEANS        = (3, 5)
 # start vs picked weights on a training-set sample, by start-pass miss tier
 TIER_CSV             = "tier_tracking.csv"
 TIER_CHUNK           = 2048
-
-
-def macro_epoch_phase(epoch: int) -> tuple[int, str]:
-    """(pos_in_macro_epoch, phase_name) for selfplay retrain `epoch` (0-based).
-    pos 1..10 maps retrains 0..9, 10..19, ... so pos 10 lands on 9, 19, 29...
-    (the exact model SF validates at current_epoch 10, 20, 30...)."""
-    pos = (int(epoch) % MACRO_EPOCH_LEN) + 1
-    if pos <= 2:
-        return pos, "rewarm"
-    if pos <= 6:
-        return pos, "stable"
-    if pos <= 8:
-        return pos, "decay1"
-    return pos, "decay2"
-
-
-def macro_epoch_lr(epoch: int, batch_idx: int, epoch_batches: int, lr_peak: float) -> float:
-    """Per-batch LR for the 10-epoch Macro-WSD cycle."""
-    lr_floor = lr_peak * MACRO_LR_FLOOR_FRAC
-    frac = min(1.0, (batch_idx + 1) / max(1, epoch_batches))
-    pos, _ = macro_epoch_phase(epoch)
-    if pos == 1:
-        mid = 0.6 * lr_peak
-        return lr_floor + (mid - lr_floor) * frac
-    if pos == 2:
-        mid = 0.6 * lr_peak
-        return mid + (lr_peak - mid) * frac
-    if pos <= 6:
-        return lr_peak
-    if pos <= 8:
-        return 0.5 * lr_peak
-    return lr_floor
 
 
 def retrain_lw_state_path(model_path: str, run_dir: str) -> str:
@@ -297,19 +412,32 @@ def flat_opt_state(model, opt):
 
 
 def load_opt_state(model, opt, sd, device):
-    """Restore per-parameter Adam/AdamW moment buffers from either the
-    single-group flat_opt_state format or a 2-group decay_groups state dict
-    (as exported by pretrain_v2.py), without overwriting opt's hyperparams."""
-    n_groups = len(sd.get("param_groups", []))
-    if n_groups == 1:
+    """Restore per-parameter Adam/AdamW moment buffers without overwriting
+    opt's hyperparams. Handles:
+      - exact param_group shape match with opt (e.g. Muon-paired 2-group AdamW
+        over [adam_2d, adam_1d]),
+      - 1-group flat_opt_state over all model.parameters(),
+      - 2-group decay_groups(model) over all model.parameters() (filters to
+        params owned by opt so Muon-owned trunk params are not injected)."""
+    sd_groups = sd.get("param_groups", [])
+    n_groups = len(sd_groups)
+    opt_sizes = [len(g["params"]) for g in opt.param_groups]
+    sd_sizes = [len(g["params"]) for g in sd_groups]
+    if sd_sizes == opt_sizes:
+        tmp = torch.optim.AdamW(
+            [{"params": list(g["params"]), "weight_decay": 0.0} for g in opt.param_groups]
+        )
+    elif n_groups == 1:
         tmp = torch.optim.Adam(model.parameters())
     elif n_groups == 2:
         tmp = torch.optim.AdamW(decay_groups(model, 0.0))
     else:
         raise ValueError(f"unsupported optimizer param_groups count: {n_groups}")
     tmp.load_state_dict(sd)
+    opt_params = {p for g in opt.param_groups for p in g["params"]}
     for p, param_state in tmp.state.items():
-        opt.state[p] = param_state
+        if p in opt_params:
+            opt.state[p] = param_state
     for param_state in opt.state.values():
         for k, v in param_state.items():
             if isinstance(v, torch.Tensor):
@@ -839,22 +967,19 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             m.p = RETRAIN_DROPOUT
     timings['load_model'] = timings.get('load_model', 0.0) + (time.time() - t0)
 
-    # SWA shadow model (always exported to player.pt); loaded 1:1 from swa_state.pt
+    # Live SWA player dragger (loaded 1:1 from player.pt; if missing, seeded from trainer)
     swa_model = copy.deepcopy(model).eval()
     for p in swa_model.parameters():
         p.requires_grad_(False)
     restored = []
-    if is_lineage_player and os.path.exists(layout.swa_state_file):
+    if is_lineage_player and os.path.exists(layout.player_model):
         try:
-            swa_sd = torch.load(layout.swa_state_file, map_location=device, weights_only=False)
-            swa_model.load_state_dict(swa_sd)
-            restored.append("swa")
+            p_ck = torch.load(layout.player_model, map_location=device, weights_only=False)
+            swa_model.load_state_dict(p_ck["model"] if isinstance(p_ck, dict) and "model" in p_ck else p_ck)
+            restored.append("player_swa")
         except Exception as e:
-            print(f"{tag} failed to load SWA state ({e}) - seeding from player")
+            print(f"{tag} failed to load player.pt into SWA ({e}) - seeding from trainer")
             swa_model.load_state_dict(model.state_dict())
-    elif is_lineage_player and os.path.exists(layout.player_model):
-        p_ck = torch.load(layout.player_model, map_location=device, weights_only=False)
-        swa_model.load_state_dict(p_ck["model"] if isinstance(p_ck, dict) and "model" in p_ck else p_ck)
     model_params = list(model.parameters())
     swa_params = list(swa_model.parameters())
     swa_alpha = 2.0 / (RETRAIN_SWA_SPAN + 1.0)
@@ -864,28 +989,67 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     pwht = normalize_bounded_mean(pwht).astype(np.float32)
     mch_t_all, mch_w_all = mch_targets_and_weights(Y_wdl, md) if has_mch else (None, None)
 
-    lr_peak = float(cfg.learning_rate)
+    lr = float(cfg.learning_rate)
     clip_norm = cfg.retrain_clip_norm
-    epoch_batches = epoch_batch_count(n, args.batch_size)
-    pos, phase_name = macro_epoch_phase(epoch)
-    lr_start = macro_epoch_lr(epoch, 0, epoch_batches, lr_peak)
-    lr_end = macro_epoch_lr(epoch, epoch_batches - 1, epoch_batches, lr_peak)
-
-    opt = torch.optim.AdamW(
-        decay_groups(model, cfg.retrain_weight_decay), lr=lr_start,
-        betas=(0.9, cfg.adam_beta2),
-        fused=True,
+    wd_state, wd_src = load_wd_state(layout, cfg.retrain_weight_decay) if is_lineage_player else (
+        {"wd": float(cfg.retrain_weight_decay), "act_window": [], "gn_window": [], "wd_cooldown_samples": 0},
+        "default",
     )
+    cur_wd = float(wd_state["wd"])
+    use_muon = bool(getattr(cfg, "retrain_use_muon", True))
+    grad_accum = max(1, int(getattr(cfg, "retrain_grad_accum", 4))) if use_muon else 1
+    ns_steps = int(getattr(cfg, "retrain_muon_ns_steps", 5))
+    muon_opt = None
+    if use_muon:
+        from chessbot.muon import Muon, split_muon_params
+        trunk_2d, adam_2d, adam_1d = split_muon_params(model)
+        opt = torch.optim.AdamW(
+            [{"params": adam_2d, "weight_decay": cur_wd},
+             {"params": adam_1d, "weight_decay": 0.0}],
+            lr=lr, betas=(0.9, cfg.adam_beta2), fused=True,
+        )
+        muon_opt = Muon(
+            trunk_2d, lr=lr, weight_decay=cur_wd,
+            momentum=0.95, nesterov=True, ns_steps=ns_steps, rms_scale=0.2,
+        )
+    else:
+        opt = torch.optim.AdamW(
+            decay_groups(model, cur_wd), lr=lr,
+            betas=(0.9, cfg.adam_beta2),
+            fused=True,
+        )
+
     opt_state_path = pt_opt_state_path(model_path, run_dir)
     if os.path.exists(opt_state_path):
         try:
             sd = torch.load(opt_state_path, map_location="cpu", weights_only=False)
             load_opt_state(model, opt, sd, device)
+            for pg in opt.param_groups:
+                pg["lr"] = lr
+            opt.param_groups[0]["weight_decay"] = cur_wd
             restored.append("adam")
         except Exception as e:
             print(f"{tag} failed to load Adam state ({e}) - starting fresh")
     else:
         print(f"{tag} no prior Adam state - starting fresh")
+
+    muon_opt_path = layout.muon_opt if is_lineage_player else (
+        os.path.splitext(opt_state_path)[0] + "_muon.pt"
+    )
+    if muon_opt is not None:
+        if os.path.exists(muon_opt_path):
+            try:
+                msd = torch.load(muon_opt_path, map_location=device, weights_only=False)
+                muon_opt.load_state_dict(msd)
+                for pg in muon_opt.param_groups:
+                    pg["lr"] = lr
+                    pg["weight_decay"] = cur_wd
+                    pg["ns_steps"] = ns_steps
+                restored.append("muon")
+            except Exception as e:
+                print(f"{tag} failed to load Muon state ({e}) - starting fresh")
+        else:
+            print(f"{tag} no prior Muon state - starting fresh")
 
     policy_lw, value_lw, mch_lw = POLICY_W, VALUE_W, (MCH_W if has_mch else 0.0)
 
@@ -903,11 +1067,12 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     else:
         print(f"{tag} no prior GradScaler state - starting fresh")
 
-    lr_str = f"{lr_start:.1e}->{lr_end:.1e}" if abs(lr_start - lr_end) > 1e-12 else f"{lr_start:.1e}"
-    print(f"{tag} ep {epoch} (macro {pos}/{MACRO_EPOCH_LEN} {phase_name})  "
+    opt_tag = f"muon(ga={grad_accum},ns={ns_steps})" if muon_opt is not None else "adamw"
+    print(f"{tag} ep {epoch}  {opt_tag}  "
           f"restored {'/'.join(restored) or 'nothing'}  "
           f"LW p {policy_lw:.2f} v {value_lw:.2f} m {mch_lw:.2f}  "
-          f"lr {lr_str}  swa span {RETRAIN_SWA_SPAN}  scale {scaler.get_scale():.0f}")
+          f"lr {lr:.1e} (flat)  wd {cur_wd:.4f} ({wd_src})  "
+          f"swa {RETRAIN_SWA_SPAN}x{RETRAIN_SWA_EVERY//1000}K  scale {scaler.get_scale():.0f}")
 
     has_proj = hasattr(model, "project_params")
 
@@ -941,6 +1106,13 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
 
     t0 = time.time()
     perm = np.random.permutation(n)
+    total_micros = epoch_batch_count(n, args.batch_size)
+    accum_count = 0
+    accum_loss = accum_pol = accum_val = 0.0
+    opt.zero_grad(set_to_none=True)
+    if muon_opt is not None:
+        muon_opt.zero_grad(set_to_none=True)
+
     for chunk_start in range(0, n, VRAM_CHUNK):
         chunk_idx = perm[chunk_start:chunk_start + VRAM_CHUNK]
 
@@ -963,63 +1135,74 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             mtb = mt_t[start:end] if has_mch else None
             mwb = mw_t[start:end] if has_mch else None
 
-            cur_lr = macro_epoch_lr(epoch, nb, epoch_batches, lr_peak)
-            for g in opt.param_groups:
-                g["lr"] = cur_lr
-
-            retries = 0
-            while True:
-                opt.zero_grad()
-                loss, policy_loss, value_loss = forward_loss(
-                    xb, pb, yb, vwb, pwb, mtb, mwb)
-                scaler.scale(loss).backward()
-                scaler.unscale_(opt)
-                raw_norm = torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), clip_norm).item()
-                loss_ok = np.isfinite(loss.item())
-                if (np.isfinite(raw_norm) or not loss_ok
-                        or retries == MAX_STEP_RETRIES):
-                    break
-                retries += 1
-                scaler.update(new_scale=scaler.get_scale() / 2)
-
-            skipped = not (np.isfinite(raw_norm) and loss_ok)
-            if retries or skipped:
-                overflows.append((nb, retries, loss_ok, skipped))
+            loss, policy_loss, value_loss = forward_loss(
+                xb, pb, yb, vwb, pwb, mtb, mwb)
+            loss_val = loss.item()
+            loss_ok = np.isfinite(loss_val)
             if not loss_ok:
+                nan_skips += 1
+                overflows.append((nb, 0, False, True))
                 d = os.path.join(run_dir, INF_LOSS_DIR)
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, f"{epoch}_b{nb}.pkl"), "wb") as f:
                     pickle.dump({k: t.cpu().numpy() for k, t in (
                         ("X", xb), ("P", pb), ("Y", yb), ("vw", vwb),
                         ("pw", pwb))}, f)
-            if skipped:
-                nan_skips += 1
-                if np.isfinite(raw_norm):
-                    scaler.update(new_scale=scaler.get_scale())
-                else:
-                    scaler.step(opt)
-                    scaler.update()
-                opt.zero_grad()
-            else:
-                grad_norms.append(raw_norm)
-                if raw_norm > clip_norm:
-                    clip_count += 1
-                scaler.step(opt)
-                scaler.update()
-                if scaler.get_scale() > MAX_GRAD_SCALE:
-                    scaler.update(new_scale=float(MAX_GRAD_SCALE))
-                if has_proj:
-                    model.project_params()
+                opt.zero_grad(set_to_none=True)
+                if muon_opt is not None:
+                    muon_opt.zero_grad(set_to_none=True)
+                accum_count = 0
+                accum_loss = accum_pol = accum_val = 0.0
+                nb += 1
+                seen += len(xb)
+                continue
 
-                total        += loss.item()
-                policy_total += policy_loss.item()
-                value_total  += value_loss.item()
-                steps        += 1
-
+            scaler.scale(loss / grad_accum if grad_accum > 1 else loss).backward()
+            accum_loss += loss_val
+            accum_pol  += policy_loss.item()
+            accum_val  += value_loss.item()
+            accum_count += 1
             nb += 1
             seen += len(xb)
             swa_accum += len(xb)
+
+            is_step = (accum_count >= grad_accum) or (nb >= total_micros)
+            if is_step:
+                scaler.unscale_(opt)
+                if muon_opt is not None:
+                    scaler.unscale_(muon_opt)
+                raw_norm = torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), clip_norm).item()
+                if not np.isfinite(raw_norm):
+                    nan_skips += 1
+                    overflows.append((nb - 1, 0, True, True))
+                    scaler.step(opt)
+                    if muon_opt is not None:
+                        scaler.step(muon_opt)
+                    scaler.update()
+                else:
+                    grad_norms.append(raw_norm)
+                    if raw_norm > clip_norm:
+                        clip_count += 1
+                    scaler.step(opt)
+                    if muon_opt is not None:
+                        scaler.step(muon_opt)
+                    scaler.update()
+                    if scaler._scale is not None:
+                        scaler._scale.clamp_(max=float(MAX_GRAD_SCALE))
+                    if has_proj:
+                        model.project_params()
+                    total        += accum_loss / accum_count
+                    policy_total += accum_pol / accum_count
+                    value_total  += accum_val / accum_count
+                    steps        += 1
+
+                opt.zero_grad(set_to_none=True)
+                if muon_opt is not None:
+                    muon_opt.zero_grad(set_to_none=True)
+                accum_count = 0
+                accum_loss = accum_pol = accum_val = 0.0
+
             if swa_accum >= RETRAIN_SWA_EVERY:
                 with torch.no_grad():
                     torch._foreach_lerp_(swa_params, model_params, swa_alpha)
@@ -1062,8 +1245,23 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     if tiers is not None:
         score_tiers(cfg, epoch, swa_model, tiers, args.batch_size, tag=tag)
 
+    # Update WD hysteresis controller from trainer's eval-mode trunk activation max + grad norm
+    probe_X = checkin[0] if checkin is not None else X
+    act_trunk_max = measure_trunk_act_max(
+        model, probe_X, cfg.encoding_type, batch_size=args.batch_size, device=device
+    )
+    wd_banner = update_retrain_wd(
+        wd_state, opt, act_trunk_max, epoch_grad_stats[-1]['gn_mean'],
+        samples_seen=seen, muon_opt=muon_opt,
+    )
+    if act_trunk_max is not None:
+        print(f"{tag} trunk act_max {act_trunk_max:.1f}  wd {wd_state['wd']:.4f}"
+              + (f"  {wd_banner}" if wd_banner else ""))
+    if is_lineage_player:
+        save_wd_state(layout, wd_state)
+
     os.makedirs(os.path.dirname(opt_state_path), exist_ok=True)
-    opt_state_to_save = flat_opt_state(model, opt)
+    opt_state_to_save = opt.state_dict() if muon_opt is not None else flat_opt_state(model, opt)
     torch.save(scaler.state_dict(), scaler_state_path)
 
     if has_mch:
@@ -1072,25 +1270,26 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
 
     t0 = time.time()
     if is_lineage_player:
-        # At the end of a macro-epoch (pos == 10), snap trainer <- swa_player
-        if pos == MACRO_EPOCH_LEN:
-            model.load_state_dict(swa_model.state_dict())
-            print(f"{tag} macro-epoch end (pos {pos}): snapped trainer <- swa_player")
+        # Rotate trainer.pt backups + overwrite the 1 live SWA player.pt + player_opt.pt (+ muon_opt.pt)
         tmp_trainer = layout.trainer_model + ".tmp"
-        save_pt_model(model, tmp_trainer, arch, trace=False, quiet=True)
-        os.replace(tmp_trainer, layout.trainer_model)
-        # Rotate player.pt (exported from swa_model) + player_opt.pt atomically
-        tmp_model = layout.player_model + ".tmp"
+        tmp_player = layout.player_model + ".tmp"
         tmp_opt = layout.player_opt + ".tmp"
-        save_pt_model(swa_model, tmp_model, arch, trace=False, quiet=True)
+        tmp_muon_opt = (layout.muon_opt + ".tmp") if muon_opt is not None else None
+        save_pt_model(model, tmp_trainer, arch, trace=False, quiet=True)
+        save_pt_model(swa_model, tmp_player, arch, trace=False, quiet=True)
         torch.save(opt_state_to_save, tmp_opt)
-        layout.rotate_models(epoch, tmp_model, tmp_opt)
-        # Persist SWA shadow state AFTER rotate_models so swa_state.pt mtime >= player.pt
-        tmp_swa = layout.swa_state_file + ".tmp"
-        torch.save({k: v.detach().cpu() for k, v in swa_model.state_dict().items()}, tmp_swa)
-        os.replace(tmp_swa, layout.swa_state_file)
+        if tmp_muon_opt is not None:
+            torch.save(muon_opt.state_dict(), tmp_muon_opt)
+        layout.rotate_models(
+            epoch, tmp_trainer,
+            tmp_player_path=tmp_player,
+            tmp_opt_path=tmp_opt,
+            tmp_muon_opt_path=tmp_muon_opt,
+        )
     else:
         torch.save(opt_state_to_save, opt_state_path)
+        if muon_opt is not None:
+            torch.save(muon_opt.state_dict(), muon_opt_path)
         weights_path = companion_pt(model_path) if model_path.endswith(".ts") \
             else model_path
         bak_path = weights_path[:-3] + "_backup.pt"

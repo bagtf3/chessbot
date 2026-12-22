@@ -21,13 +21,13 @@ things work is to build it myself. It's also fun to be able to experiment with n
 
 ## How strong is it?
 
-I estimate around 3300 Elo (human scale) based on validation runs against Stockfish at fixed depth (12, 15, 20 plies, etc). In competition mode it runs 5-6 centipawn loss on average.
+The latest `m137_4g10t_d256s` generation (`27.6M` params, `xc0-bpa` + MCH, pretrained with WSD + Muon + SWA) already crosses **~3420+ Elo** in paired validation against Stockfish 17 at depth 15 (`0.582` score across 256 paired UHO games) — even before decay lock-in and selfplay RL.
 
 ---
 
 ## How does it do against Stockfish?
 
-Xerces is validated against Stockfish every 10 model retrains, in paired games from UHO openings (each position played as both colors). It is currently scoring ~0.4/1.0 against Stockfish 17.1 at depth 15.
+Xerces is validated against Stockfish on a depth ladder in paired games from UHO openings (each position played as both colors, 256 games per batch, `validation_config.yaml` with 2,000+ sims and zero exploration noise). The current `m137_4g10t_d256s` model beats Stockfish 17 at depth 15 (`0.582`, 85W / 128D / 43L) out of pretraining and advances toward depth 16+.
 
 ---
 
@@ -45,17 +45,16 @@ Yes, as of the current primary architecture. Xerces started from the opposite hy
 
 ## What's different about the board encoding?
 
-Rather than binary piece-plane stacks, Xerces's base encoding represents a position as 64 integer tokens — one per square — always from the side-to-move's perspective. The primary model stacks 6 of these frames (current position + 5 prior) rather than just one — see "Do you use history planes?" above. A few design choices worth noting:
+Xerces uses **`xc0-bpa`** (bit planes + attack counts, `uint8[1349]`), built in C++ (`pyfastchess`) always from the side-to-move's perspective (black positions flipped via `sq ^ 56` so the model always plays as "white"):
 
-- Castling rights are folded into the king token (9 possible values) in the single-frame encoding, rather than using separate planes.
-- The en passant target square receives a dedicated token directly on that square, giving the model spatial context about which file is eligible.
-- The board is always flipped so the side to move appears as "white," so the model never has to learn two perspectives of the same position — history frames stay frozen to that same orientation too, so they remain spatially aligned with the current frame.
+- Stacks 6 history frames (current position + 5 prior plies), all frozen to the current STM orientation so trajectories stay spatially aligned.
+- Includes explicit per-square attack counts for both sides alongside the piece planes, repetition flags, castling rights, side to move, and halfmove clock.
 
 ---
 
 ## How fast does it run?
 
-On the RTX 2080, the ~18.4M parameter m137_8c8t network is served in fp16 through ONNX Runtime + TensorRT. With the `MCTSForest` batching leaf encoding across all active games, selfplay sustains around 40,000 leaves per second, of which roughly 21,000 per second actually reach the network. The gap is absorbed before inference: the C++ priors cache resolves repeated positions, terminal nodes need no evaluation, and matelock's must-visit leaves are forced without a fresh prediction. That works out to roughly 750 games per hour of training; validation vs Stockfish is about 100 games per hour.
+On the RTX 2080, the `27.6M` parameter `m137_4g10t_d256s` network is served in fp16 through a shared ONNX Runtime + TensorRT server (`xc0_server`). With the C++ `MCTSForest` batching `xc0-bpa` leaf encoding, `FlatCache` priors caching, `MateTT` sticky-bound short-circuits, and `SFServer` managing Stockfish engines, validation sustains ~40,000–47,000 leaves per second across 3 workers and selfplay runs ~750–950 games per hour.
 
 ---
 

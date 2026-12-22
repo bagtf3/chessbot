@@ -4,28 +4,29 @@
 
 Xerces uses Monte Carlo Tree Search with PUCT selection, implemented entirely in C++ inside `pyfastchess`. The Python side submits leaf nodes for NN evaluation and calls back with results; everything else — descent, virtual loss, backpropagation, caching — is handled in C++.
 
-## Node Structure
+## Node Structure & Board-less Tree
+
+`MCTSNode` is packed to **128 bytes** (`alignas(64)`, 2 cache lines). Nodes hold **no board copy**: each tree maintains a single walk board updated during descent, and each new NN leaf's `xc0-bpa` history row is written on the fly.
 
 Each `MCTSNode` holds:
 
-- **Visit count** (`N`) — atomic, incremented during virtual loss and resolved on backprop.
-- **WDL accumulators** (`p_win`, `p_draw`, `p_loss`) — cumulative sums of backpropped WDL values (white-POV). `Q = (p_win - p_loss) / N`.
-- **Qema** — exponential moving average of Q. Span is configurable (`qema_span`, default 40). Used in robust selection to smooth noisy early estimates.
-- **Qdelta_sign** — EMA of the sign of Q deltas relative to the parent's STM POV; positive means Q has been trending in favor of the side to move. Span is configurable (`qdelta_span`, default 100). Used to detect Q convergence in early stopping.
-- **Children** (`ordered_children`) — vector of `ChildEntry` structs with `uci`, `prior` (post-fudge), `raw_prior`, and a lazily-allocated `unique_ptr<MCTSNode>`. Children are only allocated when first selected.
+- **Visit count** (`N`) and **WDL / MCH accumulators** (`W_sum`, `M_sum`, `D_sum`, white-POV).
+- **Proven bounds** (`lo`, `hi` in `{-1, 0, +1}`, `end_plies`, proving move) for sticky-bound mate proofs.
+- **NN WDL** (2× fp16, draw derived) and **NN MCH** (fp16) stored directly on the node.
+- **Children** (`ChildEntry`, 32 B) storing `uci`, fp16 `prior` / `raw_prior`, and lazily allocated child pointers. Root-only tracking (`Qema`, `Qdelta_sign`, `visit_share`, `boosted_N`) lives in tree-side `RootChildStats` so interior nodes stay compact.
 - **State flags** — `is_expanded`, `is_pending`, `is_inflight`, `is_terminal`.
-- **Visit share** — EMA tracking how often this child is selected relative to its siblings.
 
-## PUCT Selection
+## PUCT Selection (`Q + mch`)
 
-The selection formula is standard PUCT:
+Selection uses PUCT with **MCH (Mate-Closeness Head)** added directly to value (replacing the retired `vscale` compression):
 
 ```
-U = c_puct * prior * sqrt(parent_N) / (1 + child_N)
-score = Q_eff + U
+select_q = (W_sum + M_sum - contempt * D_sum) / N   (flipped to parent STM POV)
+U        = c_puct * prior * sqrt(parent_N) / (1 + child_N)
+score    = select_q + U
 ```
 
-`Q_eff` applies contempt adjustment on top of the raw Q value. Unvisited children initialize with FPU reduction: `Q_parent - fpu_reduction`, discouraging immediate exploration of all children.
+Unvisited children initialize with FPU reduction (`select_q_parent - fpu_reduction`), and proven-lost children are skipped automatically when `sticky_bounds` is enabled.
 
 Selection is pruned based on the remaining simulation budget: the tree skips children whose prior falls below a threshold determined by `pruning_factor`, concentrating visits on the most promising moves.
 
@@ -46,7 +47,12 @@ U += u_scale * sharp_boost * sharp * max(0, 1 - N/sharp_M) / (1 + N)
 
 Telemetry reports how often the boost changed a selection (`sharp=` on the PUCT stats line), a per-move `sharp_by_depth` histogram, and per-candidate `boosted` counts in game records. In a live sweep (~1,700 games per arm), `sharp_boost` 0.05 cut selfplay CPL from 7.07 to 6.54 versus no boost. A follow-up sweep over `sharp_M` (5, 10, 20) was flat.
 
-If a forced mate is detected anywhere in the tree, the node sets a `must_visit_uci` flag via an atomic state machine, overriding PUCT to steer all remaining visits toward the mating line.
+### MateLock++ (Mate Scout + Sticky Bounds + MateLock)
+
+Forced mates are handled end-to-end in C++ (`pyfastchess`):
+- **Mate Scout**: when a fresh leaf's parent backed-up `|mch|` exceeds `scout_mch_gate` (and at the root), a fast no-NN proof search (`scout_plies` deep, microsecond-budgeted) checks for forced mates.
+- **Sticky Bounds & MateTT**: proven wins/losses (`lo == hi`) back up shortest-win / longest-loss distances, short-circuit NN evaluation on proven subtrees, and persist in a 2-way `MateTT` table keyed by position + repetition history.
+- **MateLock**: steers visits through forcing mating lines (`must_visit_uci`) and penalizes proven-lost replies. See [MateLock++](../experimental_features/matelock.md).
 
 ## Leaf Collection
 
@@ -64,22 +70,13 @@ After `apply_result(node, priors, wdl)` is called, WDL values are backpropped al
 
 ## Caches
 
-### Priors Cache
+### Flat Priors Cache (`FlatCache`)
 
-The priors cache is a 1-million-entry LRU map keyed on the 64-bit Zobrist hash. Each entry stores:
-
-- The post-softmax policy priors (uci, prior) for all legal moves at that position
-- The original NN WDL (white-POV)
-- The scalar value (`win - loss`)
-- The visit count at the time the entry was written
-
-On a cache hit during descent, the tree expands the node using the stored priors and WDL immediately, then backprops — no NN call needed. The hit rate is tracked and surfaced in telemetry.
+The priors cache is a preallocated **`FlatCache`** (192 B entries in 8-way buckets with two candidate buckets per Zobrist key, age-stamp eviction, O(1) clear) replacing the older `unordered_map` + LRU list (~2× faster at equal hit rate). Each entry stores the top raw priors, NN WDL, NN MCH, and visit count. On a cache hit during descent, the tree expands and backprops immediately in C++ with zero NN call.
 
 ### Raw Policy Cache
 
-A secondary cache stores raw (Zobrist, value, policy_logits) tuples, inserted in bulk by Python after each NN inference batch via `raw_cache_bulk_insert_np()`. This feeds the priors cache on the C++ side: when the tree needs priors for a node, it checks the raw cache first, applies softmax, `uniform_eps`, and `prior_clip_max` in C++ (`build_priors`), and stores the result in the priors cache. Optionally, priors that are still too spread out after that are sharpened further — see [Prior Temperature Scaling](../experimental_features/tempscale.md).
-
-The separation allows Python to insert raw logits once per batch and let C++ handle post-processing, keeping the interface thin.
+A secondary cache stores raw `(Zobrist, wdl, mch, policy_logits)` tuples inserted in bulk after each NN batch via `raw_cache_bulk_insert_np()`. When a node expands, C++ builds legal priors (`build_priors`: softmax over legal moves, `prior_uniform_eps`, `prior_clip_max`) and stores them in `FlatCache`.
 
 ## Tree Reuse
 

@@ -18,12 +18,22 @@ Check-ins run every 100 root visits. No stop below `ctrl_min_stop`;
 - **`lock`**: exact visit dominance, leader N - runner-up N > sims_max -
   root N (at sims_max every non-tied lead counts; a tie goes to the
   tie-break).
-- **Extension**: with an extension left (`ctrl_ext_max` per move), a lock is
-  rejected when D < `ctrl_ext_d_max` and quality < `ctrl_ext_q0` -
-  max(0, |Q| - `ctrl_ext_absq0`) * `ctrl_ext_slope` (|Q|, D from the root's
-  raw WDL). Then sims_max rises by `ctrl_ext_sims`, the `ctrl` streak
-  restarts, and the root's `pruning_factor` drops to `ctrl_ext_pruning` until
-  the next move. With no extension left, the lock plays.
+- **Rejected lock**: a lock is rejected when D < `ctrl_ext_d_max` and
+  quality < `ctrl_ext_q0` - max(0, |Q| - `ctrl_ext_absq0`) *
+  `ctrl_ext_slope` (|Q|, D from the root's raw WDL). A rejected lock first
+  tries a rebuild, then an extension, else it plays.
+- **Rebuild**: on a rejected lock (or any lock with `ctrl_rebuild_lock`), if
+  the tree has used no extension and the move has a rebuild left
+  (`ctrl_ext_rebuilds`), the search stops with `rebuild`. Python calls
+  `rebuild_root()`, which drops the tree and starts the move over at the same
+  root with a fresh controller state and a fresh sims budget. The new tree
+  starts on the priors cache as the first tree left it. A tree still running
+  at `ctrl_rebuild_deadline` root visits (0 = no deadline), with no extension
+  used and a rebuild left, rebuilds the same way.
+- **Extension**: a rejected lock with no rebuild left and an extension left
+  (`ctrl_ext_max` per move) raises sims_max by `ctrl_ext_sims`, restarts the
+  `ctrl` streak, and drops the root's `pruning_factor` to `ctrl_ext_pruning`
+  until the next move. With no extension left, the lock plays.
 - Leader everywhere (`best()`, details, PV, check-in slots, lock): visits,
   then STM Q, then the visit-share EMA, then prior, then list order.
 - Off on Stockfish's turns in vs-SF games. No tree reuse while it is on.
@@ -54,6 +64,9 @@ Switch back to the current commits and rebuild afterwards.
   sims_max before extensions, `ext` (extensions used), first rejected
   leader, latest stab/qual, tied check-ins, and per rejected lock (leader,
   stab, qual, root STM Q, D). Rescore prints its controller table from this.
+- `tree.rebuild_track()` per move: rebuilds used, the leader the first
+  rebuild threw away, and the root visits of the dropped trees. Rescore
+  splits stops into `rb ctrl` / `rb lock` for moves played after a rebuild.
 - Lean game logs keep `ctrl_stab`, `ctrl_qual`, `ctrl_ext`, `ctrl_rej`.
 - `ctrl_record` (off by default) keeps every check-in (features, heads,
   root N, leader, root Q, rule code) as `ply["ctrl"]`, for retraining data.
@@ -133,12 +146,15 @@ Built every check-in. STM-POV. Slots are the top 4 root children by visits.
 No budget features, so the controller generalizes beyond the sims schedule.
 Linear gaps (Q1 - Q2, visit gap, Q - Qema) are kept on purpose.
 
-## Selection-only vscale
+## Selection value: Q + MCH
 
-Every stored and exported statistic is raw. PUCT reads `select_q(vscale)`,
-which scales only the network part of a node's value before contempt and
-FPU. `vscale_gate_q` turns vscale on only while the root's raw |Q| is above
-the gate.
+PUCT's value term is `select_q = (W_sum + M_sum - k * D) / n`: the backed-up
+value plus the backed-up mate closeness (MCH), with contempt `k` on the draw
+mass. Both parts are white-POV in [-1, 1], so the sum spans +-2, flipped to
+the side to move at selection. FPU uses the parent's `select_q` minus
+`fpu_reduction`. Proven nodes back up exact values: +-1 WDL and +-1 MCH for
+a mate, 0 MCH for a draw. Stored stats stay separate (Q = W / n,
+mch = M / n); only selection adds them.
 
 ## Open questions
 

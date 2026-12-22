@@ -1,5 +1,7 @@
 # SmartGate
 
+> **Status: Retired (Dec 2026).** Replaced by masked policy cross-entropy over legal moves in `m137_4g10t_d256s` (`build_pt_m137_franken`). Kept below for historical context.
+
 SmartGate is a suppress-only policy gate. Xerces scores moves with a relational from/to head: two attention towers whose dot products score every source-destination pair. That head is good at geometry (which moves are plausible given piece placement), but it has no cheap way to say "this specific move is wrong *here*", whether that means illegal in this exact position or a known bad idea. SmartGate is a second, parallel pathway whose only job is to shut moves the from/to head over-weights. It can never invent a move the from/to head didn't already like.
 
 It is live in the active m137_8c8t model. See the [neural network page](../architecture/neural_network.md) for where it sits in the full architecture.

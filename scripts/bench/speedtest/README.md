@@ -1,7 +1,7 @@
 # MCTS speed testing
 
 Barebones fixed-work bench for the pyfastchess C++ search. Built to support
-the optimization plan in `pyfastchess/perf_review.md`.
+the C++ performance items in `ROADMAP_SEARCH.md`.
 
 **YAGNI. Start small, add gear when a decision needs it.** An earlier version
 of this rig had three stub policy modes, a play-through mode, and a multiproc
@@ -37,8 +37,8 @@ a crash mid-run does not lose the whole thing.
 ## What it reports
 
 `sims/sec`, `us/sim`, `puct/sim`, `nodes/sec`, peak RSS -- overall and
-**bucketed by ply**. The ply curve is the point: it is what settles whether
-per-node board copying (perf_review Part 3) is worth touching.
+**bucketed by ply**. The ply curve shows how cost grows with tree size
+and game phase.
 
 `--rebuild` additionally advances the root on a cache-warm tree and re-times
 reaching the same sim count. Every move starts a fresh tree, so the rebuild path is

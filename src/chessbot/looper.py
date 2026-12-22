@@ -51,7 +51,7 @@ class CallTotals:
     """Running column sums of the per-call rows from process_results, plus the
     number of calls, so a telemetry push never has to convert every row."""
 
-    N_COLS = 21
+    N_COLS = 24
 
     def __init__(self):
         self.reset()
@@ -59,12 +59,15 @@ class CallTotals:
     def reset(self):
         self.cols = [0] * self.N_COLS
         self.n = 0
+        self.scout_max_ply = 0
 
-    def add(self, row):
+    def add(self, row, scout_max_ply=0):
         cols = self.cols
         for i, v in enumerate(row):
             cols[i] += v
         self.n += 1
+        if scout_max_ply > self.scout_max_ply:
+            self.scout_max_ply = scout_max_ply
 
 
 def is_validation(meta):
@@ -648,6 +651,10 @@ class GameLooper(object):
         sc = res.total_scout
         sf = res.total_scout_found
         su = res.total_scout_us
+        sn = res.total_scout_nodes
+        sd = res.total_scout_depth
+        shp = res.total_scout_hit_ply
+        smp = res.max_scout_hit_ply
 
         n_leafs = nn + nc + nt
         self.lps.tick(n_leafs)
@@ -661,8 +668,8 @@ class GameLooper(object):
         step = [sched <= 2, 2 < sched <= 4, 4 < sched <= 8, sched > 8]
         counts.add((
             nn, fastpaths, nt, nc, f_stop, short,
-            bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, *map(int, step)
-        ))
+            bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, sn, sd, shp, *map(int, step)
+        ), scout_max_ply=smp)
 
         return nn, n_leafs
 
@@ -782,6 +789,7 @@ class GameLooper(object):
         (s_collected, s_fast, s_terminals, s_cached, s_fast_stops,
          s_short, s_blocked, s_puct, s_must_visit, s_skipped,
          s_pruned, s_penalty, s_depth, s_sharp, s_scout, s_scout_found, s_scout_us,
+         s_scout_nodes, s_scout_depth, s_scout_hit_ply,
          s_mbs2, s_mbs4, s_mbs8, s_mbs16) = (int(v) for v in col)
 
         # rate() is destructive, so each meter is read exactly once here
@@ -843,6 +851,10 @@ class GameLooper(object):
             "s_scout": s_scout,
             "s_scout_found": s_scout_found,
             "s_scout_us": s_scout_us,
+            "s_scout_nodes": s_scout_nodes,
+            "s_scout_depth": s_scout_depth,
+            "s_scout_hit_ply": s_scout_hit_ply,
+            "s_scout_max_ply": int(counts.scout_max_ply),
         }
         tm = telemetry
 

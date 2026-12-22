@@ -30,6 +30,7 @@ import zstandard as zstd
 EPOCHS_PER_RUN = 10
 ZSTD_LEVEL = 3
 _RUN_INDEX_RE = re.compile(r"^game_index_run(\d+)\.json$")
+_RUN_ANALYSIS_RE = re.compile(r"^df_run(\d+)\.parquet$")
 
 
 def run_for_epoch(epoch: int) -> int:
@@ -130,6 +131,14 @@ class LineageLayout:
     @property
     def player_opt(self) -> str:
         return os.path.join(self.models_dir, "player_opt.pt")
+
+    @property
+    def muon_opt(self) -> str:
+        return os.path.join(self.models_dir, "muon_opt.pt")
+
+    @property
+    def wd_state(self) -> str:
+        return os.path.join(self.models_dir, "wd_state.json")
 
     @property
     def backup_model(self) -> str:
@@ -243,6 +252,10 @@ class LineageLayout:
         return os.path.join(self.root, "game_indices")
 
     @property
+    def analysis_dir(self) -> str:
+        return os.path.join(self.root, "analysis")
+
+    @property
     def trt_cache_dir(self) -> str:
         return os.path.join(self.root, "trt_cache")
 
@@ -261,6 +274,21 @@ class LineageLayout:
 
     def game_index_for_epoch(self, epoch: int) -> str:
         return self.game_index_file(run_for_epoch(epoch))
+
+    def analysis_run_file(self, run_num: int) -> str:
+        return os.path.join(self.analysis_dir, f"df_run{int(run_num)}.parquet")
+
+    def all_analysis_files(self) -> list[str]:
+        """All existing analysis/df_runN.parquet files, sorted by run number."""
+        if not os.path.isdir(self.analysis_dir):
+            return []
+        found = []
+        for name in os.listdir(self.analysis_dir):
+            m = _RUN_ANALYSIS_RE.match(name)
+            if m:
+                found.append((int(m.group(1)), os.path.join(self.analysis_dir, name)))
+        found.sort(key=lambda t: t[0])
+        return [p for _, p in found]
 
     def raw_game_path(self, game_id: str) -> str:
         return os.path.join(self.raw_games_dir, f"{game_id}.pkl")
@@ -297,28 +325,42 @@ class LineageLayout:
             self.runs_dir,
             self.run_dir(0),
             self.game_indices_dir,
+            self.analysis_dir,
             self.trt_cache_dir,
         ):
             os.makedirs(d, exist_ok=True)
 
-    def rotate_models(self, epoch: int, tmp_model_path: str,
-                      tmp_opt_path: str | None = None) -> None:
-        """Rotate the 5 lineage model files after a successful retrain at `epoch`.
+    def rotate_models(self, epoch: int, tmp_trainer_path: str,
+                      tmp_player_path: str | None = None,
+                      tmp_opt_path: str | None = None,
+                      tmp_muon_opt_path: str | None = None) -> None:
+        """Rotate trainer backups and update the live SWA player after a retrain.
 
-        Order (per XERCES_DECEMBER_UPGRADE.md):
+        Backups track `trainer.pt` only; `player.pt` is the single live SWA
+        dragger (if rolling back to a backup trainer, seed a fresh SWA player
+        from it).
+
+        Order:
           1. epoch > 0 and epoch % 50 == 0: old backup -> run_minus5
-          2. epoch > 0 and epoch % 10 == 0: old player -> end_of_last_run
-          3. old player -> backup
-          4. tmp_model_path -> player (and tmp_opt_path -> player_opt if given)
+          2. epoch > 0 and epoch % 10 == 0: old trainer -> end_of_last_run
+          3. old trainer -> backup
+          4. tmp_trainer_path -> trainer.pt
+          5. tmp_player_path -> player.pt (if given)
+          6. tmp_opt_path -> player_opt.pt (if given)
+          7. tmp_muon_opt_path -> muon_opt.pt (if given)
         """
         os.makedirs(self.models_dir, exist_ok=True)
         e = int(epoch)
         if e > 0 and e % 50 == 0 and os.path.exists(self.backup_model):
             _atomic_copy(self.backup_model, self.run_minus5_model)
-        if e > 0 and e % 10 == 0 and os.path.exists(self.player_model):
-            _atomic_copy(self.player_model, self.end_of_last_run_model)
-        if os.path.exists(self.player_model):
-            _atomic_copy(self.player_model, self.backup_model)
-        os.replace(tmp_model_path, self.player_model)
+        if e > 0 and e % 10 == 0 and os.path.exists(self.trainer_model):
+            _atomic_copy(self.trainer_model, self.end_of_last_run_model)
+        if os.path.exists(self.trainer_model):
+            _atomic_copy(self.trainer_model, self.backup_model)
+        os.replace(tmp_trainer_path, self.trainer_model)
+        if tmp_player_path and os.path.exists(tmp_player_path):
+            os.replace(tmp_player_path, self.player_model)
         if tmp_opt_path and os.path.exists(tmp_opt_path):
             os.replace(tmp_opt_path, self.player_opt)
+        if tmp_muon_opt_path and os.path.exists(tmp_muon_opt_path):
+            os.replace(tmp_muon_opt_path, self.muon_opt)

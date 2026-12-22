@@ -66,45 +66,44 @@ underperforms, try something else.
      `config.py`. Not started: rescore cleanup, SFServer, analyze-pkl
      retirement, runner commands, mandatory adjudication.
 9. **Data migration.**
-   - New layout, one folder per model lineage (December starts a new one):
+   - New layout, one folder per model lineage (`src/chessbot/layout.py`,
+     `LineageLayout`):
      ```
      selfplay_dir/<lineage>/
          config.yaml        one per lineage
-         runs/run1, run2, ...
+         runs/run0, run1, ...
+         game_indices/game_index_run0.json, ...
+         analysis/df_run0.parquet, ...
          models/
          csv/
-         buffers            one live + replay set, spanning runs
+         buffers/primary|replay|last_chance|historic_val
+         staging/raw_games|analysis_staging
          ...
      ```
-   - A run is 10 epochs: `run = epoch // 10 + 1`. Writers roll to the next
-     `runN` folder on their own at the boundary. A bad run can be dropped
-     whole.
-   - Models: 5 files plus 1 optimizer checkpoint (for `player` only; a
-     rollback to any other model restarts the optimizer).
-     - `pretrain`: the model at pretraining exit, fixed.
-     - `player`: current.
-     - `backup`: the player before the last retrain.
-     - `end_of_last_run`: the player at the last run boundary.
-     - `run_minus5`: refreshed every 5 runs.
-     - After pretraining, all 5 start as the pretrain model.
-   - After a successful retrain, in this order:
-     1. `epoch % 50 == 0`: old `backup` -> `run_minus5`
-     2. `epoch % 10 == 0`: old `player` -> `end_of_last_run`
-     3. old `player` -> `backup`
-     4. new model (`.tmp`) -> `player`
-     - `backup` and `end_of_last_run` share weights for one epoch after each
-       run boundary. Accepted.
-   - Paths: `init_paths` and the path logic in `config.py` go away, replaced
-     by one layout helper used by every entry point.
-   - Game ids stay UUIDs. Game pkls move to zstd (or whatever times fastest).
-   - Old runs migrate by hand: `selfplayN` -> `runN`, some kept as test runs.
-   - Historic shards are rebuilt from old games (new sample format, MCH) at
-     the current historic location; the old set is deleted.
-   - Open: scored-game store, game log retention.
-   - **PARTIAL (2026-12-15).** The `m137_4g10t_d256s` lineage folder exists
-     (`config.yaml`, `runs/run1`, `models/`, `csv/`, `buffers/primary|replay`,
-     `pretrain/`). The layout helper, model rotation and run rolling are not
-     built; `init_paths` is still in `config.py`.
+   - A run is 10 epochs: `run_for_epoch(epoch)` starts at `run0` (epochs 0..10,
+     then `(epoch - 1) // 10` for 11+). Writers roll to the next `runN` folder
+     on their own at the boundary. A bad run can be dropped whole.
+   - Models (`models/`):
+     - `pretrain.pt`: the model at pretraining exit, fixed.
+     - `trainer.pt`: live Muon+AdamW stepped trainer weights.
+     - `player.pt` + `swa_state.pt`: single live SWA player dragger (2.05M
+       sample window).
+     - `player_opt.pt`, `muon_opt.pt`, `wd_state.json`: optimizer & WD
+       hysteresis state for `trainer.pt`.
+     - `backup.pt`, `end_of_last_run.pt`, `run_minus5.pt`: trainer backups
+       rotated from `trainer.pt` on each retrain (`epoch % 50 == 0` rotates
+       `backup` to `run_minus5`; `epoch % 10 == 0` copies `trainer` to
+       `end_of_last_run`; old `trainer` rotates to `backup`).
+   - Paths: `init_paths` removed from `config.py`; `LineageLayout` owns all
+     paths.
+   - Game ids stay UUIDs; game logs use `.pkl.zst`, move-level SF analysis
+     uses per-run `analysis/df_runN.parquet` (merged async from
+     `staging/analysis_staging/` every 100 chunks).
+   - **DONE (2026-12-21).** `LineageLayout`, trainer-only backup rotation,
+     per-run `game_index_runN.json` and `analysis/df_runN.parquet`, and full
+     backfill of all 6 legacy families (`16m_precond`, `16m_xc0hK6`,
+     `20m_wdl3`, `18m_6c4t`, `18m_10c6t`, `m137_8c8t` — 2.01M games, 222M
+     analyzed moves) are complete.
 10. **pyfastchess.**
     - MCH + |Q| triggers mate scouts. Start from rough estimates, tune in
       selfplay.

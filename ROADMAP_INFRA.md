@@ -67,6 +67,15 @@ the last. Two parts:
 - Other entry points that read path fields (retrain worker, scripts, review
   tools) call the same helper. Size this with a grep first.
 
+### Key cleanup
+- Dead keys still in `config.py`: `lc0_distill_batch_size`,
+  `use_material_diff` (check C++ first), `checkin_break`.
+- About 30 keys reach C++ through `SEARCH_FIELDS`. Keep one list, C++'s
+  `SEARCH_PARAMS` (`mcts.hpp`), as the source of truth.
+- Off-by-default knobs to cut or move to experimental:
+  `value_bootstrap_at_sample` if unused. Sharp, contempt and `dynamic_mbs`
+  are live.
+
 ## SFServer: DONE (2026-12-20)
 
 Unified priority Stockfish server (`sf_server.py`), replacing per-looper SF
@@ -161,22 +170,21 @@ tracked sets and a tightening held-out threshold.
 
 ### Data layout: one folder per lineage
 
-**PARTIAL (2026-12-15).** The `m137_4g10t_d256s` lineage folder exists; the
-code follow-ups below are not done.
-- Replace one top-level folder per run with one per model lineage,
-  organized by data type (configs, models, csvs, pkls, buffers, gamelogs
-  per run).
-- Follow-ups: `Config.init_paths`, `init_new_run.py --iterate`,
-  `previous_run_tag` lookups, progress-csv carryover, `game_index`,
-  playxerces' `XERCES_RUN_CONFIG`.
+**DONE (2026-12-21).** `LineageLayout` (`src/chessbot/layout.py`) owns all
+lineage paths (`runs/runN/`, `game_indices/game_index_runN.json`,
+`analysis/df_runN.parquet`, `models/`, `csv/`, `buffers/`, `staging/`).
+`Config.init_paths` is removed, and all 6 legacy families (40 old folders,
+2.01M games, 222M analyzed moves) have been migrated and verified.
 
 ### Faster, lighter selfplay analysis
-- The analysis needs `analyze_results_combined.pkl` rebuilt from
-  `analysis_staging/` first: slow, hard on RAM, won't scale.
-- First find what still reads the combined pickle; then read only the
-  columns and games needed, incrementally.
-- Plan: parquet under `chessbot_data/scored_games/<run_tag>/<scenario>/`,
-  plain folder names (no hive `=`), `scenario` also stored as a column.
+
+**DONE (2026-12-21).** Replaced monolithic `analyze_results_combined.pkl` with
+per-run Parquet files (`analysis/df_runN.parquet`) merged asynchronously from
+`staging/analysis_staging/` every 100 chunks (downcast to `float32`/`int32`,
+only touched runs rewritten). `load_analysis_df(run_dir, run_num=...,
+columns=...)` in `review.py` supports single-run, full-lineage, and columnar
+reads (with legacy fallback), used by `rescore.init_analyzer`, `explore.py`,
+and `explore_new_layout.py`.
   - `per_ply`: per-ply SF analysis only (CPL, TSL, KL, ...). No policy or
     visits; those stay in `game_logs` for the rare review.
   - `per_game_summary`: one row per game, index fields plus the per-game
@@ -213,6 +221,63 @@ code follow-ups below are not done.
   `scripts/run_validation_only.py`, `scripts/bench/speedtest/bench.py`).
 - **cp1252 safety**: replace the non-ASCII `+-` glyph in
   `pretrain_v2_wsd_swa_experiment.py:1305` print.
+
+## Regression net
+
+- CPU-only golden tests before refactoring rescore and the runner: a few
+  saved game logs -> expected training samples, lean records and index
+  rows. Without them a rewrite can silently change the training data.
+  pyfastchess has CPU tests; chessbot has none of this kind.
+- Retrain check: a shared trainer must reproduce the current retrain loss on
+  a fixed shard.
+
+## Code structure
+
+- **One trainer module** for pretrain (`scripts/train/pretrain_v2.py`) and
+  retrain (`train_pytorch.py`). They duplicate checkpoint load, LR
+  schedules and densify helpers.
+- **Split `rescore.py`**: SF analysis client, targets + admission, game
+  finalize + records, reports.
+- **`RecordKeeper`** moves out of `review.py` into a telemetry module next to
+  `console.py`; `review.py` keeps only the viewer.
+- **`selfplay_runner.py`**: commands in their own module with one state
+  table (held, retraining, validating), so each command's behavior is
+  explicit per state. Fleet/holds and the retrain handoff become separate
+  pieces.
+- **`model.py`**: fold `build_pt_m137_franken` into the expandy builder as a
+  width option instead of a second copy.
+- **`mcts.cpp`**: split into selection/backup, controller features and
+  introspection.
+- **`utils.py`** (grab bag): spread into the modules that use it.
+- **Dedupe**: `random_init` and `short_fen`; the mate helpers and the
+  WDL/score conversions split between `utils.py` and `rescore.py` go into
+  one small scoring module. `combine_analysis_staging` (rescore and
+  review) goes away with the scored-game store.
+- **Prod vs experimental** (not decided): production = core + ctrl + sticky
+  bounds/scout + sharp + contempt; `experimentation/` and the `sampleable`
+  sweep machinery are the experimental side. Either two builds, or one
+  build with experimental features in clearly marked modules and flags
+  that prod config never sets.
+
+## Dead code
+
+- `utils.py` analysis helpers and the `review.py` SF analysis helpers whose
+  only callers are archived scripts.
+- `review.py`: the Qmm column (always blank) and the `vscale_gate_q` check
+  that prints a stale note on every new log.
+- pyfastchess: encoders other than the live ones (`stacked_planes`,
+  `encode_64_tokens`, the list version of `raw_cache_bulk_insert`, the 1858
+  debug mask; check callers first, the lc0 teacher needs lc0 planes) and
+  the bench/emulate functions in `mcts.cpp`.
+- `StockfishThread` in `looper.py`: the fallback when no SFServer link
+  exists.
+- `FALLBACK_ARCH` in `train_pytorch.py`.
+
+## Docs
+
+- One short `ARCHITECTURE.md` replacing `docs/`: the process diagram, data
+  flow game -> rescore -> shard -> retrain, and file roles.
+- A module docstring at the top of each rewritten file.
 
 ## Decided against (for now)
 

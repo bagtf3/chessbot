@@ -333,8 +333,8 @@ def plot_validation_with_elo(df_val, val_df, VAL_WINDOW, min_depth=8):
     """
     
     # first filter via min depth
-    val_df_sorted = val_df.sort_values("ts").reset_index(drop=True).copy()
-    val_df_sorted = val_df_sorted.query("depth >= @min_depth")
+    val_df_sorted = val_df.sort_values("ts").reset_index(drop=True)
+    val_df_sorted = val_df_sorted.query("depth >= @min_depth").copy()
     
     # sort games by timestamp and use integer index for x-axis
     d = df_val.sort_values("ts").reset_index(drop=True).copy()
@@ -411,3 +411,114 @@ def plot_validation_with_elo(df_val, val_df, VAL_WINDOW, min_depth=8):
 
     plt.title("CPL (left), BMR (middle-right), Model ELO (far-right)")
     plt.tight_layout()
+
+
+def plot_all_time_validation(df_val, val_df, window=None, min_depth=8):
+    """All-time paired validation across every lineage: CPL (left), BMR
+    (mid-right), Model ELO (far-right), SF depth bands, and vertical
+    lineage + date markers whenever a new run_tag begins."""
+    from datetime import datetime
+
+    val_sorted = val_df.sort_values("ts").reset_index(drop=True)
+    val_sorted = val_sorted.query("depth >= @min_depth").copy()
+    d = df_val.sort_values("ts").reset_index(drop=True).copy()
+    x = np.arange(len(d))
+
+    if window is None:
+        window = min(512, max(32, int(len(d) * 0.04 // 10 * 10)))
+
+    cpl_s = weight_moving_avg(d, "overall_cpl", window)
+    bmr_s = weight_moving_avg(d, "overall_best_move_rate", window)
+
+    elo_win = min(15, max(3, int(len(val_sorted) * 0.08) + 1))
+    val_sorted["elo_rm"] = val_sorted["model_elo"].rolling(
+        elo_win, center=True, min_periods=1
+    ).mean()
+
+    idxs = np.searchsorted(
+        d["ts"].values, val_sorted["ts"].values, side="left"
+    )
+    idxs = np.clip(idxs, 0, len(d) - 1)
+
+    fig, ax_l = plt.subplots(figsize=(14, 6.5))
+    draw_depth_bands(ax_l, idxs, val_sorted["depth"].values, len(d))
+
+    # Lineage transition markers (first game of each contiguous run_tag span)
+    tags = d["run_tag"].astype(str).values
+    starts = [0] + [i for i in range(1, len(tags)) if tags[i] != tags[i - 1]]
+    seen_tags = set()
+    marker_idx = 0
+    for si in starts:
+        tag = tags[si]
+        if tag in seen_tags:
+            continue
+        seen_tags.add(tag)
+        dt_str = datetime.fromtimestamp(float(d["ts"].iloc[si])).strftime(
+            "%m/%d"
+        )
+        ax_l.axvline(si, color="0.2", ls=":", lw=1.3, alpha=0.85, zorder=4)
+        y_frac = 0.03 + 0.065 * (marker_idx % 2)
+        ax_l.annotate(
+            f" {tag} ({dt_str})",
+            (si, y_frac),
+            xycoords=("data", "axes fraction"),
+            ha="left", va="bottom", fontsize=8, fontweight="bold",
+            color="0.15",
+            bbox=dict(
+                boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.75
+            ),
+            zorder=5,
+        )
+        marker_idx += 1
+
+    ax_l.plot(
+        x, d["overall_cpl"].values, color="tab:blue", alpha=0.18,
+        linewidth=0.8, zorder=2,
+    )
+    l1, = ax_l.plot(
+        x, cpl_s.values, color="tab:blue", linewidth=2, zorder=3,
+        label=f"CPL (ma{window})",
+    )
+    ax_l.set_xlabel("Paired Validation Game # (sorted by timestamp)")
+    ax_l.set_ylabel("Overall CPL", color="tab:blue")
+    ax_l.tick_params(axis="y", labelcolor="tab:blue")
+    ax_l.grid(True, alpha=0.3)
+    ax_l.set_xlim(0, len(d))
+
+    ax_r = ax_l.twinx()
+    ax_r.plot(
+        x, d["overall_best_move_rate"].values, color="tab:orange",
+        alpha=0.18, linewidth=0.8,
+    )
+    l2, = ax_r.plot(
+        x, bmr_s.values, color="tab:orange", linewidth=2,
+        label=f"BMR (ma{window})",
+    )
+    ax_r.set_ylabel("Overall Best Move Rate", color="tab:orange")
+    ax_r.tick_params(axis="y", labelcolor="tab:orange")
+
+    ax3 = ax_l.twinx()
+    ax3.spines["right"].set_position(("axes", 1.09))
+    ax3.plot(
+        idxs, val_sorted["model_elo"].values, color="green",
+        alpha=0.35, linewidth=1, marker="o", markersize=2.5,
+    )
+    l3, = ax3.plot(
+        idxs, val_sorted["elo_rm"].values, color="green",
+        linewidth=2.2, label=f"Model ELO (ma{elo_win})",
+    )
+    ax3.set_ylabel("Model ELO", color="green")
+    ax3.tick_params(axis="y", labelcolor="green")
+
+    lines = [l1, l2, l3]
+    labels = [line.get_label() for line in lines]
+    fig.suptitle(
+        f"All-Time Validation ({len(d):,} games, {len(val_sorted)} batches)",
+        y=0.985,
+    )
+    fig.legend(
+        lines, labels, loc="upper center", bbox_to_anchor=(0.5, 0.945),
+        ncol=3, frameon=False, fontsize=9,
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.91])
+    plt.show()

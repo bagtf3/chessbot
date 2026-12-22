@@ -767,6 +767,9 @@ class SelfPlayRunner:
                 or self.controls.stop.is_set()
                 or self.controls.no_new_games.is_set()):
             return False
+        if (self.is_quick_val and self.quick_val_started
+                and self.game_q is not None and self.game_q.empty()):
+            return False
         return not self.epoch_budget_reached()
 
     def maybe_respawn_workers(self):

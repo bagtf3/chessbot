@@ -84,13 +84,13 @@ def position_boards(pos):
     return fb, cb
 
 
-def start_server(ctx, cfg, n_slots, n_threads):
-    """One xc0 inference server on the run's current engine, with n_slots
-    worker slots. Mirrors SelfplayRunner.start_xc0_server."""
-    from chessbot.infer_ort_trt import selfplay_trt_paths
+def start_server(ctx, onnx_path, cfg, n_slots, n_threads):
+    """One xc0 inference server on onnx_path, its TRT engine cached beside
+    it, with n_slots worker slots. Mirrors SelfplayRunner.start_xc0_server."""
     from chessbot.infer_server import server_main
 
-    trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
+    trt_dir = os.path.dirname(onnx_path)
+    model_name = os.path.splitext(os.path.basename(onnx_path))[0]
     load = {"cmd": "load", "onnx": onnx_path, "model_name": model_name,
             "trt_dir": trt_dir}
     reqs = [ctx.Pipe(duplex=False) for _ in range(n_slots)]

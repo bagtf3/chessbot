@@ -1,29 +1,18 @@
 """Search-controller training-data collector.
 
 One corpus position is one trajectory: one tree, searched without noise
-under the standard search params, with every check-in recorded from the
-first one (see search_controller_model.md for the feature vectors).
+under the elo_test-style search and controller params, with every check-in
+recorded in the compiled v3 feature layout (see search_controller_model.md).
 
-Each budget stage gets an xc0 reference move:
-- locked at the first check-in past min_decision where the leader's visit
-  lead over the runner-up exceeds the visits left to the stage ceiling
-  (no other move can catch it), else
-- the most-visited move at the stage ceiling.
-
-The search pauses at that check-in until the SF teacher has judged the
-reference. Approved: one continuation draw (stop here, run to the ceiling,
-or stop at a random intermediate check-in), then the trajectory ends.
-Disapproved: the stage is frozen, the search runs to its ceiling, the
-ceiling doubles (clamped to the cap: global_cap, or its stratum's cap in strata)
-and the same tree carries on.
-
-After the search ends the tree is released; the trajectory waits off the
-GPU for the teacher evals of every check-in's most-visited move, then
-becomes one record with two per-check-in targets:
-- stability: the move is in its stage's xc0 equivalence set;
-- quality: the move is SF-equivalent to the teacher's best.
+Each search stops the way live selfplay does: the loaded controller (e.g.
+the 59-feature model) plus the sims schedule, rebuilds, and extensions.
+Once the search finishes, the tree is released and one restricted MultiPV
+Stockfish search scores the baseline, every check-in leader, and the final
+leader, producing two per-check-in targets:
+- stability: the check-in leader is in xc0's equivalence set (visits within
+  5%, Q within 0.02) of the final leader;
+- quality: the check-in leader is SF-equivalent to SF's best.
 """
-import hashlib
 import itertools
 import json
 import multiprocessing as mp
@@ -44,25 +33,33 @@ import numpy as np
 import pandas as pd
 import yaml
 from pyfastchess import (
-    BOARD_FEATURE_NAMES, CHECK_IN_FEATURE_NAMES, NN_FEATURE_NAMES,
-    MCTSForest, raw_cache_bulk_insert_np)
+    BOARD_FEATURE_NAMES, CHECK_IN_FEATURE_NAMES, CTRL_FEATURE_VERSION,
+    NN_FEATURE_NAMES, MCTSForest, load_search_controller,
+    raw_cache_bulk_insert_np)
 
-from chessbot import SF_LOC
+from chessbot import CTRL_MODEL, SF_LOC
 from chessbot.config import Config
+from chessbot.ctrl_data import (
+    EXPERT_RULE, SCHEMA_VERSION, XC0_EQUIV_RULE, Output, build_targets,
+    expert_set, iter_shard, read_shard_ids, restricted_infos, shard_paths,
+    xc0_equiv_set)
 from chessbot.effort_scale import bin_key
 from chessbot.experimentation.corpus import CORPUS_DIR
 from chessbot.experimentation.runner import (
     SfEval, Unpickler, is_equiv, position_boards, sf_eval_from_score,
     start_server)
-from chessbot.mcts_utils import MCTSTree, micro_batch_for
+from chessbot.mcts_utils import PROVEN_STOPS, MCTSTree, micro_batch_for
 from chessbot.utils import compact_count, compact_span
 
-SCHEMA_VERSION = 1
-FEATURE_VERSION = "context48-v1/checkin64-v2"
-CONTINUATION_POLICY = "v1"
-XC0_EQUIV_RULE = "v1"
-EXPERT_RULE = "v1"
+FEATURE_VERSION = CTRL_FEATURE_VERSION
+CONTINUATION_POLICY = "none"
 COLLECTIONS_DIR = r"D:\Data\chessbot_data\experiments\collections"
+# every collection's search params, over Config defaults
+SEARCH_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "ctrl_search.yaml")
+# collection yaml keys outside DEFAULTS; model is a dir holding model.json
+# (onnx file name and encoding_type) beside the onnx and its TRT engine cache
+RUN_KEYS = ("name", "model", "corpus", "resume")
 # deepest SF eval per (full FEN, move) across every collection
 SF_CACHE = os.path.join(COLLECTIONS_DIR, "sf_cache.pkl")
 POS_FIELDS = ["init_fen", "uci_path", "fen", "short_fen", "best_move",
@@ -73,20 +70,13 @@ STATUS_EVERY = 100
 
 DEFAULTS = {
     "check_every": 100,
-    "initial_budget": None,        # None: the ply's scheduled sims ceiling
-    # this share of trajectories, drawn per trajectory, starts at short_budget
-    # instead; stages past it double as usual
-    "short_budget": None,
-    "short_budget_frac": 0.0,
-    # corpus stratum -> how its positions search: budget (starting ceiling,
-    # over the two above) and cap (over global_cap); any other key is a search
-    # param set on its trees, over the run config's
-    "strata": {},
-    "min_decision_visits": None,   # None: the run config's ctrl_min_stop
-    "global_cap": 16000,
+    # how the corpus picked its positions: close, random or hard; rows from the
+    # corpus "random" stratum are tagged random regardless
+    "position_selection": None,
+    "limit": None,                 # sample this many corpus positions
     # SF depth per worker, steered by its eval backlog with hysteresis:
     # over high -> min; over mid -> at most min + 1; under mid -> at least
-    # min + 1; under low -> max (min + 2). New trajectories take the depth
+    # min + 1; under low -> max. New trajectories take the depth
     # current when they start.
     "teacher_depth": 17,
     "teacher_depth_min": 16,
@@ -95,58 +85,20 @@ DEFAULTS = {
     "teacher_backlog_mid": 50,
     "teacher_backlog_high": 100,
     "sf_engines": 2,               # SF engines per worker
-    "sf_hash": 512,                # MB per engine, over the run config's
+    "sf_hash": 512,                # MB per engine
     # corpus rows' own SF evals at this depth or deeper seed the teacher
     "corpus_eval_min_depth": 17,
-    "continuation": {"full": 0.25, "stop": 0.5, "random": 0.25},
     "xc0_equiv_visits": 0.05,      # share of the winner's visits
     "xc0_equiv_q": 0.02,
     "xc0_equiv_window": 3,         # check-ins whose leaders are candidates
     "shard_size": 5000,
     "max_live": 256,               # searching trajectories per worker
-    "max_trees": None,             # searching + judging; None: 2 * max_live
+    "max_trees": None,             # searching trees cap; None: 2 * max_live
     "chunk_size": 64,
     "n_workers": 3,
     "server_threads": 2,
     "seed": 1,
-    # search params set over the run config's
-    "fpu_reduction": 0.2,
-    "qema_span": 160,
-    "qdelta_span": 160,
 }
-SEARCH_OVERRIDES = ("fpu_reduction", "qema_span", "qdelta_span")
-
-
-def dominance(visits, root_n, ceiling, min_decision):
-    """Exact visit-dominance test over every legal root child.
-
-    visits: N per child in deterministic order, most visited first, ties in
-    the tree's child order. Locked when root_n > min_decision and the leader
-    leads the runner-up by more than the visits left to the ceiling: each
-    later descent adds one visit to one child, so nothing can catch it."""
-    leader_n = visits[0]
-    runner_up_n = visits[1] if len(visits) > 1 else 0
-    gap = leader_n - runner_up_n
-    remaining = ceiling - root_n
-    eligible = root_n > min_decision
-    return {"eligible": eligible, "locked": eligible and gap > remaining,
-            "root_n": root_n, "ceiling": ceiling, "leader_n": leader_n,
-            "runner_up_n": runner_up_n, "gap": gap, "remaining": remaining}
-
-
-def xc0_equiv_set(winner, recent_leaders, stats, visits_frac, q_tol):
-    """The winner plus any recent leader within visits_frac of the winner's
-    visits and q_tol STM-POV Q of it. stats: uci -> (N, n_done, q_stm)."""
-    out = [winner]
-    wn, wd, wq = stats[winner]
-    for m in dict.fromkeys(recent_leaders):
-        if m == winner or m not in stats:
-            continue
-        n, d, q = stats[m]
-        if (d > 0 and wd > 0 and abs(n - wn) <= visits_frac * wn
-                and abs(q - wq) <= q_tol):
-            out.append(m)
-    return out
 
 
 def next_teacher_depth(depth, backlog, coll):
@@ -162,60 +114,6 @@ def next_teacher_depth(depth, backlog, coll):
     if backlog < coll["teacher_backlog_mid"]:
         return max(depth, mid)
     return depth
-
-
-def trajectory_rng(seed, trajectory_id):
-    """Per-trajectory RNG from the collection seed and the trajectory ID."""
-    digest = hashlib.blake2b(f"{seed}:{trajectory_id}".encode(), digest_size=8).digest()
-    return np.random.default_rng(int.from_bytes(digest, "little"))
-
-
-def sample_continuation(rng, intervals_left, probs):
-    """(drawn, effective, intervals): drawn is the branch the draw picked,
-    effective the one carried out, intervals how many check-in intervals
-    past the approval check-in the search runs.
-
-    random picks uniformly among strictly intermediate endpoints, 1 to
-    intervals_left - 1. With none (intervals_left 1) it falls to stop or
-    full with equal odds; at the ceiling (intervals_left 0) every branch
-    stops there. Both numbers are always drawn, so the draw sequence never
-    depends on the branch."""
-    u, v = rng.random(), rng.random()
-    drawn = ("full" if u < probs["full"]
-             else "stop" if u < probs["full"] + probs["stop"] else "random")
-    if intervals_left == 0:
-        return drawn, "stop", 0
-    effective = drawn
-    if drawn == "random":
-        if intervals_left >= 2:
-            return drawn, "random", 1 + int(v * (intervals_left - 1))
-        effective = "stop" if v < 0.5 else "full"
-    return drawn, effective, (0 if effective == "stop" else intervals_left)
-
-
-def expert_set(baseline, evals):
-    """Moves SF-equivalent to the teacher's best. baseline: (uci, SfEval)
-    from an unrestricted search; evals: uci -> SfEval, each searched
-    restricted to that move. The baseline move itself always counts."""
-    best_uci, best_ev = baseline
-    return {m for m, ev in evals.items() if m == best_uci or is_equiv(best_ev, ev)}
-
-
-def build_targets(moves, stage_ids, stage_sets, expert, judged):
-    """targets[T, 2] and target_valid[T, 2]: column 0 stability (the move
-    is in its stage's xc0 set), column 1 quality (the move is in the expert
-    set). Quality is valid only for moves the teacher judged."""
-    t = len(moves)
-    targets = np.zeros((t, 2), np.float32)
-    valid = np.zeros((t, 2), bool)
-    for i, (m, s) in enumerate(zip(moves, stage_ids)):
-        if stage_sets[s] is not None:
-            targets[i, 0] = m in stage_sets[s]
-            valid[i, 0] = True
-        if m in judged:
-            targets[i, 1] = m in expert
-            valid[i, 1] = True
-    return targets, valid
 
 
 def eval_depth(val):
@@ -441,24 +339,15 @@ class Teacher:
             self.res_q.put(((key, None, depth), self.search(eng, board, None, depth)))
         ucis = sorted(m for m in moves
                       if m is not None and self.lookup(key, m, depth) is None)
-        if len(ucis) > 1:
-            infos = eng.analyse(board, chess.engine.Limit(depth=depth),
-                                multipv=len(ucis),
-                                root_moves=[chess.Move.from_uci(m) for m in ucis])
-            for info in infos:
-                uci = info["pv"][0].uci() if info.get("pv") else None
-                if uci in ucis and "score" in info:
-                    self.res_q.put(((key, uci, depth),
-                                    sf_eval_from_score(info["score"], depth)))
-                    ucis.remove(uci)
-        for uci in ucis:
-            self.res_q.put(((key, uci, depth), self.search(eng, board, uci, depth)))
+        infos = restricted_infos(eng, board, ucis, chess.engine.Limit(depth=depth))
+        for uci, info in infos.items():
+            self.res_q.put(((key, uci, depth), sf_eval_from_score(info["score"], depth)))
 
 
 class Trajectory:
-    """One position's search, from its first check-in to its end, and the
-    teacher evals that label it. state: searching -> (judging <-> searching)
-    -> labelling -> finished."""
+    """One position's search under live controller + sims schedule, from its
+    first check-in to its stop, followed by one restricted MultiPV SF bundle
+    for quality labels. state: searching -> labelling -> finished."""
 
     def __init__(self, spec, cfg, coll, teacher, forest, depth=None):
         self.spec = spec
@@ -475,22 +364,14 @@ class Trajectory:
         self.fb, self.cb = position_boards(pos)
 
         self.tree = MCTSTree(self.fb.clone(), cfg)
-        mp_ = self.tree.move_params()
-        ceiling = coll["initial_budget"] or mp_["sims_max"]
-        # its own draw, so the continuation draws stay as they were
-        if (coll["short_budget"] and trajectory_rng(f"{coll['seed']}:budget", self.tid)
-                .random() < coll["short_budget_frac"]):
-            ceiling = coll["short_budget"]
-        stratum = dict(coll["strata"].get(pos.get("stratum"), {}))
-        ceiling = stratum.pop("budget", ceiling)
-        ceiling = -(-int(ceiling) // self.interval) * self.interval
-        self.cap = stratum.pop("cap", coll["global_cap"])
-        self.ceiling = min(ceiling, self.cap)
-        self.min_decision = coll["min_decision_visits"] or self.cfg.ctrl_min_stop
+        scale = float(self.tree.effort_lut.get(spec["effort_bin"], 1.0))
+        mp_ = self.tree.move_params(scale)
+        self.min_decision = mp_["ctrl_min_stop"]
+        self.ceiling = mp_["sims_max"]
+        self.initial_ceiling = self.ceiling
         self.c_puct = mp_["c_puct"]
-        self.search_params = stratum
-        self.tree.set_params(sims_max=self.ceiling,
-                             **self.search_params)
+        self.tree.set_params(**mp_, checkin_break=True,
+                             ctrl_record=bool(cfg.ctrl_enable))
         self.tree.reset_early_stop()
         forest.add_tree(self.tree)
 
@@ -498,26 +379,42 @@ class Trajectory:
         # cached or corpus baseline is used as is
         self.depth = depth or coll["teacher_depth"]
         teacher.seed_corpus(self.key, pos, coll["corpus_eval_min_depth"])
-        self.rng = trajectory_rng(coll["seed"], self.tid)
         self.moves = sorted(self.fb.legal_moves())
         self.col = {m: i for i, m in enumerate(self.moves)}
 
         self.state = "searching"
         self.boundary = self.interval
         self.context = None
+        self.snaps = {}
         self.rows = []
-        self.stages = [self.new_stage(0)]
+        self.stages = [{"stage_id": 0, "start_sims": self.interval,
+                        "ceiling": self.initial_ceiling, "reference": None,
+                        "approved": None, "expert": None}]
         self.continuation = None
         self.end_reason = None
-        teacher.request(self.key, self.cb, None, self.depth, urgent=True)
-
-    def new_stage(self, start):
-        return {"stage_id": len(getattr(self, "stages", [])), "start_sims": start + self.interval,
-                "ceiling": self.ceiling, "reference": None, "approved": None,
-                "expert": None}
 
     def root_n(self):
         return int(self.tree.root().N)
+
+    def snapshot_children(self, root_n):
+        """Record per-move visit/Q arrays at root_n without touching C++'s
+        controller check-in state (features come from get_ctrl_record)."""
+        root = self.tree.root()
+        details = self.tree.root_child_details()
+        flip = 1.0 if self.fb.white_to_move() else -1.0
+        n_arr = np.zeros(len(self.moves), np.int32)
+        d_arr = np.zeros(len(self.moves), np.int32)
+        q_arr = np.zeros(len(self.moves), np.float32)
+        for cd in details:
+            i = self.col[cd.uci]
+            n_arr[i], d_arr[i], q_arr[i] = cd.N, cd.n_done, flip * cd.Q
+        self.snaps[root_n] = {
+            "n_done": int(root.n_done),
+            "move": details[0].uci,
+            "child_n": n_arr,
+            "child_n_done": d_arr,
+            "child_q": q_arr,
+        }
 
     def step(self, max_new):
         """One bounded collect: never past the next check-in boundary, so
@@ -529,111 +426,105 @@ class Trajectory:
         a = max(1, min(max_new, left))
         res = self.tree.collect_many_leaves(a, left - a + 1)
         n = self.root_n()
+        stop_reason = self.tree.es_stop_reason
+        if stop_reason == "rebuild":
+            # Drop pre-rebuild check-ins: C++ rebuild_root() also clears its
+            # ctrl_record rows, keeping root_visits strictly monotonic.
+            self.tree.rebuild_root()
+            self.boundary = self.interval
+            self.snaps.clear()
+            return res
         if n > self.boundary:
             raise RuntimeError(f"[collect] {self.tid}: root N {n} passed check-in "
                                f"{self.boundary}")
         if n == self.boundary:
-            self.on_checkin(n)
+            self.snapshot_children(n)
+            self.boundary += self.interval
+        sims_max = int(self.tree.get_params("sims_max")["sims_max"])
+        if stop_reason or n >= sims_max:
+            self.finish_search(stop_reason or "ceiling", n)
         return res
 
-    def on_checkin(self, root_n):
-        stage = self.stages[-1]
-        feats = np.asarray(self.tree.search_check_in_features(), np.float32)
+    def finish_search(self, reason, root_n):
         root = self.tree.root()
-        if self.context is None:
-            self.context = np.asarray(self.tree.search_context_features(), np.float32)
+        # a proven mate is set aside unlabelled in skipped_w<id>.jsonl
+        if reason in PROVEN_STOPS or (root.lo == root.hi and root.lo != 0):
+            self.end_reason = reason
+            self.final_sims = root_n
+            self.forest.pop_tree(self.tree)
+            self.tree = None
+            self.state = "skipped"
+            return
         details = self.tree.root_child_details()
-        flip = 1.0 if self.fb.white_to_move() else -1.0
-        n_arr = np.zeros(len(self.moves), np.int32)
-        d_arr = np.zeros(len(self.moves), np.int32)
-        q_arr = np.zeros(len(self.moves), np.float32)
-        for cd in details:
-            i = self.col[cd.uci]
-            n_arr[i], d_arr[i], q_arr[i] = cd.N, cd.n_done, flip * cd.Q
-        leader = details[0].uci
-        self.rows.append({"features": feats, "root_n": root_n,
-                          "n_done": int(root.n_done), "move": leader,
-                          "stage_id": stage["stage_id"], "child_n": n_arr,
-                          "child_n_done": d_arr, "child_q": q_arr})
-        self.teacher.request(self.key, self.cb, leader, self.depth)
-        self.boundary += self.interval
-
-        if stage["reference"] is None:
-            proof = dominance([cd.N for cd in details], root_n, stage["ceiling"],
-                              self.min_decision)
-            if proof["locked"] or root_n >= stage["ceiling"]:
-                self.decide(stage, details, proof, root_n)
-                return
-        elif stage["approved"]:
-            if root_n >= self.continuation["endpoint"]:
-                self.end_search("approved")
-        elif root_n >= stage["ceiling"]:
-            self.extend()
-
-    def decide(self, stage, details, proof, root_n):
         winner = details[0].uci
+        # Pull exact features/context/leaders seen by the C++ controller so we
+        # never double-advance C++'s check-in state.
+        ctrl_rec = self.tree.get_ctrl_record() if self.cfg.ctrl_enable else None
+        if ctrl_rec is not None and len(ctrl_rec["root_n"]) > 0:
+            self.context = np.asarray(ctrl_rec["context"], np.float32)
+            feats = np.asarray(ctrl_rec["features"], np.float32)
+            for i, rn in enumerate(ctrl_rec["root_n"]):
+                rn_int = int(rn)
+                snap = self.snaps.get(rn_int)
+                if snap is None:
+                    self.snapshot_children(rn_int)
+                    snap = self.snaps[rn_int]
+                leader = ctrl_rec["leader"][i] or snap["move"]
+                self.rows.append({
+                    "features": feats[i],
+                    "root_n": rn_int,
+                    "n_done": snap["n_done"],
+                    "move": leader,
+                    "stage_id": 0,
+                    "child_n": snap["child_n"],
+                    "child_n_done": snap["child_n_done"],
+                    "child_q": snap["child_q"],
+                })
+        else:
+            # Stopped before the first 100-sim check-in (e.g. fast proven root)
+            # or ctrl_enable=False: record one check-in directly.
+            self.context = np.asarray(self.tree.search_context_features(), np.float32)
+            feats0 = np.asarray(self.tree.search_check_in_features(), np.float32)
+            if root_n not in self.snaps:
+                self.snapshot_children(root_n)
+            snap = self.snaps[root_n]
+            self.rows.append({
+                "features": feats0,
+                "root_n": root_n,
+                "n_done": snap["n_done"],
+                "move": winner,
+                "stage_id": 0,
+                "child_n": snap["child_n"],
+                "child_n_done": snap["child_n_done"],
+                "child_q": snap["child_q"],
+            })
+
         window = self.coll["xc0_equiv_window"]
         recent = [r["move"] for r in self.rows[-window:]]
         flip = 1.0 if self.fb.white_to_move() else -1.0
         stats = {cd.uci: (cd.N, cd.n_done, flip * cd.Q) for cd in details}
+        stage = self.stages[0]
+        stage["final_ceiling"] = int(self.tree.get_params("sims_max")["sims_max"])
         stage["reference"] = {
             "checkin": len(self.rows) - 1, "sims": root_n,
-            "how": "lock" if proof["locked"] else "ceiling", "winner": winner,
-            "proof": proof, "recent_leaders": recent,
+            "how": reason, "winner": winner,
+            "recent_leaders": recent,
             "children": {m: stats[m] for m in self.moves if m in stats},
             "xc0_set": xc0_equiv_set(winner, recent, stats,
                                      self.coll["xc0_equiv_visits"],
                                      self.coll["xc0_equiv_q"]),
         }
-        self.teacher.request(self.key, self.cb, winner, self.depth, urgent=True)
-        self.state = "judging"
+        # Queue baseline + every check-in leader + final leader into one
+        # restricted MultiPV bundle, then flush and release the tree.
+        self.teacher.request(self.key, self.cb, None, self.depth, urgent=False)
+        for m in sorted({r["move"] for r in self.rows} | {winner}):
+            self.teacher.request(self.key, self.cb, m, self.depth, urgent=False)
+        self.end_search(reason)
 
     def poll(self):
         """Advance on teacher evals that have landed."""
-        if self.state == "judging":
-            self.judge()
         if self.state == "labelling" and self.labels_ready():
             self.state = "finished"
-
-    def judge(self):
-        stage = self.stages[-1]
-        winner = stage["reference"]["winner"]
-        base = self.teacher.baseline(self.key, self.depth)
-        ev = self.teacher.move(self.key, winner, self.depth)
-        if base is None or ev is None:
-            return
-        approved = winner in expert_set(base, {winner: ev})
-        stage["approved"] = approved
-        stage["expert"] = {"depth": self.depth, "baseline_move": base[0],
-                           "baseline": base[1], "winner_eval": ev}
-        root_n = self.root_n()
-        if approved:
-            left = (stage["ceiling"] - root_n) // self.interval
-            drawn, effective, k = sample_continuation(self.rng, left,
-                                                      self.coll["continuation"])
-            self.continuation = {
-                "policy": CONTINUATION_POLICY, "stage_id": stage["stage_id"],
-                "approval_checkin": len(self.rows) - 1, "approval_sims": root_n,
-                "intervals_left": left, "drawn": drawn, "branch": effective,
-                "endpoint": root_n + k * self.interval}
-            if k == 0:
-                self.end_search("approved")
-            else:
-                self.state = "searching"
-        elif root_n >= stage["ceiling"]:
-            self.extend()
-        else:
-            self.state = "searching"
-
-    def extend(self):
-        """Double the ceiling on the same tree, or end at the global cap."""
-        if self.ceiling >= self.cap:
-            self.end_search("global_cap")
-            return
-        self.ceiling = min(2 * self.ceiling, self.cap)
-        self.tree.set_params(sims_max=self.ceiling)
-        self.stages.append(self.new_stage(self.root_n()))
-        self.state = "searching"
 
     def end_search(self, reason):
         self.end_reason = reason
@@ -691,8 +582,7 @@ class Trajectory:
                         "expert_set": sorted(expert)},
             "xc0_equiv_rule": XC0_EQUIV_RULE,
             "search": {"c_puct": self.c_puct, "min_decision": int(self.min_decision),
-                       "initial_ceiling": self.stages[0]["ceiling"],
-                       "stratum_params": self.search_params},
+                       "initial_ceiling": self.initial_ceiling},
             "wall_s": time.time() - self.t0,
         }
 
@@ -703,10 +593,21 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
     so the GPU stays fed while SF catches up. Records go straight to this
     worker's shards; the main process only gets their summaries."""
     from chessbot.infer_server import make_remote_infer
+    if cfg.ctrl_enable and CTRL_MODEL:
+        load_search_controller(CTRL_MODEL)
     infer = make_remote_infer(remote)
     out = Output(out_dir, coll["shard_size"], f"w{wid}")
     macro = cfg.macro_batch
     forest = MCTSForest()
+    enc = cfg.encoding_type
+    if enc == "xc0-bpa":
+        batch_encoder = forest.get_all_leaf_rows
+    elif enc == "xc0h":
+        batch_encoder = forest.get_all_history_tokens
+    elif enc == "lc0":
+        batch_encoder = forest.get_all_lc0_features
+    else:
+        batch_encoder = forest.get_all_encoded
     teacher = Teacher(cfg.sf_config, coll["sf_engines"], seed=load_sf_cache(),
                       log_path=os.path.join(out_dir, f"sf_evals_w{wid}.pkl"),
                       hash_mb=coll["sf_hash"])
@@ -759,7 +660,7 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
                 if filled >= macro:
                     break
 
-            keys_np, enc_np = forest.get_all_history_tokens()
+            keys_np, enc_np = batch_encoder()
             for i in range(0, len(keys_np), macro):
                 out_nn = infer((enc_np[i:i + macro],))
                 if len(out_nn) == 3:
@@ -771,6 +672,11 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
                 tel["batches"] += 1
                 tel["batch_n"] += len(keys_np[i:i + macro])
 
+            for tr in [t for t in live if t.state == "skipped"]:
+                live.remove(tr)
+                with open(os.path.join(out_dir, f"skipped_w{wid}.jsonl"), "a") as f:
+                    f.write(json.dumps({"trajectory_id": tr.tid, "reason": tr.end_reason,
+                                        "root_n": tr.final_sims}) + "\n")
             for tr in [t for t in live if t.state in ("labelling", "finished")]:
                 live.remove(tr)
                 labelling.append(tr)
@@ -788,7 +694,6 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
                     "cached": tel["cached"], "terminal": tel["terminal"],
                     "batch": tel["batch_n"] / max(tel["batches"], 1),
                     "searching": sum(t.state == "searching" for t in live),
-                    "judging": sum(t.state == "judging" for t in live),
                     "labelling": len(labelling),
                     "sf_backlog": teacher.backlog(), "sf_evals": teacher.n_evals,
                     "sf_depth": depth}})
@@ -835,18 +740,8 @@ def build_specs(coll, corpus_name):
 
 def check_settings(coll):
     k = coll["check_every"]
-    for name in ("initial_budget", "short_budget", "global_cap"):
-        v = coll[name]
-        if v is not None and v % k:
-            raise ValueError(f"[collect] {name} {v} is not a multiple of check_every {k}")
-    for stratum, s in coll["strata"].items():
-        for name in ("budget", "cap"):
-            if name in s and s[name] % k:
-                raise ValueError(f"[collect] strata {stratum} {name} {s[name]} is not a "
-                                 f"multiple of check_every {k}")
-    p = coll["continuation"]
-    if abs(p["full"] + p["stop"] + p["random"] - 1.0) > 1e-9:
-        raise ValueError(f"[collect] continuation odds must sum to 1: {p}")
+    if k <= 0:
+        raise ValueError(f"[collect] check_every must be > 0, got {k}")
 
 
 def git_rev(path):
@@ -860,67 +755,14 @@ def git_rev(path):
         return None
 
 
-def shard_paths(out_dir, prefix=""):
-    head = f"trajectories_{prefix}"
-    return sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir)
-                  if f.startswith(head) and f.endswith(".pkl"))
-
-
-def read_shard_ids(path):
-    """Trajectory IDs in one shard. A partial record left by a crash is cut
-    off the end so later appends stay readable."""
-    ids, good = [], 0
-    with open(path, "rb") as f:
-        while True:
-            try:
-                rec = Unpickler(f).load()
-            except (EOFError, pickle.UnpicklingError):
-                break
-            ids.append(rec["trajectory_id"])
-            good = f.tell()
-    if good < os.path.getsize(path):
-        with open(path, "r+b") as f:
-            f.truncate(good)
-    return ids
-
-
 def done_trajectory_ids(out_dir):
-    return {tid for path in shard_paths(out_dir) for tid in read_shard_ids(path)}
-
-
-class Output:
-    """One worker's records, appended to its own sharded pickle streams
-    (trajectories_w<id>_<shard>.pkl), so records never pass through the
-    main process."""
-
-    def __init__(self, out_dir, shard_size, prefix):
-        self.out_dir = out_dir
-        self.shard_size = shard_size
-        self.prefix = prefix
-        self.shard, self.in_shard = 0, 0
-        paths = shard_paths(out_dir, prefix + "_")
-        if paths:
-            self.shard = int(paths[-1][-9:-4])
-            self.in_shard = len(read_shard_ids(paths[-1]))
-
-    def write(self, rec):
-        if self.in_shard >= self.shard_size:
-            self.shard, self.in_shard = self.shard + 1, 0
-        path = os.path.join(self.out_dir,
-                            f"trajectories_{self.prefix}_{self.shard:05d}.pkl")
-        with open(path, "ab") as f:
-            pickle.dump(rec, f, protocol=pickle.HIGHEST_PROTOCOL)
-        self.in_shard += 1
-
-
-def iter_shard(path):
-    """One shard's trajectory records, one at a time."""
-    with open(path, "rb") as f:
-        while True:
-            try:
-                yield Unpickler(f).load()
-            except EOFError:
-                return
+    """Recorded trajectories plus the proven-mate ones set aside."""
+    done = {tid for path in shard_paths(out_dir) for tid in read_shard_ids(path)}
+    for f in os.listdir(out_dir):
+        if f.startswith("skipped_") and f.endswith(".jsonl"):
+            with open(os.path.join(out_dir, f)) as fh:
+                done |= {json.loads(line)["trajectory_id"] for line in fh if line.strip()}
+    return done
 
 
 def iter_records(out_dir):
@@ -975,7 +817,6 @@ class Status:
             f"batch {np.mean([t['batch'] for t in w]) if w else 0:.0f}   "
             f"{rate * 60:.0f} traj/m",
             f"      live      searching {sum(t['searching'] for t in w)}   "
-            f"judging {sum(t['judging'] for t in w)}   "
             f"labelling {sum(t['labelling'] for t in w)}",
             f"      sf        evals {sum(t['sf_evals'] for t in w)}   "
             f"backlog {sum(t['sf_backlog'] for t in w)}   "
@@ -989,9 +830,36 @@ class Status:
         ])
 
 
-def collection_meta(coll, cfg, n_specs, excluded):
-    from chessbot.infer_ort_trt import selfplay_trt_paths
-    _, model_name, onnx_path = selfplay_trt_paths(cfg)
+def load_net(model_dir):
+    """model.json from model_dir, with its onnx path made absolute."""
+    with open(os.path.join(model_dir, "model.json")) as f:
+        net = json.load(f)
+    net["model_dir"] = model_dir
+    net["onnx"] = os.path.join(model_dir, net["onnx"])
+    if not os.path.exists(net["onnx"]):
+        raise FileNotFoundError(net["onnx"])
+    return net
+
+
+def load_search(net):
+    """SEARCH_CONFIG over Config defaults, with the network's encoding.
+    Returns (cfg, the search config's own keys)."""
+    with open(SEARCH_CONFIG) as f:
+        search = yaml.safe_load(f)
+    cfg = Config.from_dict(search)
+    cfg.update({"encoding_type": net["encoding_type"]})
+    if cfg.dirichlet_eps or cfg.sampleable:
+        raise ValueError(f"[collect] {SEARCH_CONFIG}: no root noise or sampleables")
+    if cfg.ctrl_enable:
+        meta = load_search_controller(CTRL_MODEL)
+        for k in ("qema_span", "qdelta_span"):
+            if meta[k] != getattr(cfg, k):
+                raise ValueError(f"[collect] {k} {getattr(cfg, k)} != the "
+                                 f"controller's {meta[k]} ({CTRL_MODEL})")
+    return cfg, search
+
+
+def collection_meta(coll, net, search, n_specs, excluded):
     here = os.path.dirname(os.path.abspath(__file__))
     import pyfastchess
     return {
@@ -1001,30 +869,39 @@ def collection_meta(coll, cfg, n_specs, excluded):
         "rules": {"continuation": CONTINUATION_POLICY, "xc0_equiv": XC0_EQUIV_RULE,
                   "expert": EXPERT_RULE},
         "collection": coll, "n_trajectories": n_specs, "excluded": excluded,
-        "nn": {"model_name": model_name, "onnx": onnx_path},
+        "nn": net, "ctrl_model": CTRL_MODEL,
         "code": {"chessbot": git_rev(here),
                  "pyfastchess": git_rev(os.path.dirname(os.path.dirname(
                      os.path.dirname(pyfastchess.__file__))))},
-        "search_overrides": {"dirichlet_eps": 0.0,
-                             **{k: coll[k] for k in SEARCH_OVERRIDES}},
+        "search_overrides": search,
     }
 
 
 def run_collection(path):
     with open(path) as f:
         raw = yaml.safe_load(f)
-    coll = {**DEFAULTS, **{k: v for k, v in raw.items()
-                           if k not in ("name", "run_config", "corpus", "resume")}}
+    extra = sorted(set(raw) - set(DEFAULTS) - set(RUN_KEYS))
+    if extra:
+        raise ValueError(f"[collect] unknown collection keys: {extra}")
+    coll = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
     check_settings(coll)
     if coll["max_trees"] is None:
         coll["max_trees"] = 2 * coll["max_live"]
-    cfg = Config.from_yaml(raw["run_config"])
-    cfg.sampleable = None
-    # no root noise
-    cfg.update({"dirichlet_eps": 0.0, **{k: coll[k] for k in SEARCH_OVERRIDES}})
+    net = load_net(raw["model"])
+    cfg, search = load_search(net)
 
     if raw.get("resume"):
         out_dir = os.path.join(COLLECTIONS_DIR, raw["resume"])
+        meta_path = os.path.join(out_dir, "meta.json")
+        if os.path.exists(meta_path):
+            with open(meta_path) as f:
+                old_meta = json.load(f)
+            if old_meta.get("feature_version") != FEATURE_VERSION:
+                raise ValueError(
+                    f"[collect] cannot resume {raw['resume']}: existing "
+                    f"feature_version {old_meta.get('feature_version')!r} != "
+                    f"{FEATURE_VERSION!r}"
+                )
     else:
         out_dir = os.path.join(COLLECTIONS_DIR,
                                f"{raw['name']}_{time.strftime('%Y%m%d_%H%M%S')}")
@@ -1037,12 +914,13 @@ def run_collection(path):
     with open(os.path.join(out_dir, "collection.yaml"), "w") as f:
         yaml.safe_dump(raw, f)
     with open(os.path.join(out_dir, "meta.json"), "w") as f:
-        json.dump(collection_meta(coll, cfg, len(specs), excluded), f, indent=1,
-                  default=str)
+        json.dump(collection_meta(coll, net, search, len(specs), excluded), f,
+                  indent=1, default=str)
 
     ctx = mp.get_context("spawn")
     n_workers = coll["n_workers"]
-    server, ctrl, slots = start_server(ctx, cfg, n_workers, coll["server_threads"])
+    server, ctrl, slots = start_server(ctx, net["onnx"], cfg, n_workers,
+                                       coll["server_threads"])
     job_q, res_q = ctx.Queue(), ctx.Queue()
     job_q.cancel_join_thread()
     for i in range(0, len(specs), coll["chunk_size"]):

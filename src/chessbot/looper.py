@@ -45,13 +45,16 @@ COLLECT_DESCENT_CAP = 1000
 # games_at_once if need be, so a batch starts at once instead of trickling in
 # as selfplay games finish
 VAL_OVERFILL = 64
+# post-rebuild cache hits are suppressed until the rebuilt tree either passes
+# the pre-rebuild sim count or evaluates this many new NN leaves
+REBUILD_NEW_NN_RESUME = 16
 
 
 class CallTotals:
     """Running column sums of the per-call rows from process_results, plus the
     number of calls, so a telemetry push never has to convert every row."""
 
-    N_COLS = 24
+    N_COLS = 26
 
     def __init__(self):
         self.reset()
@@ -144,6 +147,10 @@ class GameLooper(object):
             self.mps_ema = RATE_SEED_MPS / share
             self.lps_ema = RATE_SEED_LPS / share
         self.spm_ema = None
+        self.npm_ema = None
+        self.nps_ema = None
+        self.win_moves = 0
+        self.win_final_sims = 0
         self.rate_pushes = 0
         self.cache_hit_ema = None
         self.cache_prev = {}
@@ -581,6 +588,7 @@ class GameLooper(object):
                                        or {}).get("time")
                                 if srv is not None:
                                     self.lc0_srv_times.append(srv)
+                            move_sims = int(game.tree.sims_completed_this_move)
                             if game.expert == "sf" and game.expert_result is None:
                                 game.expert_pending = False
                                 game.expert_ready = False
@@ -588,6 +596,8 @@ class GameLooper(object):
                             else:
                                 expert_terminal = game.apply_expert_result(
                                     game.expert_result, game.expert)
+                            self.win_moves += 1
+                            self.win_final_sims += move_sims
                             mps.tick(1)
                         else:
                             continue
@@ -595,7 +605,10 @@ class GameLooper(object):
                 # if this game has reached its local sim budget, make the move
                 elif game.tree.stop_simulating():
                     # xerces plays from tree
+                    move_sims = int(game.tree.sims_completed_this_move)
                     mcts_terminal = game.make_move_from_tree()
+                    self.win_moves += 1
+                    self.win_final_sims += move_sims
                     mps.tick(1)
 
                 # terminal check. do not sim on a finished game
@@ -610,7 +623,7 @@ class GameLooper(object):
                 this_mbs = min(g_mbs, macro - filled)
                 res = game.tree.collect_many_leaves(this_mbs)
                 nn, n_leafs = self.process_results(
-                    res, counts, this_mbs, g_mbs)
+                    res, counts, this_mbs, g_mbs, tree=game.tree)
                 mbs_used.append(this_mbs)
                 filled += nn
 
@@ -640,7 +653,7 @@ class GameLooper(object):
         self.maybe_push_telemetry(counts, pred_fill, mbs_used, force=True)
         return 0
 
-    def process_results(self, res, counts, asked, sched):
+    def process_results(self, res, counts, asked, sched, tree=None):
         nn = res.count_new
         nt = res.count_terminal
         nc = res.count_cached
@@ -666,6 +679,18 @@ class GameLooper(object):
         n_leafs = nn + nc + nt
         self.lps.tick(n_leafs)
 
+        suppress_cache = False
+        if tree is not None and tree.rb_prior_sims > 0:
+            tree.rb_new_since += nn
+            if (tree.sims_completed_this_move + n_leafs <= tree.rb_prior_sims
+                    and tree.rb_new_since < REBUILD_NEW_NN_RESUME):
+                suppress_cache = True
+            else:
+                tree.rb_prior_sims = 0
+                tree.rb_new_since = 0
+        nc_clean = 0 if suppress_cache else nc
+        leafs_clean = nn + nt + nc_clean
+
         fastpaths = nt + nc
         f_stop = int(n_leafs >= COLLECT_DESCENT_CAP)
         # came back with fewer new leaves than asked: blocked or early stop
@@ -675,7 +700,8 @@ class GameLooper(object):
         step = [sched <= 2, 2 < sched <= 4, 4 < sched <= 8, sched > 8]
         counts.add((
             nn, fastpaths, nt, nc, f_stop, short,
-            bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, sn, sd, shp, *map(int, step)
+            bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, sn, sd, shp, *map(int, step),
+            nc_clean, leafs_clean,
         ), scout_max_ply=smp)
 
         return nn, n_leafs
@@ -797,7 +823,13 @@ class GameLooper(object):
          s_short, s_blocked, s_puct, s_must_visit, s_skipped,
          s_pruned, s_penalty, s_depth, s_sharp, s_scout, s_scout_found, s_scout_us,
          s_scout_nodes, s_scout_depth, s_scout_hit_ply,
-         s_mbs2, s_mbs4, s_mbs8, s_mbs16) = (int(v) for v in col)
+         s_mbs2, s_mbs4, s_mbs8, s_mbs16,
+         s_cached_clean, s_leaves_clean) = (int(v) for v in col)
+
+        win_moves = self.win_moves
+        win_final_sims = self.win_final_sims
+        self.win_moves = 0
+        self.win_final_sims = 0
 
         # rate() is destructive, so each meter is read exactly once here
         raw_mps = self.mps.rate()
@@ -810,8 +842,14 @@ class GameLooper(object):
         if self.rate_pushes > 1:
             self.mps_ema = ema_step(self.mps_ema, raw_mps, span)
             self.lps_ema = ema_step(self.lps_ema, raw_lps, span)
-            raw_spm = raw_lps / raw_mps if raw_mps else 0.0
-            self.spm_ema = ema_step(self.spm_ema, raw_spm, SPM_EMA_SPAN)
+            if win_moves > 0:
+                self.spm_ema = ema_step(
+                    self.spm_ema, win_final_sims / win_moves, SPM_EMA_SPAN)
+                self.npm_ema = ema_step(
+                    self.npm_ema, s_collected / win_moves, SPM_EMA_SPAN)
+            if win_final_sims > 0:
+                self.nps_ema = ema_step(
+                    self.nps_ema, s_collected / win_final_sims, SPM_EMA_SPAN)
 
         telemetry = {
             "ts": ts_now,
@@ -819,6 +857,8 @@ class GameLooper(object):
             "mps": self.mps_ema or 0.0,
             "lps": self.lps_ema or 0.0,
             "spm": self.spm_ema or 0.0,
+            "npm": self.npm_ema or 0.0,
+            "nps": self.nps_ema or 0.0,
             "mbs": np.mean(mbs_used) if mbs_used else 0.0,
             "apl": np.mean(lpb) if lpb else 0.0,
             "n_preds": len(lpb),
@@ -841,6 +881,8 @@ class GameLooper(object):
             "s_fast": s_fast,
             "s_terminals": s_terminals,
             "s_cached": s_cached,
+            "s_cached_clean": s_cached_clean,
+            "s_leaves_clean": s_leaves_clean,
             "s_fast_stops": s_fast_stops,
             "s_short": s_short,
             "s_mbs2": s_mbs2, "s_mbs4": s_mbs4, "s_mbs8": s_mbs8, "s_mbs16": s_mbs16,
@@ -887,11 +929,10 @@ class GameLooper(object):
                 tm[f"cache_{k}"] = v
 
         # smoothed on the ratio rather than the counts, so it stays meaningful
-        # whatever the window length was
-        d_q = tm.get("cache_queries", 0)
-        if d_q:
+        # whatever the window length was; excludes post-rebuild re-walk hits
+        if s_leaves_clean > 0:
             self.cache_hit_ema = ema_step(
-                self.cache_hit_ema, tm.get("cache_hits", 0) / d_q,
+                self.cache_hit_ema, s_cached_clean / s_leaves_clean,
                 RATE_EMA_SPAN)
         if self.cache_hit_ema is not None:
             tm["cache_hit_ema"] = self.cache_hit_ema

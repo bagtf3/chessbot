@@ -18,7 +18,8 @@ import sys
 import time
 
 from chessbot.game_utils import GameGenerator
-from chessbot.rescore import Rescorer, SFRescoreThread
+from chessbot.rescore import Rescorer
+from chessbot.sf_server import SFRescoreThread
 from chessbot.review import RecordKeeper
 from chessbot.looper import child_looper
 from chessbot.selfplay_runner import drain_queue, parse_paths

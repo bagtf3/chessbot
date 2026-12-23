@@ -20,6 +20,7 @@ SCOUT_US_EMA_SEED = 38.0
 # telemetry dict. Only these get scaled onto the print's span.
 COUNTER_KEYS = (
     "n_groups", "s_collected", "s_fast", "s_terminals", "s_cached",
+    "s_cached_clean", "s_leaves_clean",
     "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
     "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
     "s_scout_found", "s_scout_us", "s_scout_nodes", "s_scout_depth",
@@ -1787,7 +1788,8 @@ class RecordKeeper(object):
 
         to_sum = [
             "mps", "lps", "n_active", "n_groups", "s_collected", "s_fast",
-            "s_terminals", "s_cached", "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16",
+            "s_terminals", "s_cached", "s_cached_clean", "s_leaves_clean",
+            "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16",
             "s_blocked", "s_puct", "preds_per_second", "calls_per_s",
 
             "s_must_visit",
@@ -1803,7 +1805,7 @@ class RecordKeeper(object):
         sum_seen = set()
 
         to_avg = ["mbs", "batch_target", "apl", "infer_gap", "pred_wait",
-                  "avg_ply", "spm", "cache_hit_ema", "n_active"]
+                  "avg_ply", "spm", "npm", "nps", "cache_hit_ema", "n_active"]
         avged = defaultdict(list)
         avg_seen = set()
 
@@ -1964,6 +1966,8 @@ class RecordKeeper(object):
         s_collected = summed.get("s_collected", 0)
         s_terminals = summed.get("s_terminals", 0)
         s_cached = summed.get("s_cached", 0)
+        s_cached_clean = summed.get("s_cached_clean", 0)
+        s_leaves_clean = summed.get("s_leaves_clean", 0)
         s_fast_stops = summed.get("s_fast_stops", 0)
         s_short = summed.get("s_short", 0)
         s_blocked = summed.get("s_blocked", 0)
@@ -1985,7 +1989,10 @@ class RecordKeeper(object):
         avg_new = s_collected / n_groups
 
         total_overall = s_collected + s_terminals + s_cached
-        pct_cached_overall = 100.0 * s_cached / max(1, total_overall)
+        if s_leaves_clean > 0:
+            pct_cached_overall = 100.0 * s_cached_clean / s_leaves_clean
+        else:
+            pct_cached_overall = 100.0 * s_cached / max(1, total_overall)
         pct_term_overall = 100.0 * s_terminals / max(1, total_overall)
 
         fp_pct = 100.0 * s_fast_stops / n_groups
@@ -2022,6 +2029,8 @@ class RecordKeeper(object):
         # EMA of the live rate, not the run average: this should move when
         # validation or a hard probe changes what the search is doing
         sims_per_move = avged.get("spm", 0.0)
+        new_per_move = avged.get("npm", 0.0)
+        new_per_sim = avged.get("nps", 0.0)
         n_active = summed["n_active"]
         avg_ply = avged["avg_ply"]
 
@@ -2040,7 +2049,8 @@ class RecordKeeper(object):
         console.out("-" * LOG_WIDTH)
         row("total", [("puct", compact_count(s_puct)),
                       ("leaves", compact_count(total_overall))],
-            [("new leaves", compact_count(s_collected))])
+            [("new leaves", compact_count(s_collected)),
+             ("new/move", f"{new_per_move:.0f} ({new_per_sim:.2f})")])
         row("loop", [("calls/s", f"{summed.get('calls_per_s', 0.0):.0f}"),
                      ("games/pass", f"{games_per_pass:.1f}")],
             [("got/req", f"{avg_new:.2f} / {avged['mbs']:.2f}")])

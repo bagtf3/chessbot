@@ -52,7 +52,8 @@ class Config(object):
     # Simulation schedule. Each move the tree gets sims_max = sims_schedule at
     # the current ply (the entry with the largest start ply at or below it),
     # else sims_ceiling, times the effort scale. The controller's
-    # ctrl_min_stop is the floor.
+    # ctrl_min_stop is the floor, also times the effort scale. The floor
+    # rounds up to a check-in, the ceiling to the nearest one.
     # xc0's search on an expert's (SF or lc0) turn, before the expert's move
     expert_move_sims = 400
     sims_ceiling = 800
@@ -83,7 +84,11 @@ class Config(object):
     ctrl_ext_absq0 = 0.6
     ctrl_ext_slope = 0.6666667
     ctrl_ext_pruning = 1.0      # pruning_factor while extended; restored next move
-    ctrl_record = False         # keep every check-in in the game log (ply["ctrl"])
+    # controller training data (CTRL_SELFPLAY_DATA.md); a rate of 0 is off
+    ctrl_data_probe = 0.02      # probe share of eligible xc0 moves
+    ctrl_data_sample = 0.10     # random share of xc0's other moves
+    ctrl_data_keep = 0.10       # rescore's labelled share of a game's xc0 moves
+    ctrl_data_depth = 18        # SF depth of a labelled ply's search
     checkin_break = False       # collect_many_leaves returns at each check-in
 
     # Game / lineage budget: n_epochs stops the lineage once current_epoch >= n_epochs

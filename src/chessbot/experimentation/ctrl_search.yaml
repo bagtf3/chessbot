@@ -1,0 +1,47 @@
+# Search for controller collections: elo_test's validation search, with no
+# noise, sampling or sampleables. Loaded over Config defaults (unknown keys
+# raise); the network and its encoding come from the collection's model dir.
+macro_batch: 384
+mbs_schedule: {0: 2, 100: 4, 800: 8, 1600: 16}
+
+c_puct: 1.5
+fpu_reduction: 0.2
+pruning_factor: 1.5
+sharp_lo: 100
+sharp_hi: 250
+sharp_M: 15
+sharp_boost: 0.05
+mch_lambda: 1.0
+sticky_bounds: true
+cache_priors_start: 200
+qema_span: 160
+qdelta_span: 160
+
+sims_ceiling: 5000
+effort_alpha: 1.0
+
+prior_uniform_eps: 0.001
+prior_clip_max: 0.85
+dirichlet_eps: 0.0
+dirichlet_alpha: 0.0
+sampleable: null
+
+contempt_zero_q: 0.05
+contempt_full_q: 0.15
+contempt_fight_c: 0.2
+
+scout_mch_gate: 0.10
+scout_plies: 32
+scout_limits: {time: 100, nodes: null}
+
+ctrl_enable: true
+ctrl_min_stop: 1500
+ctrl_s_thresh: 0.98
+ctrl_q_thresh: 0.98
+ctrl_ext_q0: 0.8
+ctrl_ext_sims: 2000
+ctrl_ext_max: 3
+ctrl_ext_pruning: 1.0
+ctrl_ext_rebuilds: 1
+ctrl_rebuild_deadline: 0
+ctrl_rebuild_lock: true

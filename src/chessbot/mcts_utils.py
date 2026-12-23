@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import random
 import uuid
 from time import time as _now
 
@@ -9,7 +11,7 @@ import numpy as np
 import pyfastchess
 from pyfastchess import MCTSTree as fasttree
 from pyfastchess import Board as fastboard
-from pyfastchess import LEAF_XC0BPA, terminal_value_white_pov
+from pyfastchess import CTRL_CHECK_EVERY, LEAF_XC0BPA, terminal_value_white_pov
 
 from pyfastchess import SearchParams
 
@@ -20,9 +22,19 @@ from chessbot.utils import rnd, proven_mate, blend_to_uniform
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
 # set by MCTSTree.move_params each move rather than read from the config
-MOVE_FIELDS = ("c_puct", "sims_max")
+MOVE_FIELDS = ("c_puct", "ctrl_min_stop", "sims_max")
 # flattened from the scout_limits dict by scout_params
 SCOUT_FIELDS = ("scout_time_us", "scout_nodes")
+# set by ChessGame.sync_controller on xc0's own moves
+GAME_FIELDS = ("ctrl_record",)
+# probe moves (CTRL_SELFPLAY_DATA.md): eligible past this ply, under these
+# |Q| and D of the previous root, with more pieces than this
+PROBE_MIN_PLY = 10
+PROBE_MAX_Q = 0.6
+PROBE_MAX_D = 0.6
+PROBE_MAX_PIECES = 7
+# stops on a proven root; with a root proven as a mate they make a proven ply
+PROVEN_STOPS = ("proven", "only_survivor")
 
 
 def scout_params(cfg):
@@ -159,7 +171,8 @@ class MCTSTree(fasttree):
         # every C++ search param comes from the config field of the same name;
         # c_puct and sims_max are resolved per move
         params = {k: getattr(cfg, k) for k in SEARCH_FIELDS
-                  if k not in MOVE_FIELDS and k not in SCOUT_FIELDS}
+                  if k not in MOVE_FIELDS and k not in SCOUT_FIELDS
+                  and k not in GAME_FIELDS}
         params.update(scout_params(cfg))
         params.update(self.move_params())
         super().__init__(board, params)
@@ -195,6 +208,9 @@ class MCTSTree(fasttree):
                         f"(sample key: {sample!r})")
         self.saved_parent_q = 0.0
         self.saved_parent_pdraw = 0.0
+        self.probe = False
+        self.rb_prior_sims = 0
+        self.rb_new_since = 0
 
     def best(self):
         """
@@ -297,12 +313,18 @@ class MCTSTree(fasttree):
         self.reset_early_stop()
 
     def move_params(self, scale=1.0):
-        """c_puct and sims_max for the current ply."""
+        """c_puct, ctrl_min_stop and sims_max for the current ply. The effort
+        scale multiplies both the floor and the ceiling; the floor rounds up
+        to a check-in, the ceiling to the nearest one."""
         cfg = self.config
+        step = CTRL_CHECK_EVERY
         ceiling = scheduled(cfg.sims_schedule, self.n_plies, cfg.sims_ceiling)
+        min_stop = -(-int(math.ceil(cfg.ctrl_min_stop * scale)) // step) * step
+        sims_max = int(math.floor(ceiling * scale / step + 0.5)) * step
         return {
             "c_puct": float(scheduled(self.c_puct_schedule, self.n_plies, cfg.c_puct)),
-            "sims_max": int(round(ceiling * scale)),
+            "ctrl_min_stop": max(step, min_stop),
+            "sims_max": max(step, min_stop, sims_max),
         }
 
     def effort_scale(self):
@@ -319,6 +341,19 @@ class MCTSTree(fasttree):
         # not implemented right now
         return None
 
+    def set_probe(self, on):
+        """A probe runs the plain ceiling: no controller stop before it and no
+        extension or rebuild. Off puts back the config's extension and
+        rebuild counts (move_params sets the floor each move)."""
+        self.probe = on
+        cfg = self.config
+        if on:
+            sims_max = int(self.get_params("sims_max")["sims_max"])
+            self.set_params(ctrl_min_stop=sims_max, ctrl_ext_max=0, ctrl_ext_rebuilds=0)
+        else:
+            self.set_params(ctrl_ext_max=cfg.ctrl_ext_max,
+                            ctrl_ext_rebuilds=cfg.ctrl_ext_rebuilds)
+
     def stop_simulating(self):
         # do at least 1 sims to stabilize the tree
         if self.sims_completed_this_move < 1:
@@ -331,6 +366,8 @@ class MCTSTree(fasttree):
         if self.es_tripped:
             # a rejected lock with a rebuild left: start the move over
             if self.es_stop_reason == "rebuild":
+                self.rb_prior_sims = int(self.sims_completed_this_move)
+                self.rb_new_since = 0
                 self.rebuild_root()
                 self.sims_completed_this_move = 0
                 return False
@@ -342,6 +379,8 @@ class MCTSTree(fasttree):
     def reset_for_new_move(self):
         self.n_moves_played += 1
         self.sims_completed_this_move = 0
+        self.rb_prior_sims = 0
+        self.rb_new_since = 0
         self._move_started_at = _now()
         self.sim_stop_reason = ""
 
@@ -485,7 +524,41 @@ class ChessGame(object):
         expert = self.is_expert_turn() != (next_mover and self.expert is not None)
         on = self.config.ctrl_enable and not expert
         if self.tree.get_params("ctrl_enable")["ctrl_enable"] != on:
-            self.tree.set_params(ctrl_enable=on, ctrl_record=on and self.config.ctrl_record)
+            self.tree.set_params(ctrl_enable=on,
+                                 ctrl_record=on and bool(self.config.ctrl_data_keep))
+
+    def probe_eligible(self):
+        """xc0's coming move can be a probe: past PROBE_MIN_PLY, the previous
+        root's |Q| and D under PROBE_MAX_Q and PROBE_MAX_D, the root not
+        proven and more than PROBE_MAX_PIECES pieces."""
+        t = self.tree
+        if not t.get_params("ctrl_enable")["ctrl_enable"]:
+            return False
+        r = t.root()
+        if r is not None and r.lo == r.hi:
+            return False
+        pieces = sum(c.isalpha() for c in self.board.fen().split()[0])
+        return (self.board.history_size() > PROBE_MIN_PLY
+                and abs(t.saved_parent_q) < PROBE_MAX_Q
+                and t.saved_parent_pdraw < PROBE_MAX_D
+                and pieces > PROBE_MAX_PIECES)
+
+    def ctrl_pick(self, cs, root):
+        """Why this search's check-ins leave the tree, or None: a probe, an
+        extension, else a ctrl_data_sample draw that is not a proven mate."""
+        cfg = self.config
+        if not cfg.ctrl_data_keep:
+            return None
+        if self.tree.probe:
+            return "probe"
+        if cs.get("ext"):
+            return "ext"
+        proven = (self.tree.es_stop_reason in PROVEN_STOPS
+                  or self.tree.sim_stop_reason in PROVEN_STOPS
+                  or (root.lo == root.hi and root.lo != 0))
+        if not proven and random.random() < cfg.ctrl_data_sample:
+            return "random"
+        return None
 
     def check_proven_adjudication(self, method, mv):
         """Return (winner_white_pov, pv_steps, proven_by) if this move should
@@ -622,6 +695,12 @@ class ChessGame(object):
         # advance tree (pushes move) and reset
         self.sync_controller(next_mover=True)
         self.tree.advance(self.board, mv)
+        rate = (self.config.ctrl_data_probe
+                if (self.config.ctrl_data_keep and not self.config.is_validation_run)
+                else 0.0)
+        probe = rate > 0 and self.probe_eligible() and random.random() < rate
+        if probe or self.tree.probe:
+            self.tree.set_probe(probe)
 
         # keep python chess board sync'd too
         if self.python_chess_board is not None:
@@ -638,7 +717,7 @@ class ChessGame(object):
             return
         
         sp = self.tree.get_params(
-            "c_puct", "sims_max", "ctrl_enable", "ctrl_record")
+            "c_puct", "sims_max", "ctrl_enable", "ctrl_min_stop")
         c_puct = sp["c_puct"]
 
         # timing
@@ -733,11 +812,15 @@ class ChessGame(object):
             # SF plays its own best move, so the move's mate is the position's
             data["mate_distance"] = data["played_mate_distance"] = self.sf_mate
             data["mate_distance_source"] = "sf"
-        if sp["ctrl_record"]:
-            data["ctrl"] = self.tree.get_ctrl_record()
         # rescore's controller stats; the lean log keeps the heads and rejections
         if sp["ctrl_enable"]:
-            data["ctrl_sum"] = self.tree.get_ctrl_summary()
+            data["ctrl_sum"] = cs = self.tree.get_ctrl_summary()
+            # a picked search's check-ins, for rescore's controller data
+            pick = self.ctrl_pick(cs, root)
+            if pick:
+                data["ctrl"] = self.tree.get_ctrl_record()
+                data["ctrl_pick"] = pick
+                data["ctrl_min_stop"] = int(sp["ctrl_min_stop"])
 
         # per-ply mate scout delta (reviewable logs only)
         cur_sc = self.tree.get_scout_stats()

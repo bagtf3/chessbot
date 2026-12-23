@@ -1241,3 +1241,14 @@ def ema_step(prev, x, span):
         return x
     a = 2.0 / (span + 1.0)
     return a * x + (1.0 - a) * prev
+
+
+def mate_after(p):
+    """Mate distance of the position a move of mate distance p leads to."""
+    return -(p - 1) if p > 0 else -p
+
+
+def stm_to_white_wdl(w, white):
+    """Flip a WDL between STM and white POV (the flip is its own inverse)."""
+    w = np.asarray(w, dtype=np.float32)
+    return w if white else w[::-1].copy()

@@ -15,10 +15,10 @@ Rescoring cache locality:
 
 Dynamic worker scaling & anti-starvation:
   Base pool size is `n_workers` (e.g. 4).
-  - If queued rescore >= 100 OR queued (val + vs) >= 100: scale up to base + 1 (5)
-    (and worker 0 prioritizes rescore when rescore >= 100 and no val is waiting).
+  - If queued rescore > 75 OR queued (val + vs) >= 100: scale up to base + 1 (5)
+    (worker 0 prioritizes rescore when rescore >= 100 and no val is waiting).
   - If queued rescore >= 200 OR queued (val + vs) >= 200: scale up to base + 2 (6).
-  - When BOTH queued rescore < 10 AND queued (val + vs) < 10: retire extra
+  - When BOTH queued rescore < 5 AND queued (val + vs) < 5: retire extra
     workers cleanly back down to base (4) after their current job finishes.
 
 Failover & retries:
@@ -55,10 +55,11 @@ PRIO_RESCORE = 2
 MOVE_TIMEOUT_S = 45.0
 RESCORE_TIMEOUT_S = 180.0
 MAX_RETRIES = 3
-SCALE_UP_1_BACKLOG = 100     # +1 worker (e.g. 4 -> 5) & anti-starvation threshold
-SCALE_UP_2_BACKLOG = 200     # +2 workers (e.g. 4 -> 6)
-SCALE_DOWN_BACKLOG = 10      # retire extra workers back to base when both < 10
-RESCORE_HIGH_WATER = SCALE_UP_1_BACKLOG
+PLAY_SCALE_UP_1_BACKLOG = 100     # +1 worker on val + vs move backlog >= 100
+RESCORE_SCALE_UP_1_BACKLOG = 75   # +1 worker on rescore backlog > 75
+SCALE_UP_2_BACKLOG = 200          # +2 workers (e.g. 4 -> 6)
+SCALE_DOWN_BACKLOG = 5            # retire extra workers back to base when both < 5
+RESCORE_HIGH_WATER = 100          # anti-starvation threshold for worker 0
 
 SF_EXPLORE_MULTIPV = 3
 SF_EXPLORE_CP_WINDOW = 25
@@ -222,8 +223,8 @@ class SFServer:
     def _maybe_scale_workers_locked(self):
         """Dynamic scaling on backlog:
           >= 200 rescore OR >= 200 (val + vs) -> base + 2 (e.g. 6)
-          >= 100 rescore OR >= 100 (val + vs) -> at least base + 1 (e.g. 5)
-          < 10 rescore AND < 10 (val + vs)    -> back down to base (e.g. 4)
+          > 75 rescore OR >= 100 (val + vs)   -> at least base + 1 (e.g. 5)
+          < 5 rescore AND < 5 (val + vs)      -> back down to base (e.g. 4)
         Caller must hold self._cond.
         """
         if self._stop_ev.is_set() or not self._workers:
@@ -236,7 +237,7 @@ class SFServer:
 
         if peak >= SCALE_UP_2_BACKLOG:
             target = self.base_workers + 2
-        elif peak >= SCALE_UP_1_BACKLOG:
+        elif rescore_total > RESCORE_SCALE_UP_1_BACKLOG or play_q >= PLAY_SCALE_UP_1_BACKLOG:
             target = max(cur, self.base_workers + 1)
         elif rescore_total < SCALE_DOWN_BACKLOG and play_q < SCALE_DOWN_BACKLOG:
             target = self.base_workers
@@ -582,7 +583,7 @@ class SFServer:
             except Exception:
                 pass
 
-    def _explore_move(self, eng, board, depth):
+    def explore_move(self, eng, board, depth):
         try:
             if board.legal_moves.count() <= SF_EXPLORE_MIN_LEGAL:
                 return None
@@ -609,7 +610,7 @@ class SFServer:
             val = score_to_value_stm_pov_tanh(chosen_info["score"])
             wdl = chosen_info.get("wdl")
             wdl_t = tuple(wdl.relative) if wdl is not None else None
-            return (val, chosen_move, wdl_t, 0)
+            return (val, chosen_move.uci(), wdl_t, 0)
         except Exception:
             return None
 
@@ -620,7 +621,7 @@ class SFServer:
         t0 = time.monotonic()
         res_tup = None
         if explore:
-            res_tup = self._explore_move(eng, board, depth)
+            res_tup = self.explore_move(eng, board, depth)
         if res_tup is None:
             res_tup = sf_eval(
                 board, score_fn=score_to_value_stm_pov_tanh,

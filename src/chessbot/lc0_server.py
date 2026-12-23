@@ -77,6 +77,14 @@ class PositionSearch(ChessGame):
         if not mv:
             return True
         self.collect_tree_search_data(mv, method, xc0_mv)
+        r = self.tree.root()
+        rec = self.tree_data.get(self.plies)
+        if rec is not None and self.config.sticky_bounds and r.lo == r.hi != 0:
+            rec["proven_winner"] = int(r.lo)
+            rec["proven_by"] = "lc0"
+            rec["proven_pv"] = (
+                self.tree.proven_pv() if hasattr(self.tree, "proven_pv") else []
+            )
         return True
 
 

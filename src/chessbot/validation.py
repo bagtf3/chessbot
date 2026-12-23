@@ -80,7 +80,7 @@ def print_validation_info(cfg):
     format_and_print_validation_info(cfg, prev_last)
 
 
-def find_last_history_entry_for_run(run_dir, selfplay_dir=None, previous_run_tag=None):
+def find_last_history_entry_for_run(run_dir, selfplay_dir=None):
     """Return the last JSON object from the lineage's csv/validation_history.jsonl."""
     hist_path = LineageLayout(run_dir).validation_history_jsonl
     if not os.path.exists(hist_path):

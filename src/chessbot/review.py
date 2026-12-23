@@ -2043,7 +2043,7 @@ class RecordKeeper(object):
             [("new leaves", compact_count(s_collected))])
         row("loop", [("calls/s", f"{summed.get('calls_per_s', 0.0):.0f}"),
                      ("games/pass", f"{games_per_pass:.1f}")],
-            [("asked/got", f"{avged['mbs']:.2f} / {avg_new:.2f}")])
+            [("got/req", f"{avg_new:.2f} / {avged['mbs']:.2f}")])
         # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
         row("stops", [("short", f"{short_pct:.1f}%"), ("fp", f"{fp_pct:.2f}%")],
             [("2/4/8/16", "/".join(f"{x:.0f}" for x in mbs_pct))])

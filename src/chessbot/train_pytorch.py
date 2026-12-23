@@ -45,7 +45,7 @@ RETRAIN_LW_EMA_SPAN_STEPS     = 400
 
 # GradScaler start and ceiling: one notch below this model's known overflow
 # point, so the scaler's growth never probes into an overflow-skipped step
-MAX_GRAD_SCALE = 2 ** 15
+MAX_GRAD_SCALE = 2 ** 16
 # a non-finite grad norm with a finite loss halves the scale and reruns the
 # step, up to this many times; past that, or with a non-finite loss, the
 # update is skipped
@@ -696,6 +696,8 @@ def start_pass(model, X, P, Y, batch_size, encoding_type, keep=(), md=None, devi
     from torch.amp import autocast
     device = torch.device(device or "cuda")
     use_amp = device.type == "cuda"
+    if use_amp:
+        torch.backends.cudnn.benchmark = True
     model.to(device).eval()
     n = len(X)
     out = {k: np.empty(n, dtype=np.float64) for k in ("lp", "lv", "hp", "hv")}
@@ -958,6 +960,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         print(f"{tag} loading {short_model}")
         model, arch = load_pt_model(load_path)
     device = torch.device("cuda")
+    torch.backends.cudnn.benchmark = True
     model = model.to(device).train()
     has_mch = hasattr(model, "mch_logit") and md is not None
     if has_mch:
@@ -1107,107 +1110,114 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     t0 = time.time()
     perm = np.random.permutation(n)
     total_micros = epoch_batch_count(n, args.batch_size)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def prep_chunk_cpu(c_idx):
+        return (
+            X[c_idx],
+            stack_policies([P[i] for i in c_idx], index=None),
+            Y_wdl[c_idx],
+            vwht[c_idx],
+            pwht[c_idx],
+            mch_t_all[c_idx] if has_mch else None,
+            mch_w_all[c_idx] if has_mch else None,
+        )
+
     accum_count = 0
-    accum_loss = accum_pol = accum_val = 0.0
+    accum_loss_t = torch.zeros((), device=device, dtype=torch.float32)
+    accum_pol_t  = torch.zeros((), device=device, dtype=torch.float32)
+    accum_val_t  = torch.zeros((), device=device, dtype=torch.float32)
     opt.zero_grad(set_to_none=True)
     if muon_opt is not None:
         muon_opt.zero_grad(set_to_none=True)
 
-    for chunk_start in range(0, n, VRAM_CHUNK):
-        chunk_idx = perm[chunk_start:chunk_start + VRAM_CHUNK]
+    chunk_starts = list(range(0, n, VRAM_CHUNK))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        next_fut = (pool.submit(prep_chunk_cpu, perm[chunk_starts[0]:chunk_starts[0] + VRAM_CHUNK])
+                    if chunk_starts else None)
+        for ci, chunk_start in enumerate(chunk_starts):
+            c_X, c_P, c_Y, c_vw, c_pw, c_mt, c_mw = next_fut.result()
+            if ci + 1 < len(chunk_starts):
+                ns = chunk_starts[ci + 1]
+                next_fut = pool.submit(prep_chunk_cpu, perm[ns:ns + VRAM_CHUNK])
+            else:
+                next_fut = None
 
-        X_t    = x_to_device(X[chunk_idx], cfg.encoding_type, device)
-        P_t    = torch.from_numpy(
-            stack_policies([P[i] for i in chunk_idx], index=None)).to(device)
-        Y_t    = torch.from_numpy(Y_wdl[chunk_idx]).float().to(device)
-        vwht_t = torch.from_numpy(vwht[chunk_idx]).float().to(device)
-        pwht_t = torch.from_numpy(pwht[chunk_idx]).float().to(device)
-        mt_t   = torch.from_numpy(mch_t_all[chunk_idx]).to(device) if has_mch else None
-        mw_t   = torch.from_numpy(mch_w_all[chunk_idx]).to(device) if has_mch else None
+            X_t    = x_to_device(c_X, cfg.encoding_type, device)
+            P_t    = torch.from_numpy(c_P).to(device, non_blocking=True)
+            Y_t    = torch.from_numpy(c_Y).float().to(device, non_blocking=True)
+            vwht_t = torch.from_numpy(c_vw).float().to(device, non_blocking=True)
+            pwht_t = torch.from_numpy(c_pw).float().to(device, non_blocking=True)
+            mt_t   = torch.from_numpy(c_mt).to(device, non_blocking=True) if has_mch else None
+            mw_t   = torch.from_numpy(c_mw).to(device, non_blocking=True) if has_mch else None
 
-        for start in range(0, len(chunk_idx), args.batch_size):
-            end = start + args.batch_size
-            xb  = X_t[start:end]
-            pb  = P_t[start:end]
-            yb  = Y_t[start:end]
-            vwb = vwht_t[start:end]
-            pwb = pwht_t[start:end]
-            mtb = mt_t[start:end] if has_mch else None
-            mwb = mw_t[start:end] if has_mch else None
+            chunk_len = len(c_X)
+            for start in range(0, chunk_len, args.batch_size):
+                end = start + args.batch_size
+                xb  = X_t[start:end]
+                pb  = P_t[start:end]
+                yb  = Y_t[start:end]
+                vwb = vwht_t[start:end]
+                pwb = pwht_t[start:end]
+                mtb = mt_t[start:end] if has_mch else None
+                mwb = mw_t[start:end] if has_mch else None
 
-            loss, policy_loss, value_loss = forward_loss(
-                xb, pb, yb, vwb, pwb, mtb, mwb)
-            loss_val = loss.item()
-            loss_ok = np.isfinite(loss_val)
-            if not loss_ok:
-                nan_skips += 1
-                overflows.append((nb, 0, False, True))
-                d = os.path.join(run_dir, INF_LOSS_DIR)
-                os.makedirs(d, exist_ok=True)
-                with open(os.path.join(d, f"{epoch}_b{nb}.pkl"), "wb") as f:
-                    pickle.dump({k: t.cpu().numpy() for k, t in (
-                        ("X", xb), ("P", pb), ("Y", yb), ("vw", vwb),
-                        ("pw", pwb))}, f)
-                opt.zero_grad(set_to_none=True)
-                if muon_opt is not None:
-                    muon_opt.zero_grad(set_to_none=True)
-                accum_count = 0
-                accum_loss = accum_pol = accum_val = 0.0
+                loss, policy_loss, value_loss = forward_loss(
+                    xb, pb, yb, vwb, pwb, mtb, mwb)
+                scaler.scale(loss / grad_accum if grad_accum > 1 else loss).backward()
+                accum_loss_t += loss.detach().float()
+                accum_pol_t  += policy_loss.detach().float()
+                accum_val_t  += value_loss.detach().float()
+                accum_count += 1
                 nb += 1
                 seen += len(xb)
-                continue
+                swa_accum += len(xb)
 
-            scaler.scale(loss / grad_accum if grad_accum > 1 else loss).backward()
-            accum_loss += loss_val
-            accum_pol  += policy_loss.item()
-            accum_val  += value_loss.item()
-            accum_count += 1
-            nb += 1
-            seen += len(xb)
-            swa_accum += len(xb)
-
-            is_step = (accum_count >= grad_accum) or (nb >= total_micros)
-            if is_step:
-                scaler.unscale_(opt)
-                if muon_opt is not None:
-                    scaler.unscale_(muon_opt)
-                raw_norm = torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), clip_norm).item()
-                if not np.isfinite(raw_norm):
-                    nan_skips += 1
-                    overflows.append((nb - 1, 0, True, True))
-                    scaler.step(opt)
+                is_step = (accum_count >= grad_accum) or (nb >= total_micros)
+                if is_step:
+                    scaler.unscale_(opt)
                     if muon_opt is not None:
-                        scaler.step(muon_opt)
-                    scaler.update()
-                else:
-                    grad_norms.append(raw_norm)
-                    if raw_norm > clip_norm:
-                        clip_count += 1
-                    scaler.step(opt)
+                        scaler.unscale_(muon_opt)
+                    raw_norm = torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), clip_norm).item()
+                    step_loss = accum_loss_t.item()
+                    if not (np.isfinite(raw_norm) and np.isfinite(step_loss)):
+                        nan_skips += 1
+                        overflows.append((nb - 1, 0, True, True))
+                        scaler.step(opt)
+                        if muon_opt is not None:
+                            scaler.step(muon_opt)
+                        scaler.update()
+                    else:
+                        grad_norms.append(raw_norm)
+                        if raw_norm > clip_norm:
+                            clip_count += 1
+                        scaler.step(opt)
+                        if muon_opt is not None:
+                            scaler.step(muon_opt)
+                        scaler.update()
+                        if scaler._scale is not None:
+                            scaler._scale.clamp_(max=float(MAX_GRAD_SCALE))
+                        if has_proj:
+                            model.project_params()
+                        total        += step_loss / accum_count
+                        policy_total += accum_pol_t.item() / accum_count
+                        value_total  += accum_val_t.item() / accum_count
+                        steps        += 1
+
+                    opt.zero_grad(set_to_none=True)
                     if muon_opt is not None:
-                        scaler.step(muon_opt)
-                    scaler.update()
-                    if scaler._scale is not None:
-                        scaler._scale.clamp_(max=float(MAX_GRAD_SCALE))
-                    if has_proj:
-                        model.project_params()
-                    total        += accum_loss / accum_count
-                    policy_total += accum_pol / accum_count
-                    value_total  += accum_val / accum_count
-                    steps        += 1
+                        muon_opt.zero_grad(set_to_none=True)
+                    accum_count = 0
+                    accum_loss_t.zero_()
+                    accum_pol_t.zero_()
+                    accum_val_t.zero_()
 
-                opt.zero_grad(set_to_none=True)
-                if muon_opt is not None:
-                    muon_opt.zero_grad(set_to_none=True)
-                accum_count = 0
-                accum_loss = accum_pol = accum_val = 0.0
-
-            if swa_accum >= RETRAIN_SWA_EVERY:
-                with torch.no_grad():
-                    torch._foreach_lerp_(swa_params, model_params, swa_alpha)
-                swa_accum -= RETRAIN_SWA_EVERY
-                swa_updates += 1
+                if swa_accum >= RETRAIN_SWA_EVERY:
+                    with torch.no_grad():
+                        torch._foreach_lerp_(swa_params, model_params, swa_alpha)
+                    swa_accum -= RETRAIN_SWA_EVERY
+                    swa_updates += 1
 
     gn = np.array(grad_norms)
     epoch_losses = [{

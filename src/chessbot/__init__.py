@@ -32,6 +32,8 @@ PX_DIR = os.getenv("PX_DIR", os.path.join(os.path.dirname(os.path.normpath(SP_DI
                                           "playxerces"))
 MODEL_DIR = os.getenv("MODEL_DIR", "")
 CUTECHESS_CLI_LOC = os.getenv("CUTECHESS_CLI_LOC", "")
+EFFORT_SCALE_TABLE = os.getenv("EFFORT_SCALE_TABLE", "")
+CTRL_MODEL = os.getenv("CTRL_MODEL", "")
 
 import chess
 WHITE_WINNING_WHITE_MOVE = chess.Board("rn5N/p2p3p/b2k3n/5p2/1p2P3/8/PPPP1PPP/RNBQKB1R w KQ - 1 12")

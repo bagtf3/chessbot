@@ -2,7 +2,7 @@
 
 Writes <checkpoint stem>.ctrl/ next to the checkpoint:
   init.onnx   root context (1,48) -> p, FiLM scale and beta per conv block
-  step.onnx   one check-in (1,64) plus the running state -> head logits and
+  step.onnx   one check-in (1, checkin_dim) plus the running state -> head logits and
               the next state (the cached causal step graph of
               search_controller_model.md)
   meta.json   shapes, input / output names, heads, feature version and
@@ -99,7 +99,12 @@ class StepGraph(nn.Module):
 
 def export(ckpt_path):
     ckpt = torch.load(ckpt_path, weights_only=False, map_location="cpu")
-    model = T.Controller(**ckpt["model_config"])
+    # a model trained with dropped check-in columns takes only the kept ones;
+    # meta.json names them so the C++ loader feeds exactly those
+    keep = ckpt["model"].get("ck_keep")
+    keep = list(range(T.CHECKIN_DIM)) if keep is None else keep.tolist()
+    drop = [i for i in range(T.CHECKIN_DIM) if i not in set(keep)]
+    model = T.Controller(**ckpt["model_config"], drop=drop)
     model.load_state_dict(ckpt["model"])
     model.eval()
     init_g, step_g = InitGraph(model).eval(), StepGraph(model).eval()
@@ -118,7 +123,7 @@ def export(ckpt_path):
                           input_names=["context"], output_names=["p", "film_scale", "film_beta"],
                           dynamo=False)
         p, fs, fb = init_g(torch.zeros(1, T.CONTEXT_DIM))
-        example = (torch.zeros(1, T.CHECKIN_DIM), p, fs, fb, torch.zeros(1, T.WIDTH),
+        example = (torch.zeros(1, len(keep)), p, fs, fb, torch.zeros(1, T.WIDTH),
                    torch.zeros(1, 1), *[torch.zeros(r, T.WIDTH) for r in cache_rows])
         torch.onnx.export(step_g, example, os.path.join(out_dir, "step.onnx"),
                           opset_version=OPSET, input_names=step_inputs,
@@ -130,13 +135,16 @@ def export(ckpt_path):
             "width": T.WIDTH, "k": k, "dilations": dil, "cache_rows": cache_rows,
             "n_blocks": len(dil), "heads": "two_head" if heads == "both" else "quality_only",
             "feature_version": meta_coll["feature_version"], "check_every": CHECK_EVERY,
-            "context_dim": T.CONTEXT_DIM, "checkin_dim": T.CHECKIN_DIM,
+            "context_dim": T.CONTEXT_DIM, "checkin_dim": len(keep),
             "context_names": meta_coll["context_feature_names"],
-            "checkin_names": meta_coll["checkin_feature_names"],
+            "checkin_names": [meta_coll["checkin_feature_names"][i] for i in keep],
+            # the EMA spans the Qema / Qdelta features were collected under
+            "qema_span": meta_coll["search_overrides"]["qema_span"],
+            "qdelta_span": meta_coll["search_overrides"]["qdelta_span"],
             "init_inputs": ["context"], "init_outputs": ["p", "film_scale", "film_beta"],
             "step_inputs": step_inputs, "step_outputs": step_outputs}
 
-    diff, fixture = parity(model, out_dir, ckpt, cache_rows)
+    diff, fixture = parity(model, out_dir, ckpt, cache_rows, keep)
     meta["parity_max_abs_diff"] = diff
     with open(os.path.join(out_dir, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
@@ -164,9 +172,10 @@ def run_cached(init_sess, step_sess, context, checkins, cache_rows):
     return np.array(out)
 
 
-def parity(model, out_dir, ckpt, cache_rows):
+def parity(model, out_dir, ckpt, cache_rows, keep):
     """Max |logit diff| between the exported cached graphs and the PyTorch
-    full causal forward on test trajectories, plus a small fixture."""
+    full causal forward on test trajectories, plus a small fixture. The
+    graphs and the fixture take only the kept check-in columns."""
     import onnxruntime as ort
     so = ort.SessionOptions()
     so.intra_op_num_threads = so.inter_op_num_threads = 1
@@ -188,10 +197,11 @@ def parity(model, out_dir, ckpt, cache_rows):
         for d in data:
             ref = model(torch.from_numpy(d["context"])[None],
                         torch.from_numpy(d["checkins"])[None])[0].numpy()
-            got = run_cached(init_sess, step_sess, d["context"], d["checkins"], cache_rows)
+            kept = d["checkins"][:, keep]
+            got = run_cached(init_sess, step_sess, d["context"], kept, cache_rows)
             worst = max(worst, float(np.abs(got - ref).max()))
             if len(ctxs) < FIXTURE_TRAJ:
-                ctxs.append(d["context"]); cks.append(d["checkins"]); logits.append(ref)
+                ctxs.append(d["context"]); cks.append(kept); logits.append(ref)
     n = max(len(c) for c in cks)
     fixture = {"context": np.stack(ctxs).astype(np.float32),
                "lengths": np.array([len(c) for c in cks], np.int32),

@@ -6,15 +6,16 @@ from time import time as _now
 import chess, chess.syzygy
 import numpy as np
 
+import pyfastchess
 from pyfastchess import MCTSTree as fasttree
 from pyfastchess import Board as fastboard
 from pyfastchess import LEAF_XC0BPA, terminal_value_white_pov
 
 from pyfastchess import SearchParams
 
-from chessbot import ENDGAME_LOC
+from chessbot import ENDGAME_LOC, EFFORT_SCALE_TABLE
 from chessbot.config import XC0H_K
-from chessbot.utils import rnd, proven_mate
+from chessbot.utils import rnd, proven_mate, blend_to_uniform
 
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
@@ -43,7 +44,54 @@ PV_MAX = 64
 EXPERT_CODES = {"sf": ("stockfish", "sf"), "lc0": ("lc0", "lc0")}
 EXPERT_METHODS = {m for m, _ in EXPERT_CODES.values()}
 # lc0 record fields left off an lc0 ply: the controller stats are xc0's own
-LC0_DROP_FIELDS = ("ctrl", "ctrl_sum")
+LC0_DROP_FIELDS = ("ctrl", "ctrl_sum", "proven_pv", "proven_winner", "proven_by")
+
+
+def build_proven_pv_policy(board, co_mates, pv_uci, prior_clip_max):
+    """Build sparse [(policy_idx, prob), ...] for an attacker ply on a proven PV.
+
+    Weights all proven winning moves in co_mates by 1 / (1 + 0.5 * (plies - p_min)),
+    allocates 0.95 total mass to proven mates (1.0 if all legal moves mate) and
+    0.05 uniformly over remaining legal moves, then clips via blend_to_uniform.
+    """
+    lms = board.legal_moves()
+    if not lms:
+        return []
+    idx_map = dict(zip(lms, board.moves_to_indices(lms)))
+    mate_map = {}
+    for u, p in (co_mates or ()):
+        if u in idx_map:
+            mate_map[u] = min(int(p), mate_map.get(u, 10**9))
+    if pv_uci in idx_map and pv_uci not in mate_map:
+        mate_map[pv_uci] = 1
+
+    probs = np.zeros(len(lms), dtype=np.float64)
+    if not mate_map:
+        probs[:] = 1.0 / len(lms)
+    else:
+        p_min = min(mate_map.values())
+        raw = {u: 1.0 / (1.0 + 0.5 * max(0, p - p_min)) for u, p in mate_map.items()}
+        w_sum = sum(raw.values())
+        n_other = len(lms) - len(mate_map)
+        mate_mass = 0.95 if n_other > 0 else 1.0
+        other_prob = (1.0 - mate_mass) / n_other if n_other > 0 else 0.0
+        for i, u in enumerate(lms):
+            if u in raw:
+                probs[i] = mate_mass * (raw[u] / w_sum)
+            else:
+                probs[i] = other_prob
+
+    probs = blend_to_uniform(probs, 1e-6, float(prior_clip_max))
+    return [(int(idx_map[u]), float(p)) for u, p in zip(lms, probs) if p > 0.0]
+
+
+def build_uniform_legal_policy(board):
+    lms = board.legal_moves()
+    if not lms:
+        return []
+    idxs = board.moves_to_indices(lms)
+    p = 1.0 / len(lms)
+    return [(int(idx), float(p)) for idx in idxs]
 
 
 def build_raw_visits_sparse(board, ucis, visits):
@@ -126,9 +174,9 @@ class MCTSTree(fasttree):
         self.effort_q_edges = None
         self.effort_d_edges = None
         self.effort_ply_edges = None
-        if cfg.effort_scale_table:
+        if EFFORT_SCALE_TABLE and cfg.effort_alpha:
             from chessbot.effort_scale import Q_EDGES, D_EDGES, PLY_EDGES, bin_key
-            lut_data = json.load(open(cfg.effort_scale_table))
+            lut_data = json.load(open(EFFORT_SCALE_TABLE))
             self.effort_lut = lut_data.get(str(cfg.effort_alpha), {})
             edges = lut_data.get("edges", {})
             self.effort_q_edges   = tuple(edges.get("Q",   Q_EDGES))
@@ -180,6 +228,7 @@ class MCTSTree(fasttree):
 
         # if here we are sampling
         details = self.root_child_details()
+        self.cached_root_details = details
         if not details:
             return xerces_move, xerces_method, xerces_move
 
@@ -438,10 +487,132 @@ class ChessGame(object):
         if self.tree.get_params("ctrl_enable")["ctrl_enable"] != on:
             self.tree.set_params(ctrl_enable=on, ctrl_record=on and self.config.ctrl_record)
 
+    def check_proven_adjudication(self, method, mv):
+        """Return (winner_white_pov, pv_steps, proven_by) if this move should
+        adjudicate on proven mate. Selfplay adjudicates on any proven win or
+        loss (including SF/lc0 mate proofs); validation only claims victory
+        when the moving engine proves its own win (never resigns on self-proven
+        loss)."""
+        cfg = self.config
+        turn = self.turn()
+        r = self.tree.root()
+
+        if method not in EXPERT_METHODS:
+            if not (cfg.sticky_bounds and r.lo == r.hi != 0):
+                return 0, None, None
+            winner = int(r.lo)
+            if cfg.is_validation_run and (winner > 0) != turn:
+                return 0, None, None
+            if cfg.is_validation_run:
+                return winner, None, "xc0"
+            pv = self.tree.proven_pv() if hasattr(self.tree, "proven_pv") else []
+            return winner, pv, "xc0"
+
+        # Expert turn (SF / lc0): adjudicate in selfplay only
+        if cfg.is_validation_run:
+            return 0, None, None
+        winner = 0
+        proven_by = None
+        max_p = 32
+        if self.sf_mate:
+            winner = (1 if self.sf_mate > 0 else -1) * (1 if turn else -1)
+            proven_by = "sf"
+            max_p = min(32, abs(int(self.sf_mate)) * 2 + 1)
+        elif cfg.sticky_bounds and r.lo == r.hi != 0:
+            winner = int(r.lo)
+            proven_by = "xc0"
+        if winner == 0:
+            return 0, None, None
+        pv = []
+        if proven_by == "xc0" and hasattr(self.tree, "proven_pv"):
+            pv = self.tree.proven_pv()
+        elif hasattr(pyfastchess, "extract_proven_pv"):
+            pv = pyfastchess.extract_proven_pv(self.board, winner, max_p, mv)
+        return winner, pv, proven_by
+
+    def adjudicate_proven_mate(self, winner, pv, root_mv, proven_by="xc0"):
+        """Verify PV ends in checkmate, append remaining PV plies (after
+        root_mv) with exact WDL/md/policy targets (selfplay only), and
+        adjudicate the game as proven_mate."""
+        cfg = self.config
+        if (not cfg.is_validation_run and pv and pv[0]["uci"] == root_mv
+                and len(pv) > 1):
+            # Verify the PV actually reaches checkmate before writing any PV records
+            check_b = fastboard(self.board.fen())
+            pv_ok = True
+            for step in pv[1:]:
+                if check_b.is_game_over()[0] != "none":
+                    pv_ok = False
+                    break
+                try:
+                    check_b.push_uci(step["uci"])
+                except Exception:
+                    pv_ok = False
+                    break
+            if pv_ok and check_b.is_game_over()[0] == "checkmate":
+                total_len = len(pv)
+                # Sync ply 0 mate distance to verified PV length
+                ply0 = self.tree_data.get(self.plies - 1)
+                if ply0 is not None:
+                    atk0 = bool(pv[0]["attacker"])
+                    ply0["xc0_mate_distance"] = (
+                        ((total_len + 1) // 2) if atk0 else -(total_len // 2)
+                    )
+                for i in range(1, total_len):
+                    step = pv[i]
+                    mv = step["uci"]
+                    attacker = bool(step["attacker"])
+                    rem = total_len - i
+                    Y = (1.0, 0.0, 0.0) if attacker else (0.0, 0.0, 1.0)
+                    md = ((rem + 1) // 2) if attacker else -(rem // 2)
+                    pwht = 1.0 if attacker else 0.0
+                    sparse_pol = (
+                        build_proven_pv_policy(
+                            self.board, step.get("co_mates"), mv, cfg.prior_clip_max
+                        )
+                        if attacker
+                        else build_uniform_legal_policy(self.board)
+                    )
+                    rec = {
+                        "move_played": mv,
+                        "xc0_move": mv,
+                        "sel_method": "proven_pv",
+                        "stop_reason": "proven_pv",
+                        "proven_by": proven_by,
+                        "best_wdl": Y,
+                        "Q_stm": 1.0 if attacker else -1.0,
+                        "xc0_mate_distance": md,
+                        "proven_pv_md": md,
+                        "proven_pv_pwht": pwht,
+                        "policy": sparse_pol,
+                        "candidate_moves": [],
+                    }
+                    if cfg.encoding_type == "xc0-bpa":
+                        rec["xc0bpa"] = self.board.encode("xc0-bpa")
+                    elif cfg.encoding_type == "xc0h":
+                        rec["xc0h"] = self.board.history_tokens(XC0H_K)
+                    self.tree_data[self.plies] = rec
+                    self.board.push_uci(mv)
+                    if self.python_chess_board is not None:
+                        self.python_chess_board.push(chess.Move.from_uci(mv))
+                    self.moves_played.append(mv)
+                    self.plies += 1
+
+        self.outcome = float(winner)
+        self.end_reason = "proven_mate"
+        return True
+
     def push_move(self, mv, method, xc0_move):
+        # Capture proven-mate adjudication state BEFORE advance_move wipes the tree
+        proven_winner, proven_pv, proven_by = self.check_proven_adjudication(method, mv)
         # collect search data then push and update
         self.collect_tree_search_data(mv, method, xc0_move)
-        return self.advance_move(mv, method)
+        terminal = self.advance_move(mv, method)
+        if not terminal and proven_winner != 0:
+            return self.adjudicate_proven_mate(
+                proven_winner, proven_pv, mv, proven_by=proven_by
+            )
+        return terminal
 
     def advance_move(self, mv, method):
         if method not in EXPERT_METHODS:
@@ -479,7 +650,10 @@ class ChessGame(object):
     
         # C++ summaries
         avg_depth, max_depth = self.tree.depth_stats()
-        details = self.tree.root_child_details()
+        details = getattr(self.tree, "cached_root_details", None)
+        self.tree.cached_root_details = None
+        if details is None:
+            details = self.tree.root_child_details()
 
         sims = int(self.tree.sims_completed_this_move)
         total_children = len(details)
@@ -683,7 +857,28 @@ class ChessGame(object):
             self.recents[-1] = entry
         else:
             self.recents.append(entry)
-        return self.advance_move(mv, method)
+        # Capture lc0 or xc0 proven mate before advance_move wipes the tree
+        proven_winner, proven_pv, proven_by = 0, None, None
+        if not self.config.is_validation_run:
+            if lc0.get("proven_winner"):
+                proven_winner = int(lc0["proven_winner"])
+                proven_pv = lc0.get("proven_pv") or []
+                proven_by = lc0.get("proven_by", "lc0")
+            elif self.config.sticky_bounds:
+                r = self.tree.root()
+                if r.lo == r.hi != 0:
+                    proven_winner = int(r.lo)
+                    proven_pv = (
+                        self.tree.proven_pv() if hasattr(self.tree, "proven_pv") else []
+                    )
+                    proven_by = "xc0"
+
+        terminal = self.advance_move(mv, method)
+        if not terminal and proven_winner != 0:
+            return self.adjudicate_proven_mate(
+                proven_winner, proven_pv, mv, proven_by=proven_by
+            )
+        return terminal
 
     def make_move_from_tree(self):
         """ Play best-by-visits  """

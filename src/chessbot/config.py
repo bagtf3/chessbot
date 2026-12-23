@@ -14,8 +14,6 @@ class Config(object):
     # files
     selfplay_dir = SP_DIR
     run_tag = "dummy"
-    init_model = MODEL_DIR + 'dummy.ts'
-    previous_run_tag = None
 
     # highest level params
     is_validation_run = False
@@ -60,16 +58,12 @@ class Config(object):
     sims_ceiling = 800
     sims_schedule = None   # {start_ply: ceiling}
 
-    # per-bin sims scaling; "" disables. effort_alpha is sampled per game.
-    effort_scale_table = ""
+    # per-bin sims scaling (table path via EFFORT_SCALE_TABLE in .env); 0.0 disables.
     effort_alpha = 0.0
 
-    # search controller (C++, pyfastchess controller.cpp; the rules are
-    # documented at the ctrl params in mcts.hpp). ctrl_model: an exported
-    # two-head <checkpoint>.ctrl dir, loaded once per worker; ctrl_enable needs
-    # it. Off on Stockfish's turns in vs-SF games. Without it a search runs to
-    # sims_ceiling.
-    ctrl_model = ""
+    # search controller (C++, pyfastchess controller.cpp; model path via
+    # CTRL_MODEL in .env, loaded once per worker; ctrl_enable needs it). Off on
+    # Stockfish's turns in vs-SF games. Without it a search runs to sims_ceiling.
     ctrl_enable = False
     ctrl_min_stop = 300         # earliest stop; sims_max is held at least this
     ctrl_s_thresh = 0.95
@@ -93,9 +87,8 @@ class Config(object):
     checkin_break = False       # collect_many_leaves returns at each check-in
 
     # Game / lineage budget: n_epochs stops the lineage once current_epoch >= n_epochs
-    # (None or 0 = run continuously). n_games kept only for legacy configs.
+    # (None or 0 = run continuously).
     n_epochs = None
-    n_games = 128
     games_at_once = 128
     micro_batch = 4
     macro_batch = 256
@@ -105,7 +98,6 @@ class Config(object):
     max_game_length = 200
     min_game_length = 5
     use_syzygy = False
-    use_material_diff = True
 
     allow_resignation = False
     resign_threshold = 0.80
@@ -135,8 +127,6 @@ class Config(object):
     rescore_esl_blunder = 0.10
     rescore_n_sf_workers = 1
 
-    train_on_stockfish = True
-
     kl_quantile_lr       = 0.0005 # step size for the online trackers (~1/lr, ~2000)
 
     game_probs = {
@@ -165,6 +155,8 @@ class Config(object):
     recent_visits_span = 400    # visit_share EMA span
     # proven results are exact leaves and a proven root plays its proof
     sticky_bounds = False
+    # weight on MCH in PUCT select_q: Q + mch_lambda * MCH - k * D (clamped [0, 1])
+    mch_lambda = 1.0
     # mate scout: a full-width forced-mate search on fresh leaves whose
     # parent |mch| is at least scout_mch_gate (0 = every leaf), scout_plies
     # deep (0 = off). limits per call: time in us and nodes, None = no cap
@@ -208,7 +200,6 @@ class Config(object):
 
     # LC0 distillation enrichment
     lc0_distill_model_name = ''   # e.g. 't1-large'; trt cache path via LC0_DISTILL_TRT_CACHE env
-    lc0_distill_batch_size = 64   # positions per ORT inference call
 
     # board encoding fed to the model; selfplay and retrain must agree.
     encoding_type            = "xc0"        # "xc0" | "xc0h" | "xc0-bpa" | "lc0"

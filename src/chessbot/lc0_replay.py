@@ -63,7 +63,6 @@ def create_lc0_replay_config(cfg, yaml_file=None):
     pcfg.use_syzygy = False
     pcfg.allow_resignation = False
     pcfg.use_eval_draw = False
-    pcfg.use_material_diff = False
 
     pcfg.dirichlet_eps = 0.0
     pcfg.move_sample_temp_plies = 0

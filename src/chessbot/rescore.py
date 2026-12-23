@@ -927,6 +927,9 @@ class Rescorer(object):
 
     def admit(self, entry, okey, tsl, klv, klp, shaky, is_draw, n_legal):
         """The one way into live_buffer. Returns True if the sample was taken."""
+        if entry[7] != 0:
+            self.live_buffer.append(entry, okey)
+            return True
         if n_legal <= 1:
             ok = random.random() < ACCEPT_ONE_LEGAL_P
         else:
@@ -1013,6 +1016,21 @@ class Rescorer(object):
             policy[idx] = prob
         return (x, policy, self.opening_counts.key(board, x), pwht, kl, len(lms))
 
+    def training_data_from_proven_pv(self, board, tr):
+        """One proven-mate PV ply: pristine WDL, md, and policy (pwht=1 on
+        attacker plies, 0 on defender plies), skipping Stockfish rescore."""
+        lms = board.legal_moves()
+        x = self.ply_x(tr, board)
+        policy = np.zeros(1858, dtype=np.float32)
+        for idx, prob in tr.get('policy', ()):
+            policy[int(idx)] = float(prob)
+        Y = np.asarray(tr['best_wdl'], dtype=np.float32)
+        pwht = float(tr.get('proven_pv_pwht', 0.0))
+        md = int(tr.get('proven_pv_md', tr.get('xc0_mate_distance', 0)))
+        proven_by = tr.get('proven_by', 'xc0')
+        return (x, policy, Y, pwht, md, proven_by,
+                self.opening_counts.key(board, x), len(lms))
+
     def start_game(self, pkl_file):
         path = str(pkl_file)
         opener = gzip.open if path.lower().endswith('.gz') else open
@@ -1046,7 +1064,6 @@ class Rescorer(object):
         # prior_clip_max and the KL boosts are read live instead: a reload of
         # those applies to every target built from then on.
         game_cfg = SimpleNamespace(
-            train_on_stockfish=cfg.train_on_stockfish,
             rescore_equiv_min=cfg.rescore_equiv_min,
             rescore_equiv_max=cfg.rescore_equiv_max,
             rescore_esl_inaccuracy=cfg.rescore_esl_inaccuracy,
@@ -1085,6 +1102,19 @@ class Rescorer(object):
             tr = plies[i]
             tr['stm'] = bool(turn)
             tr['z_wdl'] = z_to_wdl(result if turn else -result)
+
+            # proven-mate adjudication PV ply: handle BEFORE candidate_moves check
+            # (PV plies have candidate_moves=[] and prebuilt sparse policy)
+            if tr.get('sel_method') == 'proven_pv':
+                tr['kl'] = 0.0
+                tr['kl_value'] = 0.0
+                if not skip_all_training:
+                    game_state.setdefault('proven_pv_examples', []).append(
+                        (i, turn, self.training_data_from_proven_pv(b_fast, tr)))
+                board_ch.push(move_ch)
+                b_fast.push_uci(mv)
+                continue
+
             outcome = outcomes[i] if turn else outcomes[i][::-1].copy()
             tr['wdl_target'] = blend_wdl_stm(outcome, tr.get('best_wdl'))
             cm = tr.get('candidate_moves', [])
@@ -1101,7 +1131,7 @@ class Rescorer(object):
             tr['kl_value'] = (float(kl_divergence(wdl, nn_wdl))
                               if wdl is not None and nn_wdl is not None else 0.0)
 
-            if is_sf_move and ((not cfg.train_on_stockfish) or skip_all_training):
+            if is_sf_move and skip_all_training:
                 board_ch.push(move_ch)
                 b_fast.push_uci(mv)
                 continue
@@ -1672,6 +1702,29 @@ class Rescorer(object):
             self.count_offer('vsl', self.admit(
                 (x, None, sparsify_policy(policy), Y, vwht, pwht, 'lc0', ply_md(node)),
                 okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
+
+        # proven-mate adjudication PV plies: pristine WDL & md, never dropped (md != 0).
+        # Counted in xc0 stats only when xc0 proved the mate; SF/lc0 proofs stay out of stats.
+        for ply_i, stm, (x, policy, Y, pwht, md, proven_by, okey, n_legal) in (
+                game_state.get('proven_pv_examples', ())):
+            node = game_state['plies'][ply_i]
+            node['wdl_target'] = Y
+            node['mate_distance'] = md
+            src = 'xc0' if proven_by == 'xc0' else (SF_SOURCE if proven_by == 'sf' else 'lc0')
+            entry = (x, None, sparsify_policy(policy), Y, 1.0, pwht, src, md)
+            self.opening_counts.bump(okey)
+            ok = self.admit(entry, okey, 0.0, 0.0, 0.0, False, is_draw, n_legal)
+            if proven_by == 'xc0':
+                # (cpl, depth, esl) on the game record only; the acc and
+                # trend stats read SF-scored plies
+                cpl_by_ply[ply_i] = (0, None, 0.0)
+                sc['offered'] += 1
+                scw['offered'] += 1
+                if ok:
+                    sc['accepted'] += 1
+                    scw['accepted'] += 1
+            else:
+                self.count_offer('sf' if proven_by == 'sf' else 'vsl', ok)
 
         # loop 2: compute WDL targets and add to training
         for tup, aux in zip(pending, pending_aux):

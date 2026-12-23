@@ -725,12 +725,10 @@ class GameGenerator:
             self.used_fens.discard(self.used_fens_order.popleft())
 
     def validation_games(self, cfg=None, n_pairs=None):
-        """n_pairs positions, each played from both sides -- 2*n_pairs specs.
-        Defaults to cfg.n_games // 2 for the old round-shaped caller, where
-        the whole round was the batch."""
+        """n_pairs positions, each played from both sides -- 2*n_pairs specs."""
         if cfg is None:
             cfg = self.config
-        n = n_pairs if n_pairs is not None else cfg.n_games // 2
+        n = n_pairs if n_pairs is not None else cfg.validation_games_per_batch // 2
 
         val_probs = cfg.validation_game_probs
         types = list(val_probs.keys())

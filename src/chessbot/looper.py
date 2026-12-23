@@ -17,7 +17,7 @@ from pyfastchess import (
     raw_cache_bulk_insert_np, priors_cache_clear, priors_cache_stats, MCTSForest
 )
 
-from chessbot import SF_LOC
+from chessbot import SF_LOC, CTRL_MODEL
 
 from chessbot.infer_ort_trt import make_ort_trt_infer
 
@@ -111,13 +111,19 @@ class GameLooper(object):
         # the search controller lives in C++ (one model per process); trees
         # with ctrl_enable refuse to build without it, so it loads before
         # the first game. load_reload_model reports both loads as one line.
-        if cfg.ctrl_model:
+        if CTRL_MODEL:
             import pyfastchess
             try:
-                pyfastchess.load_search_controller(cfg.ctrl_model)
+                meta = pyfastchess.load_search_controller(CTRL_MODEL)
+                # Qema / Qdelta features depend on the EMA spans they were
+                # collected under
+                for k in ("qema_span", "qdelta_span"):
+                    if cfg.ctrl_enable and k in meta and meta[k] != getattr(cfg, k):
+                        raise ValueError(f"{k} {getattr(cfg, k)} does not match "
+                                         f"the controller's {meta[k]}")
             except Exception as e:
                 print(f"{self.load_tag()} load FAILED: controller "
-                      f"{cfg.ctrl_model}: {e}", flush=True)
+                      f"{CTRL_MODEL}: {e}", flush=True)
                 raise
 
         self.pull_from_queue()
@@ -565,7 +571,8 @@ class GameLooper(object):
                         self.submit_expert(game)
 
                     if (game.tree.sims_completed_this_move
-                            >= game.config.expert_move_sims):
+                            >= game.config.expert_move_sims
+                            or bool(game.tree.es_stop_reason)):
                         if game.expert_pending and game.expert_ready:
                             if game.expert == "lc0":
                                 self.lc0_move_times.append(

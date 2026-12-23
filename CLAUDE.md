@@ -31,85 +31,19 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 - `src/chessbot/model.py` — all model architectures
 - `src/chessbot/utils.py` — `GameGenerator`, scoring utils, SF helpers
 - `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
-- `scripts/retrain_worker.py` — subprocess target for model retraining
+- `src/chessbot/retrain_worker.py` — retrain process (spawned per cycle)
+- `src/chessbot/selfplay_runner.py` — worker fleet, retrain launch/poll
+- `src/chessbot/replay_buffer.py` — shard buffers and draw constants
 
-## Board Encoding (the sauce)
-64 integer tokens, one per square, always in STM-as-white orientation (flip via `sq ^ 56`).
-
-| Token | Meaning |
-|---|---|
-| 0 | Empty |
-| 1-5 | STM pawn, knight, bishop, rook, queen |
-| 6 | STM king, no castling rights |
-| 7 | STM king, kingside only |
-| 8 | STM king, queenside only |
-| 9 | STM king, both sides (BASE=9) |
-| 10-18 | OPP pieces (same structure, +9 offset) |
-| 19 | En passant square |
-
-- Castling rights encoded into the king token — no separate planes needed
-- EP encoded as a token ON the ep square — model gets spatial/file context for free
-- History planes ARE used: `encoding_type=xc0h` with `history_K` past-ply boards stacked
-  into the position embedding. The "AZ history planes are cargo cult" hypothesis was
-  tested head-to-head against a no-history encoding and rejected decisively — history
-  helps. Do not resurrect the no-history variant as a default.
-- vocab_size=21 in all models
-
-## Active Model Architecture
-m137_8c8t: `build_pt_expandy_swiglu` (registry key `m13-7-8c8t-d256`):
-- xc0h stem -> plain + gated expandy convs -> add pos -> FF + SwiGLU tx blocks,
-  LayerNorm throughout
-- Gated expandy: grouped 3x3 + 1x1 pointwise, sigmoid gate per square/channel
-- Per-channel PReLU; tanh-gated attention on SwiGLU blocks
-- Global accumulator tokens for W/D/L, SmartGate and from/to policy
-- SmartGate: policy - scale * sigmoid(gate_raw), suppress-only, legality BCE gate loss
-- PyTorch fp16 autocast
-- Policy: 1858 legal logits scattered to 4288 flat
-- Value: WDL 3-class softmax, STM-POV
-- Inference: ORT+TRT fp16 via `infer_ort_trt.py` / `prepare_trt`
-- Dims, block counts and init values live in the builder in `model.py` (a path
-  for when a task needs them, not an instruction to go look)
-
-## MCTS
-- `MCTSTree` extends C++ `fasttree`, adds Python-side noise, sampling and per-move params
-- `best()` returns 3-tuple: `(move_uci, method, xerces_top_if_sampled_diff)`
-- Stopping: the search controller (C++, two-head ONNX model, check-ins every 100
-  root visits). Stops are `ctrl` (heads agree) or `lock` (visit dominance); a
-  low-quality lock is extended up to `ctrl_ext_max` times. It is the only stop
-  rule; without it a search runs to `sims_max`. Design: `SEARCH_CONTROLLER.md`.
-- Sims: `sims_ceiling`, `sims_schedule` by ply, scaled per move by
-  the effort table; the controller's `ctrl_min_stop` is the floor
-- c_puct scalar or `{ply: value}`; dirichlet noise per move
-
-## Training Loop
-- Workers play N games concurrently, batch NN inference centrally
-- Finished games → `Rescorer.analyze_and_rescore()` (post-hoc SF analysis per ply)
-- Blunder detection → visit redistribution → flat 4288-dim policy targets
-- `training_queue_buffer` games accumulated → pause workers → retrain subprocess → unpause
-- VRAM reclaimed via spawn process before retrain
-- Each retrain draws primary + replay + historic shards; the counts are the
-  `RETRAIN_*_SHARDS` constants in `replay_buffer.py`. Historic can be set to 0
-  (draw, validation slice and its csv row all switch off). After a successful
-  retrain: primary → replay buffer, the drawn replay shards are discarded, and
-  historic shards stay in place (historic is read-only and can be redrawn).
-- Historic corpus lives at `BOOTSTRAP_PKL_GZ` (pkl.gz shards, not tfrecords —
-  the `BOOTSTRAP_TFREC_DIR` name survives only in legacy tfrec-era scripts).
-  Mostly older xc0 selfplay plus some lc0, mixed within shards.
-
-## Game Curriculum
-- Scenarios: startpos, UHO, pre_opened, pre_opened_mini, vs_stockfish,
-  random_init, piece_odds, piece_training
-- UHO = Unbalanced Human Openings (UHO_XXL_2022_+100_+129.pgn)
-- The mix is `game_probs` in the run's `config.yaml` (a path for when a task
-  needs it, not an instruction to go look)
-- Bootstrapped by pretraining on the historic corpus (older xc0 + lc0)
-
-## Rescore
-- Move quality is TSL (1000 x expected-score loss vs SF's best); CPL is secondary
-- SF searches are time-based, with decided / busy / normal time tiers (constants
-  at the top of `rescore.py`)
+## How It Works
+Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and
+validation: `XERCES.md`. Read it when a task needs it.
+- History planes (`xc0h`) beat no-history head-to-head. Do not resurrect the
+  no-history variant as a default.
 
 ## Repo docs
+- `XERCES.md`: how the engine works; keep it current, name constants rather
+  than copying their values
 - `CHANGELOG.md`: brief entries for finished features only. Do NOT update it per
   turn or while a feature is still being developed or tuned; the user says when.
 - Roadmaps: `ROADMAP_SEARCH.md`, `ROADMAP_MODEL.md`, `ROADMAP_INFRA.md`
@@ -119,9 +53,6 @@ m137_8c8t: `build_pt_expandy_swiglu` (registry key `m13-7-8c8t-d256`):
   keys, stop reasons and log fields for analysis of pre-sp10 or older runs. Read it
   only when working with old data.
 
-## Validation Ladder
-- Paired games from UHO positions (each played as both colors)
-- Score > 0.5 vs Stockfish fixed depth → increment depth
 ## Coding Conventions
 - All Q values are white-POV in C++; Python flips with `sign = 1 if white_to_move else -1`
 - STM-POV value = `Q_white * sign`

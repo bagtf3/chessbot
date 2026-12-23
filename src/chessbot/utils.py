@@ -1030,15 +1030,9 @@ class RateMeter(object):
 
 
 # games in the per-SF-scenario score EMA; vs_stockfish's also drives the
-# adaptive SF depth in the runner. It starts just inside the runner's lowest
-# depth band, so a fresh run opens at validation depth - 2 and earns its way
-# up; every other SF scenario starts at 0.5.
+# adaptive SF depth in the runner. Every SF scenario starts at SCORE_EMA_START.
 SCORE_EMA_SPAN = 200
-SCORE_EMA_START = {"vs_stockfish": 0.34}
-
-
-def score_ema_start(scenario):
-    return SCORE_EMA_START.get(scenario, 0.5)
+SCORE_EMA_START = 0.5
 
 
 def sf_bucket(vs_sf, sf_flag):
@@ -1088,7 +1082,7 @@ def accumulate_game_stats(g, stats, sf_overall, result_is_bot_pov=True):
     # result is WHITE-POV: the bot won iff the opponent lost
     bot_won = r != 0 and ((r < 0) if opp_is_white else (r > 0))
     s = 0.5 if r == 0 else float(bot_won)
-    ema = o.get("ema", score_ema_start(scenario))
+    ema = o.get("ema", SCORE_EMA_START)
     o["ema"] = ema + (s - ema) * 2.0 / (SCORE_EMA_SPAN + 1)
     if r == 0:
         o["D"] += 1
@@ -1229,7 +1223,7 @@ def print_summary_from_stats(stats, sf_overall, quality=None):
         print(
             f"{label:<12}: {total:>6}  W/D/L={wdl:<{wdl_w}}  "
             f"score={score:.3f} "
-            f"(ema{SCORE_EMA_SPAN}={o.get('ema', score_ema_start(scenario)):.3f})  "
+            f"(ema{SCORE_EMA_SPAN}={o.get('ema', SCORE_EMA_START):.3f})  "
             f"avg_plies={avg:.1f}"
         )
     print("~" * LOG_WIDTH)

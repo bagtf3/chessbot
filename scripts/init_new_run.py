@@ -279,8 +279,7 @@ def main():
             print(f"[clone] {carry_verb} {name} from {clone_tag}")
 
         from chessbot.selfplay_runner import LC0_BACKLOG_FILE
-        for name in ("sf_cache.pkl.gz", "opening_counts.npz", LC0_BACKLOG_FILE,
-                     rb.CORRECTION_BUFFER_PKL):
+        for name in ("sf_cache.pkl.gz", "opening_counts.npz", LC0_BACKLOG_FILE):
             src_path = os.path.join(src_dir, name)
             if os.path.exists(src_path):
                 carry(src_path, os.path.join(dest_dir, name))

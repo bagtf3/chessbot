@@ -42,40 +42,31 @@ import numpy as np
 
 LIVE_BUFFER_SIZE = 204_800
 SHARD_SIZE = 5_120
-# correction shards (the fast track) are named apart so a retrain can draw
-# one ahead of the rest. The prefix predates the name: shards already
-# waiting in primary keep their fast track.
-CORRECTION_SHARD_PREFIX = "lc0-"
 # train-pool seed shards in primary: pretrain trained on their records, so
-# mix_holdout_shards never swaps them into the long-run holdout
+# sample_holdout_primary skips them when picking unseen holdout shards (set C)
 NO_SWAP_SHARD_PREFIX = "no-swap-"
 PRIMARY_TRIGGER_SHARDS = 288
 RETRAIN_PRIMARY_SHARDS = 24
 RETRAIN_REPLAY_SHARDS = 24
 RETRAIN_LAST_CHANCE_SHARDS = 24
-# non-lc0 primary shards read for the held-out fit check only, never trained,
-# left in primary for a later retrain
+# unseen primary shards scored before/after training (set C), left in primary
 RETRAIN_HOLDOUT_SHARDS = 2
-# after each retrain, this fraction of every held-out shard is swapped with
-# random records of the lineage's long-run holdout shard (fit_checkin_shard)
-HOLDOUT_MIX_FRAC = 0.05
-# 0 turns the historic draw off; its validation slice is then empty and skipped
-RETRAIN_HISTORIC_SHARDS = 0
 REPLAY_SEED_SHARDS = 288
 LAST_CHANCE_SEED_SHARDS = 288
-HISTORIC_VAL_SEED_SHARDS = 40
-HISTORIC_VAL_DRAW_SHARDS = 3
+HISTORIC_VAL_SEED_SHARDS = 50
+HISTORIC_VAL_DRAW_SHARDS = 2
 # initial primary fill, left short of the trigger so selfplay supplies the
 # last few shards of the first cycle rather than retraining on pure seed
 PRIMARY_SEED_SHARDS = 280
 SEED_SOURCE = "historic_seeded"
 SF_SOURCE = "sf"
 
-# Per-source validation slices (written to eval_<source>.csv when n_val > 0)
-VAL_PRIMARY_RECORDS = 5_120
-VAL_HISTORIC_RECORDS = 5_120
-VAL_LC0_RECORDS = 5_120
-VAL_SF_RECORDS = 5_120
+# Per-source minimum sample counts in A.1 to write eval_<source>.csv
+VAL_XC0_MIN = 5_120
+VAL_LC0_MIN = 2_048
+VAL_SF_MIN = 2_048
+# Before/after in-sample check per buffer (D.1, D.2, D.3)
+D_SAMPLE_PER_BUFFER = 10_240
 
 # gzip's default is 9, which costs ~4x the write time of 6 for ~4% less disk.
 # Shard writes are on the rescorer's thread and run ~96 times per retrain
@@ -88,10 +79,6 @@ POLICY_DIM = 1858
 def new_shard_path(out_dir, suffix=".pkl.zst", prefix=""):
     name = f"{prefix}{int(time.time())}-{uuid.uuid4().hex}{suffix}"
     return os.path.join(out_dir, name)
-
-
-def is_correction_shard(path):
-    return os.path.basename(path).startswith(CORRECTION_SHARD_PREFIX)
 
 
 def is_no_swap_shard(path):
@@ -275,10 +262,6 @@ def read_shard(path):
 LIVE_BUFFER_PKL = "live_buffer.pkl"
 LIVE_BUFFER_BACKUP_ZST = "live_buffer_backup.pkl.zst"
 LIVE_BUFFER_BACKUP_GZ = "live_buffer_backup.pkl.gz"
-# the correction buffer's untrained samples, saved beside the live buffer's
-CORRECTION_BUFFER_PKL = "correction_buffer.pkl"
-CORRECTION_BUFFER_BACKUP_ZST = "correction_buffer_backup.pkl.zst"
-CORRECTION_BUFFER_BACKUP_GZ = "correction_buffer_backup.pkl.gz"
 
 
 def find_live_buffer(run_dir):
@@ -311,29 +294,15 @@ def write_pkl_shard_plain(records, path):
     os.replace(tmp_path, path)
 
 
-def sync_live_buffer(run_dir, records, correction=None):
-    """Write live_buffer (plain columnar v2 + zst backup) and optional
-    correction_buffer into <lineage>/buffers/."""
+def sync_live_buffer(run_dir, records):
+    """Write live_buffer (plain columnar v2 + zst backup) into <lineage>/buffers/."""
     buf = os.path.join(run_dir, "buffers")
     os.makedirs(buf, exist_ok=True)
     pkl_path = os.path.join(buf, LIVE_BUFFER_PKL)
     zst_path = os.path.join(buf, LIVE_BUFFER_BACKUP_ZST)
     write_pkl_shard_plain(records, pkl_path)
     write_v2_shard(records, zst_path)
-    if correction is not None:
-        write_pkl_shard_plain(correction, os.path.join(buf, CORRECTION_BUFFER_PKL))
-        write_v2_shard(correction, os.path.join(buf, CORRECTION_BUFFER_BACKUP_ZST))
     return pkl_path
-
-
-def read_correction_buffer(run_dir):
-    """The saved correction buffer in buffers/, or None."""
-    buf = os.path.join(run_dir, "buffers")
-    for name in (CORRECTION_BUFFER_PKL, CORRECTION_BUFFER_BACKUP_ZST, CORRECTION_BUFFER_BACKUP_GZ):
-        p = os.path.join(buf, name)
-        if os.path.exists(p):
-            return read_live_buffer(p)
-    return None
 
 
 def list_shard_files(dir_path):
@@ -361,32 +330,24 @@ def sample_records(records, n):
 
 
 def sample_retrain_primary(primary, n):
-    """Two random correction shards when 3+ are waiting, one when 1-2 are,
-    the rest from the other shards. Further correction shards wait for a
-    later retrain."""
-    corr = [p for p in primary if is_correction_shard(p)]
-    rest = [p for p in primary if not is_correction_shard(p)]
-    k = 2 if len(corr) >= 3 else min(1, len(corr))
-    return random.sample(corr, k) + random.sample(rest, n - k)
+    """Draw n random primary shards for training (set A.1)."""
+    return random.sample(primary, n)
 
 
 def sample_holdout_primary(primary, taken, n):
-    """n non-correction, non-no-swap primary shards outside taken."""
+    """n unseen non-no-swap primary shards outside taken (set C)."""
     taken = set(taken)
-    rest = [p for p in primary
-            if not is_correction_shard(p) and not is_no_swap_shard(p) and p not in taken]
+    rest = [p for p in primary if not is_no_swap_shard(p) and p not in taken]
     return random.sample(rest, min(n, len(rest)))
 
 
 def rotate_to_replay(paths, replay_dir):
-    """Move trained primary shards into replay. Both lc0- and no-swap- prefixes
-    are dropped: the retrain already shuffled their records in with the others."""
+    """Move trained primary shards into replay, dropping any no-swap- prefix."""
     os.makedirs(replay_dir, exist_ok=True)
     for p in paths:
         name = os.path.basename(p)
-        for prefix in (CORRECTION_SHARD_PREFIX, NO_SWAP_SHARD_PREFIX):
-            if name.startswith(prefix):
-                name = name[len(prefix):]
+        if name.startswith(NO_SWAP_SHARD_PREFIX):
+            name = name[len(NO_SWAP_SHARD_PREFIX):]
         os.replace(p, os.path.join(replay_dir, name))
 
 
@@ -410,37 +371,6 @@ def same_sample_format(a, b):
     return len(a[0]) == len(b[0]) and x.shape == y.shape and x.dtype == y.dtype
 
 
-def mix_holdout_shards(held_paths, long_path, frac=HOLDOUT_MIX_FRAC):
-    """Swap a random frac of each held-out primary shard's records with as
-    many random records of the long-run holdout shard, and rewrite every
-    shard touched under its own name. The held-out records were never trained
-    on, so the long-run shard stays unseen while it tracks the buffers.
-    No-swap held-out shards are skipped. Returns the records swapped, 0 when
-    no held-out shard is swappable or the shards differ in sample format."""
-    held_paths = [p for p in held_paths if not is_no_swap_shard(p)]
-    if not held_paths or not long_path or not os.path.exists(long_path):
-        return 0
-    long_recs = read_shard(long_path)
-    loaded = []
-    for p in held_paths:
-        held = read_shard(p)
-        if not held or not same_sample_format(held, long_recs):
-            continue
-        loaded.append((p, held))
-    swapped = 0
-    for p, held in loaded:
-        k = min(round(frac * len(held)), len(long_recs))
-        hi = random.sample(range(len(held)), k)
-        li = random.sample(range(len(long_recs)), k)
-        for h, l in zip(hi, li):
-            held[h], long_recs[l] = long_recs[l], held[h]
-        write_shard_as(held, p)
-        swapped += k
-    if swapped:
-        write_shard_as(long_recs, long_path)
-    return swapped
-
-
 def pretrain_val_files(pretrain_dir):
     """Unseen pretrain validation shard paths recorded in pretrain/run_state.json."""
     import json
@@ -453,36 +383,6 @@ def pretrain_val_files(pretrain_dir):
     except Exception:
         return []
     return [p for p in files if os.path.exists(p)]
-
-
-def ensure_fit_checkin_shard(primary_dir, long_path, n_shards=RETRAIN_HOLDOUT_SHARDS,
-                             val_files=None):
-    """Auto-seed buffers/fit_checkin.pkl.zst (10,240 records = 2 * SHARD_SIZE)
-    on first retrain if missing. Prefers unseen pretrain val_files (read-only);
-    falls back to popping n_shards non-correction shards from primary_dir."""
-    if not long_path or os.path.exists(long_path):
-        return False
-    existing_val = [p for p in (val_files or []) if os.path.exists(p)]
-    if len(existing_val) >= n_shards:
-        chosen = random.sample(existing_val, n_shards)
-        merged = []
-        for p in chosen:
-            merged.extend(read_shard(p))
-        os.makedirs(os.path.dirname(long_path), exist_ok=True)
-        write_v2_shard(merged, long_path)
-        return True
-    primary = [p for p in list_shard_files(primary_dir)
-               if not is_correction_shard(p) and not is_no_swap_shard(p)]
-    if len(primary) < n_shards:
-        return False
-    chosen = random.sample(primary, n_shards)
-    merged = []
-    for p in chosen:
-        merged.extend(read_shard(p))
-    os.makedirs(os.path.dirname(long_path), exist_ok=True)
-    write_v2_shard(merged, long_path)
-    discard_files(chosen)
-    return True
 
 
 def move_files(paths, dest_dir):
@@ -604,13 +504,3 @@ class LiveBuffer:
                 break
             written.append(path)
         return written
-
-
-def flush_correction_shards(buffer, n=SHARD_SIZE):
-    """Every n correction records go out as one pure correction shard.
-    Returns written paths."""
-    written = []
-    while len(buffer) >= n:
-        written.append(buffer.write_shard(
-            *buffer.take(n), prefix=CORRECTION_SHARD_PREFIX))
-    return written

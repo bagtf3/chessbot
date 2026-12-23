@@ -45,7 +45,7 @@ RETRAIN_LW_EMA_SPAN_STEPS     = 400
 
 # GradScaler start and ceiling: one notch below this model's known overflow
 # point, so the scaler's growth never probes into an overflow-skipped step
-MAX_GRAD_SCALE = 2 ** 16
+MAX_GRAD_SCALE = 3 * 2 ** 15
 # a non-finite grad norm with a finite loss halves the scale and reruns the
 # step, up to this many times; past that, or with a non-finite loss, the
 # update is skipped
@@ -228,7 +228,8 @@ def update_retrain_wd(wd_state, opt, act_max, grad_norm, samples_seen, muon_opt=
     if muon_opt is not None:
         muon_opt.param_groups[0]["weight_decay"] = new_wd
     return f"[WD] {old_wd:.4f} -> {new_wd:.4f} ({why}, cd={cd // 1_000_000}M)"
-CHECKIN_MEANS        = (3, 5)
+
+
 # start vs picked weights on a training-set sample, by start-pass miss tier
 TIER_CSV             = "tier_tracking.csv"
 TIER_CHUNK           = 2048
@@ -548,20 +549,6 @@ def print_patience_row(tag, nb, ep, means, best, z, thresh, action, lr, marks=No
           f"{action:<6}  {lr:.1e}{'**' if drop else ''}")
 
 
-def print_pt_grad_stats(epoch_grad_stats, skips, label=""):
-    if not epoch_grad_stats:
-        return
-    tag     = f"[retrain{(' ' + label) if label else ''}]"
-    clips   = [gs['gn_clips'] for gs in epoch_grad_stats]
-    steps   = [gs['gn_steps'] for gs in epoch_grad_stats]
-    means   = [gs['gn_mean']   for gs in epoch_grad_stats]
-    medians = [gs['gn_median'] for gs in epoch_grad_stats]
-    maxs    = [gs['gn_max']    for gs in epoch_grad_stats]
-    print(f"{tag} grad mean {np.mean(means):.2f} med {np.mean(medians):.2f} "
-          f"max {max(maxs):.2f} clips {sum(clips)}/{sum(steps)}  "
-          f"skips {skips}")
-
-
 def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
     """Pin a weight array to mean == target while holding hard bounds [lo, hi].
 
@@ -784,50 +771,6 @@ def eval_set_ce(model, s, batch_size, encoding_type, device=None):
     return lp, lv, lm
 
 
-def score_checkin_shard(cfg, epoch, model, arrays, batch_size, policy_lw, value_lw,
-                        mch_lw=MCH_W, tag="[retrain]"):
-    """Score the check-in shard, print its change from the first row and
-    from the means of the last CHECKIN_MEANS rows in eval_overall.csv, and
-    return the checkin_* dict to be folded into eval_overall.csv."""
-    import csv
-    from chessbot.layout import LineageLayout
-    s = prep_eval_set(arrays)
-    up, uv, um = eval_set_ce(model, s, batch_size, cfg.encoding_type)
-    vec = policy_lw * up * s[4] + value_lw * uv * s[3]
-    if um is not None and s[6] is not None:
-        vec = vec + mch_lw * um * s[6]
-    lp, lv = (up * s[4]).mean(), (uv * s[3]).mean()
-    lm_w = (um * s[6]).mean() if (um is not None and s[6] is not None) else None
-    path = LineageLayout.from_config(cfg).eval_overall_csv
-    prior = []
-    if os.path.exists(path):
-        with open(path, newline="", encoding="utf-8") as f:
-            prior = [float(r["checkin_loss"]) for r in csv.DictReader(f)
-                     if r.get("checkin_loss") not in (None, "")]
-    mch_str = f"  mch {lm_w:.4f}" if lm_w is not None else ""
-    print(f"{tag} checkin shard {vec.mean():.4f}  (policy {lp:.4f}  value {lv:.4f}{mch_str})")
-    if prior:
-        refs = [("1st", prior[0])] + [(f"last{k}", np.mean(prior[-k:]))
-                                      for k in sorted(CHECKIN_MEANS, reverse=True)
-                                      if len(prior) >= k]
-        print(f"{tag} vs: " + "  ".join(
-            f"{name} ({ref:.3f}) = {(vec.mean() / ref - 1) * 100:+.3f}%"
-            for name, ref in refs))
-    stats = {
-        "checkin_loss": round(float(vec.mean()), 6),
-        "checkin_policy": round(float(lp), 6),
-        "checkin_value": round(float(lv), 6),
-        "checkin_unw_loss": round(float((policy_lw * up + value_lw * uv
-                                         + (mch_lw * um if um is not None else 0.0)).mean()), 6),
-        "checkin_unw_policy": round(float(up.mean()), 6),
-        "checkin_unw_value": round(float(uv.mean()), 6),
-    }
-    if lm_w is not None:
-        stats["checkin_mch"] = round(float(lm_w), 6)
-        stats["checkin_unw_mch"] = round(float(um.mean()), 6)
-    return stats
-
-
 def tier_policy_rows(logits, tgt):
     """Per record, over legal moves: KL(target || net), the net's prob on the
     target's top move and on its top 3 (top1_mass / top3_mass in the
@@ -846,77 +789,188 @@ def tier_policy_rows(logits, tgt):
             logp.argmax(axis=1) == t1)
 
 
-def score_tiers(cfg, epoch, model, ts, batch_size, tag="[retrain]"):
-    """Start vs picked weights on the tier sample ts, grouped by each head's
-    start-pass miss tier: one TIER_CSV row per head and tier, and a console
-    line per head for the top tier and the middle tier."""
+def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
+                            policy_lw=POLICY_W, value_lw=VALUE_W, mch_lw=MCH_W):
+    """Unweighted (loss, policy, value, mch) summary from predictions.
+    Uses identical math for before-training (TRT/start_pass) and after-training
+    (SWA model with mch_logit=False)."""
+    eps = 1e-7
+    pp = np.clip(np.asarray(wdl_pred, dtype=np.float64), eps, 1.0 - eps)
+    pp /= pp.sum(axis=1, keepdims=True)
+    pt = np.asarray(Y_wdl, dtype=np.float64)
+    val_ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
+
+    legal = P_dense > 0
+    z = np.where(legal, np.asarray(logits, dtype=np.float64), -np.inf)
+    z -= z.max(axis=1, keepdims=True)
+    logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    with np.errstate(invalid="ignore"):
+        pol_ce = float(-np.mean(np.where(legal, P_dense * logp, 0.0).sum(axis=1)))
+
+    mch_ce = float("nan")
+    total = policy_lw * pol_ce + value_lw * val_ce
+    if mch_pred is not None and md is not None and mch_lw > 0.0:
+        mch_t, mch_w = mch_targets_and_weights(pt, md)
+        prob_p = np.clip(0.5 * (np.asarray(mch_pred, dtype=np.float64).reshape(-1) + 1.0),
+                         1e-6, 1.0 - 1e-6)
+        prob_t = np.clip(0.5 * (mch_t.astype(np.float64) + 1.0), 1e-6, 1.0 - 1e-6)
+        bce = -(prob_t * np.log(prob_p) + (1.0 - prob_t) * np.log(1.0 - prob_p))
+        mch_ce = float((bce * mch_w.astype(np.float64)).mean())
+        total = total + mch_lw * mch_ce
+    return {"loss": total, "policy": pol_ce, "value": val_ce, "mch": mch_ce}
+
+
+def score_post_eval(cfg, epoch, model, post_eval, batch_size,
+                    policy_lw=POLICY_W, value_lw=VALUE_W, mch_lw=MCH_W,
+                    tag="[retrain]", device=None, write_tiers=True):
+    """Score unseen holdout C and buffer slices D.1/D.2/D.3 on the exported SWA
+    model (tanh MCH), returning (stats, tier_rows). When write_tiers=True,
+    writes tier_tracking.csv immediately; pass False to defer until after save."""
     from torch.amp import autocast
-    device = torch.device("cuda")
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    use_amp = dev.type == "cuda"
     model.eval()
-    n = len(ts["X"])
-    wdl1 = np.zeros((n, 3), dtype=np.float64)
-    pol_keys = ("kl", "top1_mass", "top3_mass", "top1_exact")
-    pol = {k: np.zeros((2, n)) for k in pol_keys}
-    with torch.no_grad(), autocast("cuda"):
-        for i in range(0, n, TIER_CHUNK):
-            j = min(i + TIER_CHUNK, n)
-            logits1 = np.zeros((j - i, POLICY_DIM), dtype=np.float32)
-            for a in range(i, j, batch_size):
-                b = min(a + batch_size, j)
-                p, v, _ = unpack_model_out(model(x_to_device(ts["X"][a:b], cfg.encoding_type, device)))
-                logits1[a - i:b - i] = p.float().cpu().numpy()
-                wdl1[a:b] = F.softmax(v.float(), dim=-1).cpu().numpy()
-            tgt = ts["P"][i:j].astype(np.float64)
-            for s, logits in enumerate((ts["logits0"][i:j], logits1)):
-                for k, v in zip(pol_keys, tier_policy_rows(logits, tgt)):
+    stats = {}
+    tier_rows = []
+
+    def predict_subset(X_arr, P_list, Y_arr, md_arr, need_logits=False):
+        n = len(X_arr)
+        wdl1 = np.zeros((n, 3), dtype=np.float32)
+        mch1 = np.zeros(n, dtype=np.float32)
+        logits1 = np.zeros((n, POLICY_DIM), dtype=np.float16) if need_logits else None
+        has_mch_out = False
+        pol_ce_sum = 0.0
+        with torch.no_grad():
+            for i in range(0, n, TIER_CHUNK):
+                j = min(i + TIER_CHUNK, n)
+                lg_chunk = np.zeros((j - i, POLICY_DIM), dtype=np.float32)
+                for a in range(i, j, batch_size):
+                    b = min(a + batch_size, j)
+                    xb = x_to_device(X_arr[a:b], cfg.encoding_type, dev)
+                    if use_amp:
+                        with autocast("cuda"):
+                            p, v, m = unpack_model_out(model(xb))
+                    else:
+                        p, v, m = unpack_model_out(model(xb))
+                    lg_chunk[a - i:b - i] = p.float().cpu().numpy()
+                    wdl1[a:b] = F.softmax(v.float(), dim=-1).cpu().numpy()
+                    if m is not None:
+                        has_mch_out = True
+                        mch1[a:b] = m.float().reshape(-1).cpu().numpy()
+                if need_logits:
+                    logits1[i:j] = lg_chunk.astype(np.float16)
+                tgt = stack_policies(P_list[i:j], index=None).astype(np.float64)
+                legal = tgt > 0
+                z = np.where(legal, lg_chunk.astype(np.float64), -np.inf)
+                z -= z.max(axis=1, keepdims=True)
+                logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+                with np.errstate(invalid="ignore"):
+                    pol_ce_sum += float(-np.where(legal, tgt * logp, 0.0).sum())
+        eps = 1e-7
+        pp = np.clip(wdl1.astype(np.float64), eps, 1.0 - eps)
+        pp /= pp.sum(axis=1, keepdims=True)
+        pt = np.asarray(Y_arr, dtype=np.float64)
+        val_ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
+        pol_ce = pol_ce_sum / max(1, n)
+        mch_ce = float("nan")
+        total = policy_lw * pol_ce + value_lw * val_ce
+        if has_mch_out and md_arr is not None and mch_lw > 0.0:
+            mch_t, mch_w = mch_targets_and_weights(pt, md_arr)
+            prob_p = np.clip(0.5 * (mch1.astype(np.float64) + 1.0), 1e-6, 1.0 - 1e-6)
+            prob_t = np.clip(0.5 * (mch_t.astype(np.float64) + 1.0), 1e-6, 1.0 - 1e-6)
+            bce = -(prob_t * np.log(prob_p) + (1.0 - prob_t) * np.log(1.0 - prob_p))
+            mch_ce = float((bce * mch_w.astype(np.float64)).mean())
+            total = total + mch_lw * mch_ce
+        summary = {"loss": total, "policy": pol_ce, "value": val_ce, "mch": mch_ce}
+        return summary, wdl1, logits1, (mch1 if has_mch_out else None)
+
+    def record_pair(prefix, before, after):
+        for k in ("loss", "policy", "value", "mch"):
+            if before is not None and k in before:
+                stats[f"{prefix}_before_{k}"] = before[k]
+            if after is not None and k in after:
+                stats[f"{prefix}_after_{k}"] = after[k]
+
+    # 1. Set C: unseen primary holdout
+    hold = post_eval.get("holdout")
+    if hold is not None and len(hold["X"]):
+        h_after, _, _, _ = predict_subset(
+            hold["X"], hold["P"], hold["Y"], hold["md"], need_logits=False)
+        h_before = hold.get("before")
+        record_pair("holdout", h_before, h_after)
+
+    # 2. Set D: D.1 (primary), D.2 (replay), D.3 (last_chance) + free tier tracking
+    d_set = post_eval.get("d_set")
+    if d_set is not None and len(d_set["X"]):
+        _, d_wdl1, d_logits1, d_mch1 = predict_subset(
+            d_set["X"], d_set["P"], d_set["Y"], d_set["md"], need_logits=True)
+        # Per-buffer before -> after summaries
+        for buf_name, sl in d_set["slices"].items():
+            a, b = sl
+            if b <= a:
+                continue
+            p_sub = stack_policies(d_set["P"][a:b], index=None).astype(np.float64)
+            aft = loss_summary_from_preds(
+                d_wdl1[a:b], d_logits1[a:b],
+                d_mch1[a:b] if d_mch1 is not None else None,
+                d_set["Y"][a:b], p_sub,
+                d_set["md"][a:b] if d_set.get("md") is not None else None,
+                policy_lw=policy_lw, value_lw=value_lw, mch_lw=mch_lw,
+            )
+            bef = d_set["before"].get(buf_name)
+            record_pair(f"d_{buf_name}", bef, aft)
+
+        # Free tier tracking over all of D (D.1 + D.2 + D.3)
+        n_d = len(d_set["X"])
+        pol_keys = ("kl", "top1_mass", "top3_mass", "top1_exact")
+        pol = {k: np.zeros((2, n_d)) for k in pol_keys}
+        for i in range(0, n_d, TIER_CHUNK):
+            j = min(i + TIER_CHUNK, n_d)
+            tgt = stack_policies(d_set["P"][i:j], index=None).astype(np.float64)
+            for s, lgs in enumerate((d_set["logits0"][i:j], d_logits1[i:j])):
+                for k, v in zip(pol_keys, tier_policy_rows(lgs, tgt)):
                     pol[k][s, i:j] = v
+        qt = d_set["Y"][:, 0] - d_set["Y"][:, 2]
+        gap = [np.abs(w[:, 0] - w[:, 2] - qt) for w in (d_set["wdl0"], d_wdl1)]
 
-    qt = ts["Y"][:, 0] - ts["Y"][:, 2]
-    gap = [np.abs(w[:, 0] - w[:, 2] - qt) for w in (ts["wdl0"], wdl1)]
+        def verdict(q):
+            return np.sign(np.where(np.abs(q) > 0.3, q, 0))
+        vmatch = [verdict(w[:, 0] - w[:, 2]) == verdict(qt)
+                  for w in (d_set["wdl0"], d_wdl1)]
 
-    def verdict(q):
-        return np.sign(np.where(np.abs(q) > 0.3, q, 0))
-    vmatch = [verdict(w[:, 0] - w[:, 2]) == verdict(qt) for w in (ts["wdl0"], wdl1)]
+        out = {}
+        for head, tier in (("policy", d_set["tier_p"]), ("value", d_set["tier_v"])):
+            for t, name in enumerate(d_set["names"]):
+                m = tier == t
+                if not np.any(m):
+                    continue
+                row = {"epoch": epoch, "head": head, "tier": name, "n": int(m.sum())}
+                if head == "policy":
+                    for k, f in (("kl", np.median), ("top1_mass", np.median),
+                                 ("top3_mass", np.median), ("top1_exact", np.mean)):
+                        row[k + "_before"] = round(float(f(pol[k][0, m])), 6)
+                        row[k + "_after"] = round(float(f(pol[k][1, m])), 6)
+                else:
+                    row.update(
+                        gap_before=round(float(np.median(gap[0][m])), 6),
+                        gap_after=round(float(np.median(gap[1][m])), 6),
+                        toward=round(float(np.mean(gap[1][m] < gap[0][m])), 6),
+                        verdict_before=round(float(np.mean(vmatch[0][m])), 6),
+                        verdict_after=round(float(np.mean(vmatch[1][m])), 6),
+                    )
+                out[head, name] = row
+        cols = ["epoch", "head", "tier", "n", "kl_before", "kl_after",
+                "top1_mass_before", "top1_mass_after", "top3_mass_before",
+                "top3_mass_after", "top1_exact_before", "top1_exact_after",
+                "gap_before", "gap_after",
+                "toward", "verdict_before", "verdict_after"]
+        tier_rows = [{c: row.get(c, "") for c in cols} for row in out.values()]
+        if write_tiers:
+            for row in tier_rows:
+                write_csv_row(cfg, TIER_CSV, row)
 
-    out = {}
-    for head, tier in (("policy", ts["tier_p"]), ("value", ts["tier_v"])):
-        for t, name in enumerate(ts["names"]):
-            m = tier == t
-            row = {"epoch": epoch, "head": head, "tier": name, "n": int(m.sum())}
-            if head == "policy":
-                for k, f in (("kl", np.median), ("top1_mass", np.median),
-                             ("top3_mass", np.median), ("top1_exact", np.mean)):
-                    row[k + "_before"] = round(float(f(pol[k][0, m])), 6)
-                    row[k + "_after"] = round(float(f(pol[k][1, m])), 6)
-            else:
-                row.update(gap_before=round(float(np.median(gap[0][m])), 6),
-                           gap_after=round(float(np.median(gap[1][m])), 6),
-                           toward=round(float(np.mean(gap[1][m] < gap[0][m])), 6),
-                           verdict_before=round(float(np.mean(vmatch[0][m])), 6),
-                           verdict_after=round(float(np.mean(vmatch[1][m])), 6))
-            out[head, name] = row
-    cols = ["epoch", "head", "tier", "n", "kl_before", "kl_after",
-            "top1_mass_before", "top1_mass_after", "top3_mass_before",
-            "top3_mass_after", "top1_exact_before", "top1_exact_after",
-            "gap_before", "gap_after",
-            "toward", "verdict_before", "verdict_after"]
-    for row in out.values():
-        write_csv_row(cfg, TIER_CSV, {c: row.get(c, "") for c in cols})
 
-    top, mid = ts["names"][-1], ts["names"][1]
-
-    def pol_str(r):
-        return (f"top3 {r['top3_mass_before']:.3f}->{r['top3_mass_after']:.3f}  "
-                f"top1 exact {r['top1_exact_before']:.1%}->"
-                f"{r['top1_exact_after']:.1%}")
-
-    def val_str(r):
-        return (f"gap {r['gap_before']:.3f}->{r['gap_after']:.3f}  "
-                f"toward {r['toward']:.0%}")
-    for name in (top, mid):
-        print(f"{tag} policy {name:<4} {pol_str(out['policy', name])}")
-    print(f"{tag} value  {top:<4} {val_str(out['value', top])}  |  "
-          f"{mid} {val_str(out['value', mid])}")
+    return stats, tier_rows
 
 
 def cpu_state(model):
@@ -924,8 +978,8 @@ def cpu_state(model):
 
 
 def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
-               label="", timings=None, model=None, arch=None, holdout=None,
-               tracked=None, checkin=None, tiers=None, md=None):
+               label="", timings=None, model=None, arch=None,
+               post_eval=None, md=None):
     """Straight 1-pass Macro-WSD + SWA retrain.
 
     Steps trainer.pt (falling back to player.pt on epoch 0) for one full pass
@@ -1070,12 +1124,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     else:
         print(f"{tag} no prior GradScaler state - starting fresh")
 
-    opt_tag = f"muon(ga={grad_accum},ns={ns_steps})" if muon_opt is not None else "adamw"
-    print(f"{tag} ep {epoch}  {opt_tag}  "
-          f"restored {'/'.join(restored) or 'nothing'}  "
-          f"LW p {policy_lw:.2f} v {value_lw:.2f} m {mch_lw:.2f}  "
-          f"lr {lr:.1e} (flat)  wd {cur_wd:.4f} ({wd_src})  "
-          f"swa {RETRAIN_SWA_SPAN}x{RETRAIN_SWA_EVERY//1000}K  scale {scaler.get_scale():.0f}")
+    opt_tag = f"muon ga={grad_accum} ns={ns_steps}" if muon_opt is not None else "adamw"
 
     has_proj = hasattr(model, "project_params")
 
@@ -1090,10 +1139,11 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             value_loss = (-(yb * log_wdl).sum(dim=-1) * vwb).mean()
 
             loss = policy_lw * policy_loss + value_lw * value_loss
+            mch_loss = torch.zeros_like(loss)
             if z is not None and mtb is not None and mwb is not None:
                 mch_loss = (mch_bce_per_sample(z, mtb, is_logit=True) * mwb).mean()
                 loss = loss + mch_lw * mch_loss
-        return loss, policy_loss, value_loss
+        return loss, policy_loss, value_loss, mch_loss
 
     nan_skips   = 0
     overflows   = []
@@ -1102,7 +1152,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     seen        = 0
     swa_accum   = 0
     swa_updates = 0
-    total = value_total = policy_total = 0.0
+    total = value_total = policy_total = mch_total = 0.0
     steps = 0
     grad_norms = []
     clip_count = 0
@@ -1127,6 +1177,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     accum_loss_t = torch.zeros((), device=device, dtype=torch.float32)
     accum_pol_t  = torch.zeros((), device=device, dtype=torch.float32)
     accum_val_t  = torch.zeros((), device=device, dtype=torch.float32)
+    accum_mch_t  = torch.zeros((), device=device, dtype=torch.float32)
     opt.zero_grad(set_to_none=True)
     if muon_opt is not None:
         muon_opt.zero_grad(set_to_none=True)
@@ -1162,12 +1213,13 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                 mtb = mt_t[start:end] if has_mch else None
                 mwb = mw_t[start:end] if has_mch else None
 
-                loss, policy_loss, value_loss = forward_loss(
+                loss, policy_loss, value_loss, mch_loss = forward_loss(
                     xb, pb, yb, vwb, pwb, mtb, mwb)
                 scaler.scale(loss / grad_accum if grad_accum > 1 else loss).backward()
                 accum_loss_t += loss.detach().float()
                 accum_pol_t  += policy_loss.detach().float()
                 accum_val_t  += value_loss.detach().float()
+                accum_mch_t  += mch_loss.detach().float()
                 accum_count += 1
                 nb += 1
                 seen += len(xb)
@@ -1181,6 +1233,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                     raw_norm = torch.nn.utils.clip_grad_norm_(
                         model.parameters(), clip_norm).item()
                     step_loss = accum_loss_t.item()
+                    old_scale = scaler.get_scale()
                     if not (np.isfinite(raw_norm) and np.isfinite(step_loss)):
                         nan_skips += 1
                         overflows.append((nb - 1, 0, True, True))
@@ -1203,7 +1256,12 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                         total        += step_loss / accum_count
                         policy_total += accum_pol_t.item() / accum_count
                         value_total  += accum_val_t.item() / accum_count
+                        mch_total    += accum_mch_t.item() / accum_count
                         steps        += 1
+
+                    # an overflow drops to the power of 2 below the old scale
+                    if scaler.get_scale() < old_scale:
+                        scaler.update(float(2 ** ((int(old_scale) - 1).bit_length() - 1)))
 
                     opt.zero_grad(set_to_none=True)
                     if muon_opt is not None:
@@ -1212,6 +1270,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                     accum_loss_t.zero_()
                     accum_pol_t.zero_()
                     accum_val_t.zero_()
+                    accum_mch_t.zero_()
 
                 if swa_accum >= RETRAIN_SWA_EVERY:
                     with torch.no_grad():
@@ -1224,6 +1283,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         'loss':   total        / max(1, steps),
         'policy': policy_total / max(1, steps),
         'value':  value_total  / max(1, steps),
+        'mch':    mch_total    / max(1, steps) if has_mch else float('nan'),
     }]
     epoch_grad_stats = [{
         'gn_mean':   float(gn.mean())     if gn.size else float('nan'),
@@ -1235,28 +1295,21 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     }]
     timings['fit'] = timings.get('fit', 0.0) + (time.time() - t0)
     timings['samples'] = timings.get('samples', 0) + seen
-    print(f"{tag} 1-pass done: {seen:,} samples ({nb} batches, {swa_updates} SWA updates)  "
-          f"train {epoch_losses[0]['loss']:.4f}")
-
-    # Score checkin, optional holdout, and tiers on the exported SWA player
+    # Score C (unseen primary) and D.1/D.2/D.3 (buffer slices + free tiers)
+    # on the exported SWA player with tanh MCH (matching TRT/start_pass)
     if has_mch:
-        swa_model.mch_logit = True
-    if holdout is not None:
-        hs = prep_eval_set(holdout)
-        hvec, hlp, hlv = eval_set_losses(swa_model, hs, args.batch_size,
-                                         policy_lw, value_lw, cfg.encoding_type,
-                                         mch_lw=mch_lw)
-        print(f"{tag} holdout (swa) {hvec.mean():.4f}  (policy {hlp:.4f}  value {hlv:.4f})")
-    checkin_stats = None
-    if checkin is not None:
-        checkin_stats = score_checkin_shard(
-            cfg, epoch, swa_model, checkin, args.batch_size,
-            policy_lw, value_lw, mch_lw=mch_lw, tag=tag)
-    if tiers is not None:
-        score_tiers(cfg, epoch, swa_model, tiers, args.batch_size, tag=tag)
+        swa_model.mch_logit = False
+    post_stats, tier_rows = {}, []
+    if post_eval is not None:
+        post_stats, tier_rows = score_post_eval(
+            cfg, epoch, swa_model, post_eval, args.batch_size,
+            policy_lw=policy_lw, value_lw=value_lw, mch_lw=mch_lw,
+            tag=tag, device=device, write_tiers=False,
+        )
 
     # Update WD hysteresis controller from trainer's eval-mode trunk activation max + grad norm
-    probe_X = checkin[0] if checkin is not None else X
+    wd_probe_X = post_eval.get("wd_probe_X") if post_eval else None
+    probe_X = wd_probe_X if (wd_probe_X is not None and len(wd_probe_X)) else X[:10240]
     act_trunk_max = measure_trunk_act_max(
         model, probe_X, cfg.encoding_type, batch_size=args.batch_size, device=device
     )
@@ -1264,9 +1317,6 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         wd_state, opt, act_trunk_max, epoch_grad_stats[-1]['gn_mean'],
         samples_seen=seen, muon_opt=muon_opt,
     )
-    if act_trunk_max is not None:
-        print(f"{tag} trunk act_max {act_trunk_max:.1f}  wd {wd_state['wd']:.4f}"
-              + (f"  {wd_banner}" if wd_banner else ""))
     if is_lineage_player:
         save_wd_state(layout, wd_state)
 
@@ -1309,8 +1359,6 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             except Exception as e:
                 print(f"{tag} failed to backup existing model:", e)
         save_pt_model(swa_model, model_path, arch, trace=False, quiet=True)
-    print()
-    print_pt_grad_stats(epoch_grad_stats, nan_skips, label=label)
     if overflows:
         inf = [b for b, _, ok, _ in overflows if not ok]
         print(f"{tag} overflow {len(overflows)}: "
@@ -1321,13 +1369,31 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             print(f"{tag}   inf loss at b{', b'.join(map(str, inf))} -> "
                   f"{INF_LOSS_DIR}/")
     timings['save'] = timings.get('save', 0.0) + (time.time() - t0)
+    for row in tier_rows:
+        write_csv_row(cfg, TIER_CSV, row)
 
     out_stats = {
         'train_loss': epoch_losses[-1]['loss'],
-        'gn_mean': epoch_grad_stats[-1]['gn_mean'],
+        'train_policy_ce': epoch_losses[-1]['policy'],
+        'train_value_ce': epoch_losses[-1]['value'],
+        'train_mch_ce': epoch_losses[-1]['mch'],
+        'lr': float(lr),
+        'wd': float(wd_state['wd']),
+        'act_trunk_max': float(act_trunk_max) if act_trunk_max is not None else float('nan'),
+        'grad_norm_mean': epoch_grad_stats[-1]['gn_mean'],
+        'grad_norm_max': epoch_grad_stats[-1]['gn_max'],
+        'clips': int(clip_count),
+        'nan_skips': int(nan_skips),
+        'amp_scale': float(scaler.get_scale()),
     }
-    if checkin_stats is not None:
-        out_stats['checkin'] = checkin_stats
+    out_stats.update(post_stats)
+    # console only: the caller pops it before the stats reach a csv
+    out_stats['report'] = {
+        'opt': opt_tag,
+        'loaded': [r.replace('player_swa', 'swa') for r in restored],
+        'tier_rows': tier_rows,
+        'wd_note': wd_banner or "",
+    }
     return out_stats
 
 

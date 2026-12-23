@@ -9,45 +9,43 @@ Milestone achieved (2026-12-22): `wsd_swa_exp1` finished 400M+ `1e-4` Muon
 
 ## Remaining
 
-### 1. Audit Validation & CSV Schemes for Retrainer
-- Audit `csv/eval_overall.csv`, `eval_historic.csv`, `eval_xc0.csv`,
-  `eval_lc0.csv`, `eval_sf.csv`, `tier_tracking.csv`, and
-  `validation_history.jsonl` for consistency across the pretrain-to-RL handoff.
-- Clean up retired/stale artifacts (`patience_tracking.csv`, `samples` counter
-  continuity, and whether to seed `buffers/historic_val` with 40 unseen pretrain
-  val shards).
-
-### 2. Validate MCH Training Data Quality in Live Selfplay Buffers
+### 1. Validate MCH Training Data Quality in Live Selfplay Buffers
 - Audit MCH targets, `md` coverage, mate-distance sign/magnitude, PV-generated
   plies vs normal plies, and quiet-position distribution in live `val_test`
   selfplay shards before scaling RL.
 
-### 3. Re-evaluate Stockfish Rescore Reviewer Strength *(Partial)*
-- **Done so far:** bumped `val_test/config.yaml` to `120ms / 180ms` and raised
-  `RESCORE_SCALE_UP_1_BACKLOG` to `75` (`SCALE_UP_2_BACKLOG` kept at `200`).
+### 2. Re-evaluate Stockfish Rescore Reviewer Strength *(Partial)*
+- **Done so far:** bumped `val_test/config.yaml` to `120ms / 180ms`, raised
+  `RESCORE_SCALE_UP_1_BACKLOG` to `75` (`SCALE_UP_2_BACKLOG = 200`), and moved
+  all SF moves & rescoring onto unified `SFServer` (`aef5a75`).
 - **Remaining:** check if `120ms / 180ms` is strong enough against `438M+`
   Xerces (previously `-0.23` CPL on White vs `160ms` SF17) and sync `config.py`
   defaults once settled.
 
-### 4. Retrain & Reshape Search Controller
-- Update controller feature shape now that `qmm` is removed.
-- Design a repeatable controller retraining scheme on the new `xc0-bpa` + MCH
-  lineage data.
+### 3. Retrain & Reshape Search Controller *(Mostly Done — Collecting Data)*
+- **Done so far:** trained, verified, and deployed the 59-feat interim model
+  (`controller_M_two_head_1024_noqmm.ctrl`); built & installed C++ v3 64-feat
+  layout (`s1_d..s4_d`, `lead_contenders`, name-based column selection); wired
+  live selfplay controller trajectory collection (`buffers/ctrl/`, `1,483/1,483`
+  valid records); updated `collector.py` to v3.
+- **Remaining:** let selfplay accumulate enough `buffers/ctrl/` trajectories,
+  then train and promote the new 64-feat v3 controller.
 
-### 5. Pretrain Script & Artifact Cleanup *(Partial)*
+### 4. Pretrain Script & Artifact Cleanup *(Partial)*
 - **Done so far:** inventoried all pretrain checkpoints/CSVs (`pretrain_inventory.md`)
   and deleted `decay_exp_300m/` + `m137_4g10t_d256s` intermediates (10.35 GB freed).
 - **Remaining:** reconcile the pretraining CSV narrative into one clean CSV and
   model set (`300M -> 400M -> 1e-4 Muon shelf`), update `pretrain_v2.py` with
-  WSD + Muon + WD hysteresis + SWA shelf (remove dead Adam cosine paths), and
-  retire temporary side scripts (`decay_test_experimentation.py`, etc.).
+  WSD + Muon + WD hysteresis + SWA shelf (remove dead Adam cosine + `fit_checkin`
+  paths), and retire temporary side scripts (`decay_test_experimentation.py`, etc.).
 
-### 6. Finish `val_test` Stress Test (Epoch 10 SF Validation) *(In Progress)*
-- **Done so far:** 6 full selfplay + Muon retrain epochs (`ep 0 -> 5`) completed
-  cleanly overnight (`ep 0` SF17 d15 validation scored **3489.04 Elo**; `val_loss`
-  dropped `2.846 -> 2.603`; `top1` climbed `53.2% -> 58.3%`).
-- **Remaining:** let `val_test` reach epoch 10 SF validation to confirm Elo gain,
-  commit the working tree in `chessbot` + `pyfastchess`, and update
+### 5. Finish `val_test` Stress Test (Epoch 10 SF Validation) *(In Progress)*
+- **Done so far:** 8 full selfplay + Muon retrain epochs (`ep 0 -> 7`) completed
+  cleanly (`1,600 samp/s` pure fit, `gn 0.74–0.79`, `act_max 63.4`, 0 clips/skips;
+  `vs_stockfish` scored `37W/97D/8L = 0.602` vs SF17 d15).
+- **Remaining:** verify retrain #8 on the new streaming TRT + A/B/C/D pipeline,
+  let `val_test` reach epoch 10 SF validation to confirm Elo gain, commit the
+  latest working tree in `chessbot` + `pyfastchess`, and update
   `scripts/data/build_pretrain_shards_v2.py` paths if ever re-run.
 
 ---
@@ -69,24 +67,23 @@ Milestone achieved (2026-12-22): `wsd_swa_exp1` finished 400M+ `1e-4` Muon
   wrong-sign rate (4–11x below break-even). Rebuilt & installed.
 
 ### 3. [DONE] Selfplay Retrainer End-to-End Verification & Speedups
-- Verified live across 6 full `val_test` retrains (better than a mock):
-  `trainer.pt` + `player_swa` + `adam` + `muon` (`ga=4, ns=5`) + `wd_state.json`
-  (`wd 0.0152`) restored cleanly with `0` skips, `0` clips, `gn 0.74–0.79`,
-  `act_max 65.8`, and `9` SWA updates per epoch (`368,640` samples/epoch).
+- Verified live across 8 full `val_test` retrains: `trainer.pt` + `player_swa`
+  + `adam` + `muon` (`ga=4, ns=5`) + `wd_state.json` restored cleanly with `0`
+  skips, `0` clips, `gn 0.74–0.79`, `act_max 63.4`, `9` SWA updates/epoch
+  (`368,640` samples/epoch at `1,600 samp/s`).
 - Added `cudnn.benchmark = True`, background `VRAM_CHUNK` prefetch, removed 3x
-  per-microbatch `.item()` syncs, and raised `MAX_GRAD_SCALE` to `2**16`.
-- Removed dead `train_on_stockfish` flag.
+  per-microbatch `.item()` syncs, raised `MAX_GRAD_SCALE` to `2**16`, and
+  removed dead `train_on_stockfish`.
 
 ### 4. [DONE] Endgame Search Dynamics Audit & Fixes
 - Completed full audit (`endgame_dynamics_audit.md`) of `Q`, `mch`,
   `StickyBounds`, `MateLock`, and `forced_visits`.
-- Implemented & built: `mch_lambda` (`1.0` default, clamped `[0, 1]`),
-  proven-root stop once `proof_move` leads in visits, `only_survivor` stop,
-  expert-turn spin-loop fix (`looper.py`), and 4 C++/Python cleanups (`MateTT`
-  before `FlatCache`, proven root child seeding, `proven_lost` before
-  `must_visit`, `cached_root_details`).
-- Verified live across 833 games: `0 / 218` wrong-sign `|root_mch| >= 0.5` plies,
-  and MCTS backprop crushed every raw `mch_nn` hallucination to `cpl = 0`.
+- Implemented & built: `mch_lambda` (`1.0` default — A/B sweep showed `-10.8%`
+  CPL `4.851 -> 4.327` at 0 extra sims), proven-root stop once `proof_move`
+  leads in visits, `only_survivor` stop, expert-turn spin-loop fix, and C++
+  cleanups (`MateTT` before `FlatCache`, proven root child seeding,
+  `proven_lost` before `must_visit`, `cached_root_details`).
+- Verified live across 833 games: `0 / 218` wrong-sign `|root_mch| >= 0.5` plies.
 
 ### 5. [DONE] Mandatory `proven_mate` Adjudicator with Full Mate-Line Training Data
 - Implemented, built, and installed `MCTSTree::proven_pv()` and
@@ -98,3 +95,18 @@ Milestone achieved (2026-12-22): `wsd_swa_exp1` finished 400M+ `1e-4` Muon
 - Verified live in `val_test`: **126 `proven_mate` vs 1 `checkmate`** (99.2% of
   mates caught early), 0 issues across all game logs; sample M13 and M15 proofs
   matched SF17 depth 63–69's exact #1 move within 2–3 moves of optimal mate.
+
+### 6. [DONE] Retrain Pipeline, Validation CSVs, Buffers & `explore.py` Refactor
+- Streamed background shard reader -> TRT inference server for `B` (2/50
+  forever-holdout `historic_val`), `C` (2 unseen primary), and `A.1/A.2/A.3`
+  (24 each = 368K); per-source floors (`xc0 >= 5120`, `lc0/sf >= 2048`),
+  `no-swap-` excluded from `eval_overall.csv`.
+- Post-train SWA before/after tracking on `C` and `D.1/D.2/D.3` (`10,240` per
+  buffer) + free `tier_tracking.csv` from `D` (written after save) + full
+  training vitals (`train_policy/value/mch_ce`, `lr`, `wd`, `act_trunk_max`,
+  `grad_norm_mean/max`, `clips`, `nan_skips`, `amp_scale`, `fit_samp_s`).
+- Removed `correction_buffer` / `lc0-` fast-track shards and `fit_checkin`;
+  migrated `val_test` (50 forever-val shards seeded, `live + corr` merged).
+- Fixed old CSV column names, added MCH / before→after / health panels to
+  `plot_utils.py`, merged `explore_new_layout.py` -> `scratch/explore.py`,
+  updated `XERCES.md`, and verified `16/16` CPU tests passing.

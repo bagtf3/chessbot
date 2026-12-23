@@ -153,17 +153,20 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
         ax.set_xlabel(x_label)
         ax.legend(fontsize=8)
 
-    # mass_on_legal
+    # train loss vs val loss (replaces old mass_on_legal)
     ax = axs[1]
-    mol = np.array(col_vals("mass_on_legal"))
-    if not mol.size:
-        ax.text(0.5, 0.5, "missing: mass_on_legal", ha="center", va="center")
+    vl = np.array(col_vals("val_loss"), dtype=float)
+    tl = np.array(col_vals("train_loss"), dtype=float)
+    if not vl.size and not tl.size:
+        ax.text(0.5, 0.5, "missing: val_loss / train_loss", ha="center", va="center")
         ax.set_axis_off()
     else:
-        ax.plot(xs, mol[start:], alpha=0.25, lw=0.8, label="mass_on_legal")
-        ma_mol = moving_average_pd(mol, window=ma_window)[start:]
-        ax.plot(xs, ma_mol, lw=2, label=f"MA{ma_window}")
-        ax.set_title("mass_on_legal")
+        for arr, label, c in ((vl, "val_loss", "tab:blue"), (tl, "train_loss", "tab:orange")):
+            if arr.size and not np.all(np.isnan(arr)):
+                ax.plot(xs, arr[start:], alpha=0.25, lw=0.8, color=c)
+                ma = moving_average_pd(arr, window=ma_window)[start:]
+                ax.plot(xs, ma, lw=2, color=c, label=f"{label} MA{ma_window}")
+        ax.set_title("val vs train loss")
         ax.set_xlabel(x_label)
         ax.legend(fontsize=8)
 
@@ -193,16 +196,37 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
             ax.text(0.5, 0.5, "no data", ha="center", va="center")
             ax.set_axis_off()
 
-    # bottom row: val_loss, KL ratio, grad norm mean
+    # bottom row: MCH KL / mate MAE, KL ratio, grad norm mean / max
     axs_b = axs2d[1]
-    val_loss = np.array(col_vals("val_loss"))
-
     ax = axs_b[0]
-    if val_loss.size:
-        plot_panel(ax, val_loss, "val_loss", title="val loss")
+    mkl = np.array(col_vals("mch_kl"), dtype=float)
+    mmae = np.array(col_vals("mch_mate_mae"), dtype=float)
+    if mkl.size and not np.all(np.isnan(mkl)):
+        l_h = []
+        ax.plot(xs, mkl[start:], alpha=0.25, lw=0.8, color="tab:blue")
+        l1, = ax.plot(xs, moving_average_pd(mkl, window=ma_window)[start:],
+                      lw=2, color="tab:blue", label=f"mch_kl MA{ma_window}")
+        l_h.append(l1)
+        ax.set_ylabel("mch_kl", color="tab:blue")
+        ax.tick_params(axis="y", labelcolor="tab:blue")
+        if mmae.size and not np.all(np.isnan(mmae)):
+            ax2 = ax.twinx()
+            ax2.plot(xs, mmae[start:], alpha=0.25, lw=0.8, color="tab:orange")
+            l2, = ax2.plot(xs, moving_average_pd(mmae, window=ma_window)[start:],
+                           lw=2, color="tab:orange", label=f"mate_mae MA{ma_window}")
+            l_h.append(l2)
+            ax2.set_ylabel("mate_mae", color="tab:orange")
+            ax2.tick_params(axis="y", labelcolor="tab:orange")
+        ax.set_title("MCH KL / mate MAE")
+        ax.set_xlabel(x_label)
+        ax.legend(handles=l_h, fontsize=8)
     else:
-        ax.text(0.5, 0.5, "missing: val_loss", ha="center", va="center")
-        ax.set_axis_off()
+        val_loss = np.array(col_vals("val_loss"))
+        if val_loss.size:
+            plot_panel(ax, val_loss, "val_loss", title="val loss")
+        else:
+            ax.text(0.5, 0.5, "missing: mch_kl / val_loss", ha="center", va="center")
+            ax.set_axis_off()
 
     # KL = CE less the target-entropy floor, so the ratio is error vs error
     ax = axs_b[1]
@@ -218,19 +242,153 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
         ax.set_axis_off()
 
     ax = axs_b[2]
-    gn = np.array(col_vals("grad_norm_mean"))
-    if gn.size:
-        plot_panel(ax, gn, "grad_norm_mean", title="grad norm mean")
+    gn = np.array(col_vals("grad_norm_mean"), dtype=float)
+    gn_max = np.array(col_vals("grad_norm_max"), dtype=float)
+    if gn.size and not np.all(np.isnan(gn)):
+        plot_panel(ax, gn, "gn_mean", color="tab:blue", title="grad norm mean / max")
+        if gn_max.size and not np.all(np.isnan(gn_max)):
+            ax.plot(xs, gn_max[start:], alpha=0.25, lw=0.8, color="tab:red")
+            ax.plot(xs, moving_average_pd(gn_max, window=ma_window)[start:],
+                    lw=1.5, color="tab:red", label=f"gn_max MA{ma_window}")
+            ax.legend(fontsize=8)
     else:
         ax.text(0.5, 0.5, "missing: grad_norm_mean", ha="center", va="center")
         ax.set_axis_off()
 
     plt.tight_layout()
 
+    # ---- figure 3 (optional): MCH health, before->after C & D, vitals ----
+    has_fig3 = any(
+        c in df.columns and not df[c].isna().all()
+        for c in ("mch_hn_fp", "holdout_after_loss", "d_primary_after_loss",
+                  "act_trunk_max", "wd", "fit_samp_s")
+    )
+    if has_fig3:
+        fig3, ax3 = plt.subplots(2, 3, figsize=(15, 8))
+        if title:
+            fig3.suptitle(f"{title}  --  MCH / before->after / health", fontsize=12)
+
+        # (0,0) MCH calibration: mate_sign (right) + hn_fp & quiet_abs (left)
+        ax = ax3[0, 0]
+        hn = np.array(col_vals("mch_hn_fp"), dtype=float)
+        qa = np.array(col_vals("mch_quiet_abs"), dtype=float)
+        ms = np.array(col_vals("mch_mate_sign"), dtype=float)
+        if hn.size or qa.size or ms.size:
+            lh = []
+            for arr, lab, col in ((hn, "hn_fp", "tab:red"), (qa, "quiet_abs", "tab:purple")):
+                if arr.size and not np.all(np.isnan(arr)):
+                    ax.plot(xs, arr[start:], alpha=0.25, lw=0.8, color=col)
+                    l, = ax.plot(xs, moving_average_pd(arr, window=ma_window)[start:],
+                                 lw=2, color=col, label=lab)
+                    lh.append(l)
+            if ms.size and not np.all(np.isnan(ms)):
+                ax_r = ax.twinx()
+                l, = ax_r.plot(xs, ms[start:], lw=1.5, color="tab:green", label="mate_sign")
+                ax_r.set_ylabel("mate_sign", color="tab:green")
+                ax_r.set_ylim(0.5, 1.02)
+                lh.append(l)
+            ax.set_title("MCH calibration")
+            ax.set_xlabel(x_label)
+            ax.legend(handles=lh, fontsize=8)
+        else:
+            ax.set_axis_off()
+
+        # (0,1) Holdout C: before vs after
+        ax = ax3[0, 1]
+        hb = np.array(col_vals("holdout_before_loss"), dtype=float)
+        ha = np.array(col_vals("holdout_after_loss"), dtype=float)
+        if ha.size and not np.all(np.isnan(ha)):
+            for arr, lab, col in ((hb, "C before", "tab:orange"), (ha, "C after", "tab:blue")):
+                if arr.size and not np.all(np.isnan(arr)):
+                    ax.plot(xs, arr[start:], alpha=0.25, lw=0.8, color=col)
+                    ax.plot(xs, moving_average_pd(arr, window=ma_window)[start:],
+                            lw=2, color=col, label=lab)
+            ax.set_title("unseen holdout C (before -> after)")
+            ax.set_xlabel(x_label)
+            ax.legend(fontsize=8)
+        else:
+            ax.text(0.5, 0.5, "no holdout C data yet", ha="center", va="center")
+            ax.set_axis_off()
+
+        # (0,2) Before -> after delta (after - before, negative = improved)
+        ax = ax3[0, 2]
+        plotted_d = False
+        for bname, col in (("holdout", "black"), ("d_primary", "tab:blue"),
+                           ("d_replay", "tab:orange"), ("d_last_chance", "tab:green")):
+            b = np.array(col_vals(f"{bname}_before_loss"), dtype=float)
+            a = np.array(col_vals(f"{bname}_after_loss"), dtype=float)
+            if b.size and a.size and not np.all(np.isnan(a - b)):
+                delta = a - b
+                ax.plot(xs, delta[start:], alpha=0.35, lw=1.0, color=col)
+                ax.plot(xs, moving_average_pd(delta, window=ma_window)[start:],
+                        lw=2, color=col, label=bname)
+                plotted_d = True
+        if plotted_d:
+            ax.axhline(0.0, color="gray", lw=0.8, ls="--")
+            ax.set_title("loss delta (after - before)")
+            ax.set_xlabel(x_label)
+            ax.legend(fontsize=8)
+        else:
+            ax.text(0.5, 0.5, "no D before->after yet", ha="center", va="center")
+            ax.set_axis_off()
+
+        # (1,0) Train head losses
+        ax = ax3[1, 0]
+        plotted_th = False
+        for col_name, lab, c in (("train_policy_ce", "pol", "tab:blue"),
+                                 ("train_value_ce", "val", "tab:orange"),
+                                 ("train_mch_ce", "mch", "tab:green")):
+            arr = np.array(col_vals(col_name), dtype=float)
+            if arr.size and not np.all(np.isnan(arr)):
+                ax.plot(xs, arr[start:], alpha=0.25, lw=0.8, color=c)
+                ax.plot(xs, moving_average_pd(arr, window=ma_window)[start:],
+                        lw=2, color=c, label=lab)
+                plotted_th = True
+        if plotted_th:
+            ax.set_title("train CE by head")
+            ax.set_xlabel(x_label)
+            ax.legend(fontsize=8)
+        else:
+            ax.text(0.5, 0.5, "no per-head train CE yet", ha="center", va="center")
+            ax.set_axis_off()
+
+        # (1,1) Trunk act_max & WD
+        ax = ax3[1, 1]
+        am = np.array(col_vals("act_trunk_max"), dtype=float)
+        wd = np.array(col_vals("wd"), dtype=float)
+        if (am.size and not np.all(np.isnan(am))) or (wd.size and not np.all(np.isnan(wd))):
+            lh = []
+            if am.size and not np.all(np.isnan(am)):
+                l1, = ax.plot(xs, am[start:], lw=2, color="tab:red", label="act_trunk_max")
+                ax.set_ylabel("act_trunk_max", color="tab:red")
+                lh.append(l1)
+            if wd.size and not np.all(np.isnan(wd)):
+                ax_w = ax.twinx()
+                l2, = ax_w.plot(xs, wd[start:], lw=2, color="tab:blue", label="wd")
+                ax_w.set_ylabel("wd", color="tab:blue")
+                lh.append(l2)
+            ax.set_title("trunk act_max & WD")
+            ax.set_xlabel(x_label)
+            ax.legend(handles=lh, fontsize=8)
+        else:
+            ax.text(0.5, 0.5, "no act_max / wd yet", ha="center", va="center")
+            ax.set_axis_off()
+
+        # (1,2) Fit throughput (samp/s)
+        ax = ax3[1, 2]
+        sps = np.array(col_vals("fit_samp_s"), dtype=float)
+        if sps.size and not np.all(np.isnan(sps)):
+            plot_panel(ax, sps, "fit_samp_s", color="tab:green", title="fit speed (samp/s)")
+        else:
+            ax.text(0.5, 0.5, "no fit_samp_s yet", ha="center", va="center")
+            ax.set_axis_off()
+
+        plt.tight_layout()
+
     plt.show()
 
 
-COMPARE_COLORS = ["tab:blue", "tab:orange", "tab:green"]
+COMPARE_COLORS = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
 
 # (panel title, column or (numerator, denominator)), one list per figure
 COMPARE_FIGS = [
@@ -247,6 +405,11 @@ COMPARE_FIGS = [
         ("val loss", "val_loss"),
         ("value KL / policy KL", ("value_wdl_kl", "policy_kl")),
         ("CE gain fraction", "ce_gain_frac"),
+    ]),
+    ((1, 3), [
+        ("MCH KL", "mch_kl"),
+        ("MCH mate MAE", "mch_mate_mae"),
+        ("MCH HN FP", "mch_hn_fp"),
     ]),
 ]
 
@@ -269,8 +432,12 @@ def plot_source_comparison(sources, title=None):
     win = max(3, n // 5) | 1
 
     for shape, panels in COMPARE_FIGS:
+        # Skip optional figures (e.g. MCH row) if no source has any of its cols
+        if not any(compare_series(d, col) is not None
+                   for d in sources.values() for _, col in panels):
+            continue
         fig, axes = plt.subplots(*shape, figsize=(5 * shape[1], 4 * shape[0]),
-                                 sharex=True)
+                                 sharex=True, squeeze=False)
         if title:
             fig.suptitle(title, fontsize=12)
         for ax, (name, col) in zip(axes.flat, panels):

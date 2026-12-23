@@ -836,7 +836,7 @@ def save_lineage_models(paths, swa_model, opt, name, trainer_model=None, muon_op
 
 
 def seed_selfplay_buffers(paths, val_pool, train_pool, val_budget):
-    """fit_checkin (2 val), historic_val (40 val), live (30 val = 75%),
+    """historic_val (HISTORIC_VAL_SEED_SHARDS val), live (30 val = 75%),
     primary (remaining val + no-swap- train to 280), replay (288), last_chance (288)."""
     from chessbot.replay_buffer import (
         HISTORIC_VAL_SEED_SHARDS, LAST_CHANCE_SEED_SHARDS, LIVE_BUFFER_SIZE,
@@ -852,15 +852,6 @@ def seed_selfplay_buffers(paths, val_pool, train_pool, val_budget):
         return train_pool.take(k), False
 
     status = []
-    fit_path = os.path.join(paths["buffers"], "fit_checkin.pkl.zst")
-    if os.path.exists(fit_path):
-        status.append("fit_checkin skipped (present)")
-    else:
-        n_fit = 2 * SHARD_SIZE
-        parts = [draw(SHARD_SIZE)[0] for _ in range(2)]
-        blk = {k: np.concatenate([p[k] for p in parts]) for k in Pool.KEYS}
-        write_shard(block_to_shard(blk), fit_path)
-        status.append(f"fit_checkin {n_fit:,}")
     need_hv = max(0, HISTORIC_VAL_SEED_SHARDS - count_shards(paths["historic_val"]))
     for _ in range(need_hv):
         blk, _ = draw(SHARD_SIZE)

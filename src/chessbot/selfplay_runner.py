@@ -35,11 +35,11 @@ from chessbot.lc0_server import lc0_mode_configs, lc0_server_main
 from chessbot.request_router import RequestRouter
 
 from chessbot.rescore import Rescorer
-from chessbot.retrain_worker import run_retrain_worker
+from chessbot.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
 from chessbot.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
 from chessbot.review import RecordKeeper
 from chessbot.utils import (
-    format_time, make_jsonable, next_model_epoch, score_ema_start,
+    format_time, make_jsonable, next_model_epoch, SCORE_EMA_START,
 )
 
 from chessbot.validation import (
@@ -408,6 +408,7 @@ class SelfPlayRunner:
         # xc0 inference server and its worker slots, when infer_server_threads
         self.xc0_server = None
         self.xc0_slots = []
+        self.retrain_slots = []
         self.last_server_start = 0.0
         # drain_and_stop goes to the xc0 fleet first; the lc0 server keeps
         # answering their vs_leela moves and gets its own once they are gone
@@ -507,11 +508,10 @@ class SelfPlayRunner:
             return
 
         rs = self.rescorer
-        flushed = rs.load_buffered_records(
-            rb.read_live_buffer(path), rb.read_correction_buffer(self.layout.root))
+        flushed = rs.load_buffered_records(rb.read_live_buffer(path))
         console.out(f"[runner] loaded from {os.path.basename(path)}: "
-              f"{len(rs.live_buffer)} live, {len(rs.correction_buffer)} "
-              f"correction samples after flushing {len(flushed)} shards",
+              f"{len(rs.live_buffer)} live samples after flushing "
+              f"{len(flushed)} shards",
               flush=True)
         self.save_buffers()
         canonical = self.layout.live_buffer_file
@@ -519,9 +519,7 @@ class SelfPlayRunner:
             os.remove(path)
 
     def save_buffers(self):
-        rs = self.rescorer
-        return rb.sync_live_buffer(self.layout.root, rs.buffered_records(),
-                                   rs.correction_records())
+        return rb.sync_live_buffer(self.layout.root, self.rescorer.buffered_records())
 
     def reload_config(self):
         """Re-read the run yaml and rebuild the TRT engine for it.
@@ -614,7 +612,7 @@ class SelfPlayRunner:
         The drop holds for SF_DEPTH_COOLDOWN vs_stockfish results after it is
         set, the first setting at startup included."""
         o = self.recorder.sf_overall.get("vs_stockfish", {})
-        ema = o.get("ema", score_ema_start("vs_stockfish"))
+        ema = o.get("ema", SCORE_EMA_START)
         n = o.get("N", 0)
         drop = next((d for lo, d in SF_DEPTH_BANDS if ema >= lo),
                     SF_DEPTH_MAX_DROP)
@@ -960,7 +958,8 @@ class SelfPlayRunner:
         The runner keeps only the worker-side pipe ends (for respawns), so a
         dead server breaks every worker's pipe and they exit, not hang."""
         cfg = self.cfg
-        n = max(1, cfg.n_workers)
+        # one slot per worker plus the retrain worker's
+        n = max(1, cfg.n_workers) + RETRAIN_SLOTS
         reqs = [self.ctx.Pipe(duplex=False) for _ in range(n)]
         reps = [self.ctx.Pipe(duplex=False) for _ in range(n)]
         ctrl_r, ctrl_w = self.ctx.Pipe(duplex=False)
@@ -997,8 +996,10 @@ class SelfPlayRunner:
                            "release_ev": release_ev, "loaded": True}
         self.xc0_slots = [{**d, "req": rq[1], "rep": rp[0], "owner": None}
                           for d, rq, rp in zip(descs, reqs, reps)]
+        self.retrain_slots = self.xc0_slots[-RETRAIN_SLOTS:]
+        del self.xc0_slots[-RETRAIN_SLOTS:]
         console.out(f"[runner] xc0 server up, {cfg.infer_server_threads} sessions, "
-              f"{n} slots", flush=True)
+              f"{n - RETRAIN_SLOTS} worker slots + {RETRAIN_SLOTS} retrain", flush=True)
 
     def stop_xc0_server(self):
         s = self.xc0_server
@@ -1011,12 +1012,13 @@ class SelfPlayRunner:
             s["p"].join(timeout=5)
         if not s["p"].is_alive():
             close_proc(s["p"], self.worker_procs)
-        for slot in self.xc0_slots:
+        for slot in self.xc0_slots + self.retrain_slots:
             slot["req"].close()
             slot["rep"].close()
         s["ctrl"].close()
         self.xc0_server = None
         self.xc0_slots = []
+        self.retrain_slots = []
 
     def take_xc0_slot(self, wid):
         """A slot with no live owner. Its last reply, if the owner died
@@ -1031,6 +1033,14 @@ class SelfPlayRunner:
         console.out("[runner] no free inference-server slot (n_workers grew?); "
               "respawn xc0 to resize", flush=True)
         return None
+
+    def retrain_remote(self):
+        """The retrain worker's slots, or None when the server is not serving."""
+        s = self.xc0_server
+        if s is None or not s["p"].is_alive() or not s["loaded"] or self.holds["xc0"]:
+            return None
+        return [{k: v for k, v in slot.items() if k != "owner"}
+                for slot in self.retrain_slots]
 
     def xc0_parked(self):
         return all(w["release_ev"].is_set() for w in self.procs_of("xc0")
@@ -1308,7 +1318,8 @@ class SelfPlayRunner:
         result_q = self.ctx.Queue()
         p = self.ctx.Process(
             target=run_retrain_worker,
-            args=(self.layout.root, msg_q, result_q, self.current_epoch),
+            args=(self.layout.root, msg_q, result_q, self.current_epoch,
+                  self.retrain_remote()),
             daemon=True,
         )
         p.start()
@@ -1319,9 +1330,10 @@ class SelfPlayRunner:
             "p": p, "msg_q": msg_q, "result_q": result_q,
             "go_wait_since": None, "launch_shards": len(primary),
         }
-        console.hold()
         console.out(f"[retrain] launched at {len(primary)}/"
               f"{rb.PRIMARY_TRIGGER_SHARDS}", flush=True)
+        # lc0 gives up its compute to the prediction pass; xc0 plays on
+        self.hold({"lc0"}, RETRAIN)
         self.rescorer.reset_writer()
 
     def px_path(self, name):
@@ -1417,6 +1429,7 @@ class SelfPlayRunner:
             # workers park); it trains on "go"
             self.pause_playxerces()
             self.hold(WORKER_KINDS, RETRAIN)
+            console.hold()
             now_mono = time.monotonic()
             self.retrain_worker["go_wait_since"] = now_mono
             self.retrain_worker["paused_at"] = now_mono
@@ -1581,8 +1594,7 @@ class SelfPlayRunner:
         self.sf_server.reset_workers("full clear")
 
     def save_training_snapshot(self):
-        data = (self.rescorer.buffered_records()
-                + self.rescorer.correction_records())
+        data = list(self.rescorer.buffered_records())
         n = self.controls.save_training_data_n
         if n and n < len(data):
             data = random.sample(data, n)
@@ -1744,7 +1756,7 @@ class SelfPlayRunner:
             if n:
                 path = self.save_buffers()
                 console.out(f"[runner] saved {n} samples to "
-                      f"{os.path.basename(path)} and {rb.CORRECTION_BUFFER_PKL}",
+                      f"{os.path.basename(path)}",
                       flush=True)
             self.rescorer.close()
         self.stop_workers()

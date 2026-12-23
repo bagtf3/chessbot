@@ -1889,9 +1889,9 @@ class RecordKeeper(object):
     def log_lc0_stats(self):
         """Throughput of the lc0 server, kept out of [speed stats] so the
         selfplay numbers stay comparable across runs that do and do not have
-        one. The queue line splits the router's two lanes: wait (sent, not
-        yet answered) and done count positions; chains counts finished
-        confirmation chains."""
+        one. REQUESTS splits the router's two lanes, vs_leela moves and blunder
+        checks, counted in positions; the audit scores lc0 and xc0 on the same
+        positions."""
         fresh = [i for i in self.lc0_telemetry.values()
                  if i.get("ts", 0) >= time.time() - 180]
         if not fresh:
@@ -1906,17 +1906,6 @@ class RecordKeeper(object):
         batch = np.mean([i.get("apl", 0.0) for i in fresh])
         rates = [i["cache_hit_ema"] for i in fresh if "cache_hit_ema" in i]
         hit = f"{100.0 * np.mean(rates):.1f}%" if rates else "--"
-
-        def cells(*items):
-            return "".join(s.ljust(w) if len(s) < w - 1 else s + "  "
-                           for s, w in zip(items, (11, 12, 17))) + items[-1]
-
-        console.out("[lc0 stats ] " + cells(
-            f"mps={mps:.2f}", f"lps={lps:.1f}", f"preds/s={pps:.1f}",
-            f"moves/hr={mps * 3600:.0f}"))
-        console.out("[lc0 search] " + cells(
-            f"sims={spm:.0f}", f"batch={batch:.0f}", f"cache_hit={hit}",
-            f"active={active}"))
 
         (v_out, v_done), (c_out, c_done) = self.lc0_lanes[True], self.lc0_lanes[False]
         a = 2.0 / (LC0_LOG_SPAN + 1)
@@ -1937,26 +1926,52 @@ class RecordKeeper(object):
         # plies per finished chain; chains still in flight skew it slightly
         chains = self.lc0_probes_done
         avg = f"{c_done / chains:.2f}" if chains else "--"
-        console.out(f"[lc0 queue ] done: {'vs=' + compact_count(v_done):<8}"
-              f"bl={compact_count(c_done)} ({avg} avg)   "
-              f"move={self.lc0_move_ema:.2f}s / {self.lc0_srv_ema:.2f}s")
-        console.out(f"[lc0 queue ] wait: {f'vs={v_out}':<8}bl={c_out}  "
-              f"held: {self.lc0_held}  age: max={max(self.lc0_age_maxes):.0f}s "
-              f"avg={self.lc0_age_ema:.0f}s  resends={self.lc0_resends}")
+
+        def pair(label, value):
+            return f"{label:<16}{value:<10}"
+
+        def lane(label, vs, checks):
+            return f"  {label:<28}{vs:>10}{checks:>18}"
+
+        lines = [
+            " LC0 ".center(62, "="),
+            "SERVER",
+            "  " + pair("moves/sec", f"{mps:.2f}")
+            + pair("moves/hour", f"{mps * 3600:.0f}")
+            + pair("active games", f"{active}"),
+            "  " + pair("leaves/sec", f"{lps:.0f}")
+            + pair("net evals/sec", f"{pps:.0f}")
+            + pair("cache hits", hit),
+            "  " + pair("sims/move", f"{spm:.0f}") + pair("batch size", f"{batch:.0f}"),
+            "",
+            f"{'REQUESTS':<30}{'vs_leela':>10}{'blunder checks':>18}",
+            lane("answered", compact_count(v_done), compact_count(c_done)),
+            lane("waiting now", v_out, c_out),
+            lane("positions per check", "", avg),
+            "  " + pair("held by runner", f"{self.lc0_held}")
+            + pair("resends", f"{self.lc0_resends}"),
+            "  " + pair("oldest wait", f"{max(self.lc0_age_maxes):.0f}s")
+            + pair("average wait", f"{self.lc0_age_ema:.0f}s"),
+            f"  vs_leela move takes {self.lc0_move_ema:.2f}s, "
+            f"{self.lc0_srv_ema:.2f}s of it searching",
+        ]
 
         E = self.lc0_audit_ema
         if 'lc0' in E:
+            lines += ["", f"{'AUDIT (lower is better)':<30}{'lc0':>10}{'xc0':>10}"
+                          f"{'lc0 ahead by':>16}"]
+            for name, lk, xk in (("CPL", 'lc0', 'xc0'), ("TSL", 'lc0_tsl', 'xc0_tsl')):
+                if lk in E:
+                    lines.append(f"  {name:<28}{E[lk]:>10.1f}{E[xk]:>10.1f}"
+                                 f"{E[xk] - E[lk]:>16.1f}")
+            lines.append(f"  positions audited: {self.lc0_audit_n} (ema 2k)")
             if self.lc0_confirm_n:
                 pct = 100.0 * self.lc0_confirm_ok / self.lc0_confirm_n
-                console.out(f"[lc0 audit ] candidates={self.lc0_confirm_n}  "
-                      f"confirmed blunders={self.lc0_confirm_ok} ({pct:.1f}%)")
-            for name, lk, xk in (("CPL", 'lc0', 'xc0'), ("TSL", 'lc0_tsl', 'xc0_tsl')):
-                if lk not in E:
-                    continue
-                lc0, xc0 = E[lk], E[xk]
-                console.out(f"[lc0 audit ] {name}: ema2k  n={self.lc0_audit_n:<5}"
-                      f" lc0={lc0:<6.1f}vs  xc0={xc0:<7.1f}"
-                      f"uplift={xc0 - lc0:+.1f}")
+                lines.append(f"  lc0 had a good move on {self.lc0_confirm_ok} of "
+                             f"{self.lc0_confirm_n} xc0 blunders ({pct:.1f}%)")
+        lines.append("=" * 62)
+        for line in lines:
+            console.out(line.rstrip())
 
     def log_loop_stats(self, summed, avged):
         n_groups = summed.get("n_groups", 0)

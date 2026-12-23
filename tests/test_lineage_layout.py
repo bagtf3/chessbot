@@ -292,16 +292,11 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
         "lc0": _slice(0, "lc0"),
         "sf": _slice(0, "sf"),
     }
-    checkin0 = {
-        "checkin_loss": 2.45, "checkin_policy": 1.55, "checkin_value": 0.65,
-        "checkin_mch": 0.50, "checkin_unw_loss": 2.44,
-        "checkin_unw_policy": 1.54, "checkin_unw_value": 0.65, "checkin_unw_mch": 0.50,
-    }
     report_validation(
         0, layout.csv_dir, slices0,
-        train_stats={"train_loss": 2.40, "gn_mean": 1.25},
+        train_stats={"train_loss": 2.40, "gn_mean": 1.25, "holdout_after_loss": 2.45},
         samples=last_total_samples(layout.csv_dir) + 50_000,
-        checkin_stats=checkin0,
+        n_predicted=120,
     )
     assert next_model_epoch(layout.eval_overall_csv) == 1
     assert last_total_samples(layout.csv_dir) == 254800
@@ -314,7 +309,8 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
     assert int(ov.loc[0, "samples"]) == 254800
     assert int(ov.loc[0, "model_epoch"]) == 0
     assert int(ov.loc[0, "n_val"]) == 6
-    assert ov.loc[0, "checkin_loss"] == pytest.approx(2.45)
+    assert int(ov.loc[0, "n_predicted"]) == 120
+    assert ov.loc[0, "holdout_after_loss"] == pytest.approx(2.45)
     assert ov.loc[0, "grad_norm_mean"] == pytest.approx(1.25)
     assert "mch_ce" in ov.columns and np.isfinite(ov.loc[0, "mch_ce"])
 
@@ -335,7 +331,6 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
         1, layout.csv_dir, slices1,
         train_stats={"train_loss": 2.38, "gn_mean": 1.10},
         samples=last_total_samples(layout.csv_dir) + 50_000,
-        checkin_stats=checkin0,
     )
     assert next_model_epoch(layout.eval_overall_csv) == 2
     assert len(pd.read_csv(layout.eval_historic_csv)) == 3
@@ -558,13 +553,12 @@ def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
     assert len(reloaded) == 2 and {r[7] for r in reloaded} == {3, -2}
 
 
-def test_fit_checkin_auto_seed_mix_and_retrain_csv_dir(tmp_path):
+def test_holdout_primary_skips_no_swap_and_retrain_csv_dir(tmp_path):
     from chessbot.replay_buffer import (
-        ensure_fit_checkin_shard,
+        NO_SWAP_SHARD_PREFIX,
         list_shard_files,
-        mix_holdout_shards,
         new_shard_path,
-        read_shard,
+        sample_holdout_primary,
         sparsify_policy,
         write_v2_shard,
     )
@@ -577,21 +571,22 @@ def test_fit_checkin_auto_seed_mix_and_retrain_csv_dir(tmp_path):
     sp = sparsify_policy(pol)
     y = np.array([0.5, 0.3, 0.2], dtype=np.float32)
 
-    for s in range(4):
-        recs = [(x, None, sp, y, 1.0, 1.0, f"s{s}", s) for _ in range(20)]
+    for s in range(2):
+        recs = [(x, None, sp, y, 1.0, 1.0, f"s{s}", s) for _ in range(10)]
         write_v2_shard(recs, new_shard_path(layout.primary_buffer_dir))
+    for s in range(2):
+        recs = [(x, None, sp, y, 1.0, 1.0, "historic_seeded", 0) for _ in range(10)]
+        write_v2_shard(recs, new_shard_path(layout.primary_buffer_dir,
+                                            prefix=NO_SWAP_SHARD_PREFIX))
 
-    assert ensure_fit_checkin_shard(layout.primary_buffer_dir, layout.fit_checkin_shard) is True
-    assert len(list_shard_files(layout.primary_buffer_dir)) == 2
-    assert len(read_shard(layout.fit_checkin_shard)) == 40
-    assert ensure_fit_checkin_shard(layout.primary_buffer_dir, layout.fit_checkin_shard) is False
+    primary = list_shard_files(layout.primary_buffer_dir)
+    held = sample_holdout_primary(primary, [], 2)
+    assert len(held) == 2
+    assert all(not os.path.basename(p).startswith(NO_SWAP_SHARD_PREFIX) for p in held)
 
-    held = list_shard_files(layout.primary_buffer_dir)
-    assert mix_holdout_shards(held, layout.fit_checkin_shard, frac=0.05) == 2
-
-    write_csv_row(cfg, "patience_tracking.csv", {"epoch": 0, "loss": 2.5})
-    assert os.path.isfile(os.path.join(layout.csv_dir, "patience_tracking.csv"))
-    assert not os.path.exists(os.path.join(layout.root, "patience_tracking.csv"))
+    write_csv_row(cfg, "tier_tracking.csv", {"epoch": 0, "head": "policy"})
+    assert os.path.isfile(os.path.join(layout.csv_dir, "tier_tracking.csv"))
+    assert not os.path.exists(os.path.join(layout.root, "tier_tracking.csv"))
 
 
 def test_three_head_start_pass_and_eval_set_losses_cpu():
@@ -648,12 +643,9 @@ def test_three_head_start_pass_and_eval_set_losses_cpu():
     assert vec.mean() > lp_m + lv_m  # MCH contribution is strictly positive
 
 
-def test_pretrain_val_files_and_unseen_fit_checkin_seed(tmp_path):
+def test_pretrain_val_files_reads_existing_only(tmp_path):
     from chessbot.replay_buffer import (
-        ensure_fit_checkin_shard,
-        list_shard_files,
         pretrain_val_files,
-        read_shard,
         sparsify_policy,
         write_v2_shard,
     )
@@ -674,25 +666,12 @@ def test_pretrain_val_files_and_unseen_fit_checkin_seed(tmp_path):
         p = str(val_dir / f"val_{i}.pkl.zst")
         write_v2_shard([_rec("historic_seeded")] * 4, p)
         vf.append(p)
-    # Plant 2 primary shards so we can verify they are untouched when val_files exist
-    for i in range(2):
-        write_v2_shard([_rec("xc0")] * 4, os.path.join(layout.primary_buffer_dir, f"p_{i}.pkl.zst"))
 
     os.makedirs(layout.pretrain_dir, exist_ok=True)
     with open(os.path.join(layout.pretrain_dir, "run_state.json"), "w", encoding="utf-8") as f:
         json.dump({"val_files": vf + [str(val_dir / "missing.pkl.zst")]}, f)
 
-    found = pretrain_val_files(layout.pretrain_dir)
-    assert found == vf
-
-    created = ensure_fit_checkin_shard(
-        layout.primary_buffer_dir, layout.fit_checkin_shard, n_shards=2, val_files=found
-    )
-    assert created is True
-    assert len(read_shard(layout.fit_checkin_shard)) == 8
-    # primary/ was NOT popped, and val_files remain intact on disk
-    assert len(list_shard_files(layout.primary_buffer_dir)) == 2
-    assert all(os.path.exists(p) for p in vf)
+    assert pretrain_val_files(layout.pretrain_dir) == vf
 
 
 def test_flat_swa_and_three_buffer_rotation(tmp_path):
@@ -708,9 +687,9 @@ def test_flat_swa_and_three_buffer_rotation(tmp_path):
     assert RETRAIN_SWA_SPAN == 50
     assert RETRAIN_SWA_EVERY * RETRAIN_SWA_SPAN == 2_048_000
 
-    # 3-buffer rotation: primary -> replay -> last_chance -> discard (strips lc0- and no-swap-)
+    # 3-buffer rotation: primary -> replay -> last_chance -> discard (strips no-swap-)
     _, layout = _make_cfg(tmp_path)
-    p_file = os.path.join(layout.primary_buffer_dir, "lc0-s1.pkl.zst")
+    p_file = os.path.join(layout.primary_buffer_dir, "s1.pkl.zst")
     ns_file = os.path.join(layout.primary_buffer_dir, "no-swap-s4.pkl.zst")
     r_file = os.path.join(layout.replay_buffer_dir, "s2.pkl.zst")
     lc_file = os.path.join(layout.last_chance_buffer_dir, "s3.pkl.zst")

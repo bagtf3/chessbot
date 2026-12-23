@@ -4,8 +4,8 @@ One folder per model lineage under selfplay_dir/<lineage>/:
     config.yaml
     models/         pretrain.pt, player.pt, player_opt.pt, backup.pt,
                     end_of_last_run.pt, run_minus5.pt
-    buffers/        primary/, replay/, live_buffer.pkl, correction_buffer.pkl,
-                    fit_checkin.pkl.zst, ctrl/ (search-controller trajectories)
+    buffers/        primary/, replay/, last_chance/, historic_val/,
+                    live_buffer.pkl, ctrl/ (search-controller trajectories)
     ctrl_debug/     <game_id>.pkl.zst: each game's picked controller plies
     staging/        raw_games/, game_index_staging.json, analysis_staging/,
                     lc0_backlog.pkl
@@ -178,16 +178,6 @@ class LineageLayout:
     @property
     def live_buffer_file(self) -> str:
         return os.path.join(self.buffers_dir, "live_buffer.pkl")
-
-    @property
-    def correction_buffer_file(self) -> str:
-        return os.path.join(self.buffers_dir, "correction_buffer.pkl")
-
-    @property
-    def fit_checkin_shard(self) -> str:
-        """Long-run holdout: never trained, scored once per retrain on the
-        picked weights, and mixed with each retrain's held-out shards."""
-        return os.path.join(self.buffers_dir, "fit_checkin.pkl.zst")
 
     @property
     def ctrl_buffer_dir(self) -> str:

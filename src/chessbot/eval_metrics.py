@@ -160,19 +160,20 @@ def _combine_slices(parts):
 
 
 def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
-                      checkin_stats=None):
-    """Write the 5 unified eval_*.csv files and validation_latest.png from
-    the retrain worker's validation slices (retrain_worker.validate_slice).
+                      overall_slice=None, n_predicted=None, min_counts=None):
+    """Write the 5 unified eval_*.csv files and validation_latest.png.
 
     Slice keys: 'xc0' (or legacy 'primary'), 'historic', 'lc0', 'sf'.
-    Per-source CSVs (eval_historic/xc0/lc0/sf.csv) are only written when that
-    slice has n_val > 0. eval_overall.csv always receives 1 row per retrain,
-    carrying combined validation metrics, cumulative optimizer `samples`,
-    `model_epoch`, `n_val`, `train_stats`, and folded `checkin_stats`.
+    Per-source CSVs are only written when n_val >= min_counts[src] (default 1).
+    eval_overall.csv always receives 1 row per retrain, scored on overall_slice
+    (all of A.1) when provided, carrying cumulative optimizer `samples`,
+    `model_epoch`, `n_val`, `n_predicted`, and all `train_stats` (train vitals
+    + before/after C and D.1/D.2/D.3 summaries).
     """
     if csv_dir.endswith(".csv"):
         csv_dir = os.path.dirname(csv_dir)
     os.makedirs(csv_dir, exist_ok=True)
+    min_counts = min_counts or {}
 
     # Normalize 'primary' -> 'xc0' so both caller conventions work
     by_source = {
@@ -237,43 +238,47 @@ def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
             'model_epoch': int(epoch),
             'n_val': int(block['n_val']) if block else 0,
         }
+        if include_extras and n_predicted is not None:
+            row['n_predicted'] = int(n_predicted)
         if include_extras and train_stats:
             for k, v in train_stats.items():
-                if k == 'checkin':
-                    continue
                 col = 'grad_norm_mean' if k == 'gn_mean' else k
                 row[col] = _round_val(v)
         if block:
             for k, col in col_map.items():
                 if k in block:
                     row[col] = _round_val(block[k])
-        if include_extras and checkin_stats:
-            for k, v in checkin_stats.items():
-                row[k] = _round_val(v)
         return row
 
-    # 1. Per-source CSVs: write only when n_val > 0
+    # 1. Per-source CSVs: write only when n_val meets that source's floor
     for src_key in ("historic", "xc0", "lc0", "sf"):
         block = _metrics_block(by_source[src_key])
-        if block and block['n_val'] > 0:
+        floor = int(min_counts.get(src_key, 1))
+        if block and block['n_val'] >= floor:
             append_row(os.path.join(csv_dir, EVAL_CSVS[src_key]),
                        build_row(block, include_extras=False))
 
-    # 2. Combined eval_overall.csv: 1 guaranteed row per selfplay retrain
-    parts = [g for g in by_source.values() if g is not None and len(g['wdl_pred'])]
-    combined = _combine_slices(parts)
-    overall_block = _metrics_block(combined) if combined is not None else None
+    # 2. Overall eval_overall.csv: 1 guaranteed row per selfplay retrain
+    if overall_slice is not None and len(overall_slice['wdl_pred']):
+        overall_block = _metrics_block(overall_slice)
+        plot_parts = [overall_slice]
+        if by_source["historic"] is not None and len(by_source["historic"]['wdl_pred']):
+            plot_parts.append(by_source["historic"])
+        plot_src = _combine_slices(plot_parts)
+    else:
+        parts = [g for g in by_source.values() if g is not None and len(g['wdl_pred'])]
+        plot_src = _combine_slices(parts)
+        overall_block = _metrics_block(plot_src) if plot_src is not None else None
     append_row(os.path.join(csv_dir, EVAL_CSVS["overall"]),
                build_row(overall_block, include_extras=True))
-    print("[retrain] all CSVs saved")
 
-    if combined is not None:
+    if plot_src is not None:
         plot_g = {
-            'wdl_pred': combined['wdl_pred'],
-            'wdl_true': combined['wdl_true'],
-            'source': combined['source'],
-            'top1_mass': combined['policy']['top1_mass'],
-            'top3_mass': combined['policy']['top3_mass'],
+            'wdl_pred': plot_src['wdl_pred'],
+            'wdl_true': plot_src['wdl_true'],
+            'source': plot_src['source'],
+            'top1_mass': plot_src['policy']['top1_mass'],
+            'top3_mass': plot_src['policy']['top3_mass'],
         }
         save_validation_plots(
             epoch, os.path.join(csv_dir, 'validation_latest.png'), plot_g)

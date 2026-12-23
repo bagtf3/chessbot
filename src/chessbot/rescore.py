@@ -27,7 +27,7 @@ from chessbot.utils import (
 )
 from chessbot.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
-    new_shard_path, write_v2_shard, flush_correction_shards, is_lc0_record,
+    new_shard_path, write_v2_shard,
 )
 from chessbot.opening_counts import (
     COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
@@ -372,9 +372,6 @@ class Rescorer(object):
               f"{n} slots occupied")
 
         self.live_buffer = LiveBuffer(self.layout.primary_buffer_dir, counts=self.opening_counts)
-        # the fast track: lc0 blunder corrections, written as their own
-        # shards. Never flushed on its own; flush_correction_shards drains it.
-        self.correction_buffer = LiveBuffer(self.layout.primary_buffer_dir)
         self.analyzed_results = []
         self.analysis_chunks_since_combine = 0
         self.combine_thread = None
@@ -479,30 +476,19 @@ class Rescorer(object):
 
     @property
     def training_data_size(self):
-        return len(self.live_buffer) + len(self.correction_buffer)
+        return len(self.live_buffer)
 
     def buffered_records(self):
         """The live buffer, the on-disk live_buffer.pkl form."""
         return self.live_buffer.records
 
-    def correction_records(self):
-        """The correction buffer, the on-disk correction_buffer.pkl form."""
-        return self.correction_buffer.records
-
-    def load_buffered_records(self, records, correction=None):
-        """Load saved buffers back and write any shards they already fill.
-        With no correction file the run predates it, and its live buffer
-        file holds both, told apart by source (lc0 then meant correction)."""
-        if correction is None:
-            correction = [r for r in records if is_lc0_record(r)]
-            records = [r for r in records if not is_lc0_record(r)]
+    def load_buffered_records(self, records):
+        """Load saved live_buffer records back and flush any full shards."""
         self.live_buffer.load_records(records)
-        self.correction_buffer.load_records(correction, REWEIGHT_INELIGIBLE)
         return self.flush_buffers()
 
     def flush_buffers(self):
-        return (self.live_buffer.flush_all_ready()
-                + flush_correction_shards(self.correction_buffer))
+        return self.live_buffer.flush_all_ready()
 
     def submit(self, pkl_file):
         self.intake.append(pkl_file)
@@ -1099,7 +1085,7 @@ class Rescorer(object):
         return out
 
     def ingest_lc0_replay(self, meta):
-        """Turn a returned teacher probe into correction_buffer samples.
+        """Turn a returned teacher probe into live_buffer samples.
 
         One per ply actually played -- syzygy or a terminal can end the probe
         short of LC0_BRP_PLIES. Straight visits and WDL, weight 1.0, no
@@ -1227,7 +1213,7 @@ class Rescorer(object):
         Y = np.array(wdl, dtype=np.float32)
         record = (self.encode_board(board), None, sparsify_policy(policy),
                   Y, 1.0, 1.0, 'lc0', ply_md(tr))
-        self.correction_buffer.append(record, REWEIGHT_INELIGIBLE)
+        self.live_buffer.append(record, REWEIGHT_INELIGIBLE)
         return record
 
     def finalize_game(self, game_state):

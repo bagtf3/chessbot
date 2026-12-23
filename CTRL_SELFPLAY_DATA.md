@@ -35,7 +35,8 @@ Decided when the tree advances to xc0's move, before its search, at rate
 - absolute ply (board history, from the game's start position or start FEN)
   over `PROBE_MIN_PLY` (10)
 - |Q| under `PROBE_MAX_Q` (0.6) and D under `PROBE_MAX_D` (0.6), from the
-  previous root's Q and p_draw / n_done (the effort scale's inputs)
+  played move's Q and D, or the previous root's below `PARENT_MIN_VISITS`
+  (the effort scale's inputs)
 - the root is not proven
 - more than `PROBE_MAX_PIECES` (7) pieces on the board
 

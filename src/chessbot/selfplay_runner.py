@@ -1157,11 +1157,8 @@ class SelfPlayRunner:
             console.out("[validation] no specs generated, skipping", flush=True)
             return
 
-        # validation starts on a clean TT across the unified SFServer pool
-        if self.sf_server is not None:
-            self.sf_server.clear_hash()
-        else:
-            self.broadcast("clear_sf_hash", kinds={"xc0"})
+        # validation starts on a clean TT across the SFServer pool
+        self.sf_server.clear_hash()
         for spec in specs:
             self.game_q.put(spec)
 
@@ -1192,9 +1189,6 @@ class SelfPlayRunner:
 
         build_validation_summary_from_rows(
             rows, self.val_cfg, model_epoch=self.val_batch_epoch)
-        # engines are built per-spec-config and cached for the worker's life,
-        # so they must be dropped or the next batch replays the old depth
-        self.broadcast("tear_down_sf")
         self.val_cfg = create_validation_config(
             self.cfg, self.val_yaml_path, verbose=False)
         self.sync_sf_depth()
@@ -1215,7 +1209,6 @@ class SelfPlayRunner:
         if not self.val_rows:
             self.val_pending = 0
             self.val_batch_started_at = None
-            self.broadcast("tear_down_sf")
             return
         self.finish_validation_batch()
 
@@ -1424,7 +1417,9 @@ class SelfPlayRunner:
             # workers park); it trains on "go"
             self.pause_playxerces()
             self.hold(WORKER_KINDS, RETRAIN)
-            self.retrain_worker["go_wait_since"] = time.monotonic()
+            now_mono = time.monotonic()
+            self.retrain_worker["go_wait_since"] = now_mono
+            self.retrain_worker["paused_at"] = now_mono
             return
 
         if result["cmd"] != "retrain_done":
@@ -1453,6 +1448,11 @@ class SelfPlayRunner:
             self.check_sf_owner()
 
             self.release(WORKER_KINDS, RETRAIN, epoch=self.current_epoch + 1)
+            paused_at = self.retrain_worker.get("paused_at")
+            if paused_at is not None:
+                paused_s = time.monotonic() - paused_at
+                console.out(f"[retrain] players paused {paused_s:.1f}s "
+                            f"(retrain + TRT reload)", flush=True)
             self.unpause_playxerces()
         else:
             self.retrain_failed_at_shards = self.retrain_worker.get("launch_shards")

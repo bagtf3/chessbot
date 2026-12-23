@@ -24,7 +24,7 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 
 ## Key Files
 - `src/chessbot/mcts_utils.py` — `MCTSTree` (wraps C++) and `ChessGame`
-- `src/chessbot/looper.py` — `GameLooper`, batched inference, `StockfishThread`
+- `src/chessbot/looper.py` — `GameLooper`, batched inference
 - `src/chessbot/rescore.py` — post-hoc SF analysis, training data prep, rescoring
 - `src/chessbot/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
 - `src/chessbot/config.py` — `Config` class (yaml/json/dict loadable)

@@ -2,13 +2,7 @@ import os, pickle
 import pathlib
 import time, gc
 
-import threading
-from queue import Queue, Empty
-
-import chess
-import chess.engine
-
-from chessbot.utils import score_to_value_stm_pov_tanh
+from queue import Empty
 
 now = time.time
 
@@ -17,12 +11,12 @@ from pyfastchess import (
     raw_cache_bulk_insert_np, priors_cache_clear, priors_cache_stats, MCTSForest
 )
 
-from chessbot import SF_LOC, CTRL_MODEL
+from chessbot import CTRL_MODEL
 
 from chessbot.infer_ort_trt import make_ort_trt_infer
 
 from chessbot.mcts_utils import ChessGame, micro_batch_for
-from chessbot.utils import RateMeter, ema_step, sf_eval, next_model_epoch
+from chessbot.utils import RateMeter, ema_step, next_model_epoch
 
 # telemetry smoothing, counted in pushes rather than seconds. sims/move is
 # deliberately faster: it should visibly react to validation and hard probes.
@@ -48,6 +42,8 @@ VAL_OVERFILL = 64
 # post-rebuild cache hits are suppressed until the rebuilt tree either passes
 # the pre-rebuild sim count or evaluates this many new NN leaves
 REBUILD_NEW_NN_RESUME = 16
+# vs_stockfish games ask the SFServer to sample SF's move below this game ply
+SF_EXPLORE_PLIES = 16
 
 
 class CallTotals:
@@ -98,8 +94,6 @@ class GameLooper(object):
         self.active_games = []
         # games waiting on an expert's move, by game_id
         self.expert_games = {}
-        self.sf_thread = None  # lazy-initialized on first vs_stockfish game
-        self.sf_teardown_pending = False
         # set while paused with GPU sessions dropped; the runner waits on it
         # before letting a retrain allocate
         self.release_ev = None
@@ -107,7 +101,8 @@ class GameLooper(object):
         self.remote = remote
         # (client id, router in_q, reply queue) to the lc0 server, or None
         self.lc0_link = lc0_link
-        # (client id, sf_server in_q, reply queue) to unified SFServer, or None
+        # (client id, sf_server in_q, reply queue) to the SFServer, which
+        # plays every SF move
         self.sf_link = sf_link
         self.forest = MCTSForest()
 
@@ -164,26 +159,12 @@ class GameLooper(object):
         self.last_infer_end = None
 
 
-    def tear_down_sf(self):
-        """Drop the Stockfish engine. Safe to call when there is none.
-
-        The engine holds the depth it was built with, so dropping it between
-        validation batches is what lets a bumped ladder take effect.
-        """
-        if self.sf_thread is not None:
-            self.sf_thread.close()
-            self.sf_thread = None
-
-    def close(self):
-        self.tear_down_sf()
-
 
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        self.close()
         return False
 
     def load_tag(self):
@@ -288,22 +269,10 @@ class GameLooper(object):
         if cmd == "drain_and_stop":
             self.stop_at_empty = True
 
-        elif cmd == "clear_sf_hash":
-            if self.sf_thread is not None:
-                self.sf_thread.clear_hash()
-
         elif cmd == "end_validation":
             for g in self.active_games:
                 if is_validation(g.meta):
                     g.wrap_up = True
-
-        elif cmd == "tear_down_sf":
-            # never mid-game: an active vs_stockfish game still needs the
-            # engine, so defer and let the run loop retry
-            if any(g.vs_stockfish for g in self.active_games):
-                self.sf_teardown_pending = True
-            else:
-                self.tear_down_sf()
 
     def pause_wait_and_reload(self):
         """
@@ -317,14 +286,6 @@ class GameLooper(object):
 
         del self.model
         self.model = None
-
-        # SF engines go too; a request still in flight is resubmitted to the
-        # engine rebuilt on the next SF turn
-        self.tear_down_sf()
-        self.sf_teardown_pending = False
-        for g in self.active_games:
-            if g.expert == "sf" and g.expert_pending and not g.expert_ready:
-                g.expert_pending = False
 
         # ort_trt and lc0_trt manage their own device memory, so there is
         # nothing to reclaim here beyond the python side
@@ -401,9 +362,6 @@ class GameLooper(object):
             self.add_game(spec)
 
     def add_game(self, spec, at=None):
-        if spec.meta.get("vs_stockfish") and self.sf_link is None:
-            self.ensure_sf_thread(spec.cfg)
-
         cg = ChessGame(spec=spec)
         if at is None:
             self.active_games.append(cg)
@@ -423,31 +381,27 @@ class GameLooper(object):
                 "fen": game.init_fen,
                 "moves": list(game.preopen_moves_uci) + list(game.moves_played),
                 "mode": "vs_leela", "priority": True,
-                "meta": {"game_id": game.game_id}}})
+                "meta": {"game_id": game.game_id, "ply": game.plies}}})
             return
         # vs_stockfish openings sample SF's move; validation and later
         # plies never do
         explore = (game.meta.get("scenario") == "vs_stockfish"
                    and game.python_chess_board.ply() < SF_EXPLORE_PLIES)
-        if self.sf_link is not None:
-            cid, sf_in_q, _ = self.sf_link
-            prio = 0 if is_validation(game.meta) else 1
-            sf_in_q.put({"client": cid, "req": {
-                "kind": "move",
-                "fen": game.python_chess_board.fen(),
-                "depth": game.meta.get("sf_depth") or game.config.sf_validation_depth,
-                "explore": explore,
-                "priority": prio,
-                "meta": {"game_id": game.game_id},
-            }})
-            return
-        self.ensure_sf_thread(game.config)
-        self.sf_thread.submit(game.game_id, game.python_chess_board,
-                              depth=game.meta.get("sf_depth"), explore=explore)
+        cid, sf_in_q, _ = self.sf_link
+        prio = 0 if is_validation(game.meta) else 1
+        sf_in_q.put({"client": cid, "req": {
+            "kind": "move",
+            "fen": game.python_chess_board.fen(),
+            "depth": game.meta.get("sf_depth") or game.config.sf_validation_depth,
+            "explore": explore,
+            "priority": prio,
+            "meta": {"game_id": game.game_id, "ply": game.plies},
+        }})
 
     def drain_sf_replies(self):
         """SF moves from unified SFServer for this worker's vs_stockfish and
-        paired_validation games."""
+        paired_validation games. A reply for a ply the game has moved past is
+        dropped."""
         if self.sf_link is None:
             return
         reply_q = self.sf_link[2]
@@ -456,8 +410,9 @@ class GameLooper(object):
                 rep = reply_q.get_nowait()
             except Empty:
                 return
-            g = self.expert_games.get((rep.get("meta") or {}).get("game_id"))
-            if g is None or g.expert != "sf":
+            meta = rep.get("meta") or {}
+            g = self.expert_games.get(meta.get("game_id"))
+            if g is None or g.expert != "sf" or meta.get("ply") != g.plies:
                 continue
             res_tup = rep.get("res_tup")
             if res_tup is None:
@@ -467,8 +422,8 @@ class GameLooper(object):
 
     def drain_lc0_replies(self):
         """lc0 moves for this worker's vs_leela games. A reply for a game this
-        worker no longer has (a predecessor's, or one already finished) is
-        dropped. A reply with no record is logged and xc0 plays that turn."""
+        worker no longer has (a predecessor's, or one already finished) or for
+        a ply the game has moved past is dropped. A reply with no record is logged and xc0 plays that turn."""
         if self.lc0_link is None:
             return
         reply_q = self.lc0_link[2]
@@ -477,19 +432,14 @@ class GameLooper(object):
                 rep = reply_q.get_nowait()
             except Empty:
                 return
-            g = self.expert_games.get((rep.get("meta") or {}).get("game_id"))
-            if g is None or g.expert != "lc0":
+            meta = rep.get("meta") or {}
+            g = self.expert_games.get(meta.get("game_id"))
+            if g is None or g.expert != "lc0" or meta.get("ply") != g.plies:
                 continue
             if not rep.get("record"):
                 print(f"[lc0] no record for game {g.game_id[:8]} ply {g.plies} "
                       f"(rid {rep.get('rid')}), xc0 plays the turn", flush=True)
             g.set_expert_result(rep)
-
-    def ensure_sf_thread(self, cfg):
-        if self.sf_thread is None:
-            # default depth only; every request carries the spec's sf_depth
-            self.sf_thread = StockfishThread(cfg.sf_config, cfg.sf_validation_depth)
-            self.sf_thread.start()
 
     def run(self, stop_event=None, wait_time=600):
         """
@@ -540,24 +490,6 @@ class GameLooper(object):
             
             if self.check_for_pause():
                 self.pause_wait_and_reload()
-
-            # a teardown that arrived mid-game retries here until the last
-            # vs_stockfish game has drained out
-            if self.sf_teardown_pending:
-                if not any(g.vs_stockfish for g in self.active_games):
-                    self.tear_down_sf()
-                    self.sf_teardown_pending = False
-
-            # drain sf thread queue
-            if self.sf_thread is not None:
-                sf_results = self.sf_thread.drain()
-                if sf_results:
-                    for tup in sf_results:
-                        if tup[0] == "__error__":
-                            raise tup[1]
-
-                        game_id, res_tup, sf_s = tup
-                        self.expert_games[game_id].set_expert_result(res_tup, sf_s)
 
             self.drain_sf_replies()
             self.drain_lc0_replies()
@@ -1007,139 +939,3 @@ def child_looper(cfg, stop_ev, recent_games_q, telemetry_q, msg_q, game_queue,
     with init_selfplay(cfg, queues, remote=remote, lc0_link=lc0_link, sf_link=sf_link) as looper:
         looper.release_ev = release_ev
         looper.run(stop_ev, wait_time=600)
-
-
-# SF opening explorer (vs_stockfish only): below game ply SF_EXPLORE_PLIES, SF
-# samples its move from softmax(cp / SF_EXPLORE_TEMP_CP) over its top
-# SF_EXPLORE_MULTIPV lines within SF_EXPLORE_MAX_DELTA_CP of the best. Positions with this many
-# legal moves or fewer, and any mate score, play the best move straight.
-SF_EXPLORE_PLIES = 16
-SF_EXPLORE_MULTIPV = 5
-SF_EXPLORE_MAX_DELTA_CP = 30
-SF_EXPLORE_TEMP_CP = 20.0
-SF_EXPLORE_MIN_LEGAL = 3
-
-
-class StockfishThread(object):
-    def __init__(self, sf_config, depth):
-        self.sf_loc = SF_LOC
-        self.sf_config = {**sf_config, "UCI_ShowWDL": True}
-        self.depth = depth
-
-        self.req_q = Queue()
-        self.res_q = Queue()
-        self.stop_ev = threading.Event()
-        self.clear_ev = threading.Event()
-        self.t = None
-
-        self.eng = None
-        self.err = None
-
-    def start(self):
-        if self.t is not None:
-            return
-        self.t = threading.Thread(target=self.run, daemon=True)
-        self.t.start()
-
-    def close(self):
-        self.stop_ev.set()
-        if self.t is not None:
-            self.t.join()
-        if self.eng is not None:
-            self.eng.quit()
-        self.t = None
-        self.eng = None
-
-        if self.err is not None:
-            raise self.err
-
-    def submit(self, game_id, board, depth=None, explore=False):
-        b = board.copy(stack=True)
-        self.req_q.put((game_id, b, depth, explore))
-
-    def clear_hash(self):
-        """Clear the TT before the next request; nothing is rebuilt."""
-        self.clear_ev.set()
-
-    def drain(self, max_items=9999):
-        out = []
-        for _ in range(max_items):
-            try:
-                out.append(self.res_q.get_nowait())
-            except Empty:
-                break
-        return out
-
-    def run(self):
-        self.eng = chess.engine.SimpleEngine.popen_uci(self.sf_loc, timeout=60)
-        self.eng.configure(self.sf_config)
-
-        while not self.stop_ev.is_set():
-            if self.clear_ev.is_set():
-                self.clear_ev.clear()
-                self.eng.configure({"Clear Hash": None})
-            try:
-                game_id, board, depth, explore = self.req_q.get(timeout=0.01)
-            except Empty:
-                continue
-
-            try:
-                t0 = time.monotonic()
-                res_tup = None
-                if explore:
-                    res_tup = self.explore_eval(board, depth or self.depth)
-                if res_tup is None:
-                    res_tup = sf_eval(
-                        board, score_fn=score_to_value_stm_pov_tanh,
-                        depth=depth or self.depth, engine=self.eng
-                    )
-
-                self.res_q.put((game_id, res_tup, time.monotonic() - t0))
-            except Exception as e:
-                self.err = e
-                self.res_q.put(("__error__", e))
-                self.stop_ev.set()
-                return
-
-    def explore_eval(self, board, depth):
-        """Opening exploration: sample SF's move from its top MultiPV lines.
-        Returns the same (value, move, wdl, mate) as sf_eval, with value and
-        wdl taken from the best line and mate 0, or None to fall back to the
-        plain search:
-        few legal moves, any mate score, fewer than two usable lines, or any
-        error here."""
-        try:
-            if board.legal_moves.count() <= SF_EXPLORE_MIN_LEGAL:
-                return None
-            infos = self.eng.analyse(
-                board, chess.engine.Limit(depth=depth),
-                multipv=SF_EXPLORE_MULTIPV, info=chess.engine.INFO_ALL)
-            lines = []
-            for info in infos:
-                score, pv = info.get("score"), info.get("pv")
-                if score is None or not pv:
-                    continue
-                cp = score.relative.score()
-                if cp is None:
-                    return None  # mate in sight: play it straight
-                lines.append((cp, pv[0], info))
-            if len(lines) < 2:
-                return None
-
-            lines.sort(key=lambda t: -t[0])
-            best_cp, _, best_info = lines[0]
-            keep = [t for t in lines if best_cp - t[0] <= SF_EXPLORE_MAX_DELTA_CP]
-            w = np.exp((np.array([t[0] for t in keep], dtype=np.float64) - best_cp)
-                       / SF_EXPLORE_TEMP_CP)
-            move = keep[int(np.random.choice(len(keep), p=w / w.sum()))][1]
-
-            val = score_to_value_stm_pov_tanh(best_info["score"])
-            wdl_info = best_info.get("wdl")
-            wdl = ((wdl_info.relative.wins / 1000.0,
-                    wdl_info.relative.draws / 1000.0,
-                    wdl_info.relative.losses / 1000.0)
-                   if wdl_info is not None else None)
-            return val, str(move), wdl, 0
-        except Exception as e:
-            print(f"[sf explore] falling back to plain search: {e!r}", flush=True)
-            return None

@@ -28,11 +28,12 @@ SCOUT_FIELDS = ("scout_time_us", "scout_nodes")
 # set by ChessGame.sync_controller on xc0's own moves
 GAME_FIELDS = ("ctrl_record",)
 # probe moves (CTRL_SELFPLAY_DATA.md): eligible past this ply, under these
-# |Q| and D of the previous root, with more pieces than this
+# parent |Q| and D (MCTSTree.advance), with more pieces than this
 PROBE_MIN_PLY = 10
 PROBE_MAX_Q = 0.6
 PROBE_MAX_D = 0.6
 PROBE_MAX_PIECES = 7
+PARENT_MIN_VISITS = 10
 # stops on a proven root; with a root proven as a mate they make a proven ply
 PROVEN_STOPS = ("proven", "only_survivor")
 
@@ -56,7 +57,8 @@ PV_MAX = 64
 EXPERT_CODES = {"sf": ("stockfish", "sf"), "lc0": ("lc0", "lc0")}
 EXPERT_METHODS = {m for m, _ in EXPERT_CODES.values()}
 # lc0 record fields left off an lc0 ply: the controller stats are xc0's own
-LC0_DROP_FIELDS = ("ctrl", "ctrl_sum", "proven_pv", "proven_winner", "proven_by")
+LC0_DROP_FIELDS = ("ctrl", "ctrl_sum", "ctrl_pick", "ctrl_min_stop",
+                   "proven_pv", "proven_winner", "proven_by")
 
 
 def build_proven_pv_policy(board, co_mates, pv_uci, prior_clip_max):
@@ -292,11 +294,16 @@ class MCTSTree(fasttree):
         Safe root advance: mutate the C++ tree, then sync Python-side bookeeping.
         Drops any queued (stale) leaf pointers.
         """
-        # Capture parent Q/pdraw before the tree resets on advance.
+        # Parent Q/pdraw for the next ply: the played move's, or the root's
+        # when that move has under PARENT_MIN_VISITS finished visits.
         r = self.root()
         if r is not None and r.n_done > 0:
-            self.saved_parent_q = r.Q
-            self.saved_parent_pdraw = r.p_draw / r.n_done
+            q, d = r.Q, r.p_draw / r.n_done
+            c = next((c for c in self.root_child_details() if c.uci == move_uci), None)
+            if c is not None and c.n_done >= PARENT_MIN_VISITS:
+                q, d = c.Q, c.draw
+            self.saved_parent_q = q
+            self.saved_parent_pdraw = d
 
         # Never try to assign self.root in Python; C++ owns the root.
         self.advance_root(move_uci)
@@ -528,8 +535,8 @@ class ChessGame(object):
                                  ctrl_record=on and bool(self.config.ctrl_data_keep))
 
     def probe_eligible(self):
-        """xc0's coming move can be a probe: past PROBE_MIN_PLY, the previous
-        root's |Q| and D under PROBE_MAX_Q and PROBE_MAX_D, the root not
+        """xc0's coming move can be a probe: past PROBE_MIN_PLY, the parent
+        |Q| and D under PROBE_MAX_Q and PROBE_MAX_D, the root not
         proven and more than PROBE_MAX_PIECES pieces."""
         t = self.tree
         if not t.get_params("ctrl_enable")["ctrl_enable"]:

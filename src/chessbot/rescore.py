@@ -810,7 +810,7 @@ class Rescorer(object):
         # controller data: the looper's picked plies with check-ins, and the
         # ones labelled here (every game, validation included)
         picks = {i: p['ctrl_pick'] for i, p in enumerate(plies)
-                 if p.get('ctrl_pick') and len(p['ctrl']['root_n'])}
+                 if p.get('ctrl_pick') and p.get('ctrl') and len(p['ctrl']['root_n'])}
         n_ctrl = sum('ctrl_sum' in p for p in plies)
         kept = (select_kept(picks, n_ctrl, cfg.ctrl_data_keep)
                 if picks and cfg.ctrl_data_keep else set())

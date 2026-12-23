@@ -190,6 +190,7 @@ def run_retrain_worker(run_dir, msg_q, result_q, epoch):
 
 
 def retrain_worker_body(run_dir, msg_q, result_q, epoch):
+    t_worker_start = time.monotonic()
     import torch
     from chessbot.layout import LineageLayout
     from chessbot.train_pytorch import load_pt_model, retrain_pt, start_pass
@@ -324,8 +325,13 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch):
 
     dt = time.monotonic() - t0
     n = timings["samples"]
-    print(f"[retrain] {epoch} done in {dt:.0f}s  {SHARD_SIZE * dt / n:.1f}s per "
-          f"{SHARD_SIZE}", flush=True)
+    fit_s = timings.get("fit", 0.0)
+    fit_sps = n / fit_s if fit_s > 0 else 0.0
+    prep_s = t0 - t_worker_start
+    uptime_s = time.monotonic() - t_worker_start
+    print(f"[retrain] {epoch} done: fit {fit_s:.1f}s ({fit_sps:.0f} samp/s)  "
+          f"post_go {dt:.0f}s ({SHARD_SIZE * dt / n:.1f}s/{SHARD_SIZE})  "
+          f"worker_uptime {uptime_s:.0f}s (prep {prep_s:.0f}s)", flush=True)
 
     del X, P, Y, vwht, pwht
     torch.cuda.empty_cache()

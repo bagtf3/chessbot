@@ -19,7 +19,7 @@ import time
 
 from chessbot.game_utils import GameGenerator
 from chessbot.rescore import Rescorer
-from chessbot.sf_server import SFRescoreThread
+from chessbot.sf_server import SFServer
 from chessbot.review import RecordKeeper
 from chessbot.looper import child_looper
 from chessbot.selfplay_runner import drain_queue, parse_paths
@@ -55,9 +55,10 @@ def tally(rows):
     return w, d, len(rows) - w - d
 
 
-def tick_rescorer(rescorer, sf_threads, recorder):
+def tick_rescorer(rescorer, sf_server, recorder):
     rescorer.tick()
-    rescorer.current_movetime_ms = sf_threads[0].movetime_ms
+    sf_server.set_rescore_backlog(rescore_outstanding(rescorer))
+    rescorer.current_movetime_ms = sf_server.movetime_ms
     recorder.training_queue = rescorer.training_data_size
 
 
@@ -87,18 +88,15 @@ def main(run_tag, model, n_workers, n_selfplay):
     recorder = RecordKeeper(0, every_sec=60.0)
     recorder.primary_buffer_dir = cfg.primary_buffer_dir
 
+    ctx = mp.get_context()
     sf_game_q, sf_res_q = queue.Queue(), queue.Queue()
-    sf_threads = []
-    for i in range(max(1, cfg.rescore_n_sf_workers)):
-        t = SFRescoreThread(sf_game_q, sf_res_q, cfg)
-        t.id = f"sf{i}"
-        t.start()
-        sf_threads.append(t)
+    sf_server = SFServer(ctx, cfg, sf_game_q, sf_res_q,
+                         n_workers=max(1, cfg.rescore_n_sf_workers))
+    sf_server.start()
     rescorer = Rescorer(cfg, sf_game_q, sf_res_q)
     # every game keeps the fat record, selfplay included, for GameViewer
     rescorer.decide_reviewable = lambda scenario: True
 
-    ctx = mp.get_context()
     game_q, recent_q, telemetry_q = ctx.Queue(), ctx.Queue(), ctx.Queue()
     for spec in specs:
         game_q.put(spec)
@@ -109,10 +107,11 @@ def main(run_tag, model, n_workers, n_selfplay):
         c.sampleable = None
         c.id = f"w{i}"
         stop_ev = ctx.Event()
+        sf_link = (c.id, sf_server.in_q, sf_server.add_client(c.id))
         p = ctx.Process(
             target=child_looper,
             args=(c, stop_ev, recent_q, telemetry_q, ctx.Queue(), game_q,
-                  ctx.Event()),
+                  ctx.Event(), None, None, None, sf_link),
             daemon=True,
         )
         p.start()
@@ -128,7 +127,7 @@ def main(run_tag, model, n_workers, n_selfplay):
         while n_done < len(specs):
             for msg in drain_queue(telemetry_q):
                 recorder.ingest_telemetry(msg)
-            tick_rescorer(rescorer, sf_threads, recorder)
+            tick_rescorer(rescorer, sf_server, recorder)
             recorder.maybe_log_results()
             try:
                 game = recent_q.get(timeout=1.0)
@@ -170,14 +169,13 @@ def main(run_tag, model, n_workers, n_selfplay):
               f"{rescore_outstanding(rescorer)} games outstanding", flush=True)
         deadline = time.monotonic() + RESCORE_DRAIN_S
         while rescore_outstanding(rescorer) and time.monotonic() < deadline:
-            tick_rescorer(rescorer, sf_threads, recorder)
+            tick_rescorer(rescorer, sf_server, recorder)
             time.sleep(1.0)
         if rescore_outstanding(rescorer):
             print(f"[val-only] rescore drain timed out, "
                   f"{rescore_outstanding(rescorer)} games unfinished", flush=True)
         rescorer.push_analyzed()
-        for t in sf_threads:
-            t.close()
+        sf_server.close()
         rescorer.close()
 
 

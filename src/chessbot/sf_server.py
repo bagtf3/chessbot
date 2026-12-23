@@ -461,46 +461,46 @@ class SFServer:
         self.in_q = ctx.Queue()
         self.client_qs = {}
 
-        # Per-tier FIFO queues under self._cond
-        self._cond = threading.Condition()
-        self._queues = {
+        # Per-tier FIFO queues under self.cond
+        self.cond = threading.Condition()
+        self.queues = {
             PRIO_VAL: deque(),
             PRIO_VS: deque(),
             PRIO_RESCORE: deque(),
         }
-        self._rids = itertools.count()
+        self.rids = itertools.count()
 
         # rid -> dict(client, req, submitted_at, sent_at, retries, timeout_s,
         #             in_flight, queued, worker_wid)
-        self._outstanding = {}
+        self.outstanding = {}
         self.external_rescore_backlog = 0
         self.done_counts = {PRIO_VAL: 0, PRIO_VS: 0, PRIO_RESCORE: 0}
         self.retries_total = 0
         self.failures_total = 0
 
-        self._stop_ev = threading.Event()
-        self._clear_hash_gen = 0
-        self._next_wid = 0
-        self._workers = []      # list of {"wid": int, "t": Thread, "retire_ev": Event}
-        self._retiring = []
-        self._worker_engines = {}   # wid -> active SimpleEngine
-        self._threads = []
+        self.stop_ev = threading.Event()
+        self.clear_hash_gen = 0
+        self.next_wid = 0
+        self.workers = []      # list of {"wid": int, "t": Thread, "retire_ev": Event}
+        self.retiring = []
+        self.worker_engines = {}   # wid -> active SimpleEngine
+        self.threads = []
 
     # Client management (mirrors RequestRouter)
 
     def add_client(self, client, reply_q=None):
         q = reply_q if reply_q is not None else self.ctx.Queue()
-        with self._cond:
+        with self.cond:
             self.client_qs[client] = q
         return q
 
     def prune_clients(self, live):
-        with self._cond:
+        with self.cond:
             dead = [c for c in self.client_qs if c not in live]
             for c in dead:
                 del self.client_qs[c]
-            for rid in [r for r, e in self._outstanding.items() if e["client"] in dead]:
-                del self._outstanding[rid]
+            for rid in [r for r, e in self.outstanding.items() if e["client"] in dead]:
+                del self.outstanding[rid]
         return dead
 
     def update_config(self, cfg):
@@ -510,34 +510,34 @@ class SFServer:
 
     def clear_hash(self):
         """Request every SF worker to clear its transposition table."""
-        with self._cond:
-            self._clear_hash_gen += 1
-            self._cond.notify_all()
+        with self.cond:
+            self.clear_hash_gen += 1
+            self.cond.notify_all()
 
     # Lifecycle
 
-    def _spawn_worker_locked(self):
-        """Spawn one SF worker thread. Caller must hold self._cond."""
-        wid = self._next_wid
-        self._next_wid += 1
+    def spawn_worker_locked(self):
+        """Spawn one SF worker thread. Caller must hold self.cond."""
+        wid = self.next_wid
+        self.next_wid += 1
         retire_ev = threading.Event()
         t = threading.Thread(
-            target=self._worker_loop, args=(wid, retire_ev),
+            target=self.worker_loop, args=(wid, retire_ev),
             daemon=True, name=f"sf-worker-{wid}",
         )
         t.start()
-        self._workers.append({"wid": wid, "t": t, "retire_ev": retire_ev})
-        self.n_workers = len(self._workers)
+        self.workers.append({"wid": wid, "t": t, "retire_ev": retire_ev})
+        self.n_workers = len(self.workers)
         return wid
 
-    def _reap_retiring_locked(self):
-        self._retiring = [w for w in self._retiring if w["t"].is_alive()]
+    def reap_retiring_locked(self):
+        self.retiring = [w for w in self.retiring if w["t"].is_alive()]
 
-    def _queued_counts_locked(self):
-        """Exact counts of queued (not yet in-flight) requests from _outstanding."""
+    def queued_counts_locked(self):
+        """Exact counts of queued (not yet in-flight) requests from outstanding."""
         rescore_q = 0
         play_q = 0
-        for e in self._outstanding.values():
+        for e in self.outstanding.values():
             if e["in_flight"]:
                 continue
             if e["req"]["priority"] == PRIO_RESCORE:
@@ -548,60 +548,60 @@ class SFServer:
 
     def set_rescore_backlog(self, n):
         """Report total rescore backlog (Rescorer intake + pending) from runner."""
-        with self._cond:
+        with self.cond:
             self.external_rescore_backlog = max(0, int(n))
-            self._maybe_scale_workers_locked()
+            self.maybe_scale_workers_locked()
 
     def add_worker(self, why="operator"):
-        with self._cond:
-            wid = self._spawn_worker_locked()
-            self._cond.notify_all()
-            print(f"[sf_server] added sf{wid} ({why}), now {len(self._workers)} workers",
+        with self.cond:
+            wid = self.spawn_worker_locked()
+            self.cond.notify_all()
+            print(f"[sf_server] added sf{wid} ({why}), now {len(self.workers)} workers",
                   flush=True)
             return f"sf{wid}"
 
     def retire_worker(self, why="operator"):
-        with self._cond:
-            if len(self._workers) <= 1:
+        with self.cond:
+            if len(self.workers) <= 1:
                 print("[sf_server] refusing to retire the last worker", flush=True)
                 return None
-            w = self._workers.pop()
+            w = self.workers.pop()
             w["retire_ev"].set()
-            self._retiring.append(w)
-            self.n_workers = len(self._workers)
-            self._cond.notify_all()
-            print(f"[sf_server] retiring sf{w['wid']} ({why}), {len(self._workers)} workers left",
+            self.retiring.append(w)
+            self.n_workers = len(self.workers)
+            self.cond.notify_all()
+            print(f"[sf_server] retiring sf{w['wid']} ({why}), {len(self.workers)} workers left",
                   flush=True)
             return f"sf{w['wid']}"
 
     def reset_workers(self, why="full clear"):
-        with self._cond:
-            cur = len(self._workers)
-            while len(self._workers) > self.base_workers:
-                w = self._workers.pop()
+        with self.cond:
+            cur = len(self.workers)
+            while len(self.workers) > self.base_workers:
+                w = self.workers.pop()
                 w["retire_ev"].set()
-                self._retiring.append(w)
-            while len(self._workers) < self.base_workers:
-                self._spawn_worker_locked()
-            self.n_workers = len(self._workers)
+                self.retiring.append(w)
+            while len(self.workers) < self.base_workers:
+                self.spawn_worker_locked()
+            self.n_workers = len(self.workers)
             if self.n_workers != cur:
                 print(f"[sf_server] reset workers {cur} -> {self.n_workers} ({why})",
                       flush=True)
-                self._cond.notify_all()
+                self.cond.notify_all()
 
-    def _maybe_scale_workers_locked(self):
+    def maybe_scale_workers_locked(self):
         """Dynamic scaling on backlog:
           >= 200 rescore OR >= 200 (val + vs) -> base + 2 (e.g. 6)
           > 75 rescore OR >= 100 (val + vs)   -> at least base + 1 (e.g. 5)
           < 5 rescore AND < 5 (val + vs)      -> back down to base (e.g. 4)
-        Caller must hold self._cond.
+        Caller must hold self.cond.
         """
-        if self._stop_ev.is_set() or not self._workers:
+        if self.stop_ev.is_set() or not self.workers:
             return
-        self._reap_retiring_locked()
-        rescore_q, play_q = self._queued_counts_locked()
+        self.reap_retiring_locked()
+        rescore_q, play_q = self.queued_counts_locked()
         rescore_total = max(rescore_q, self.external_rescore_backlog)
-        cur = len(self._workers)
+        cur = len(self.workers)
         peak = max(rescore_total, play_q)
 
         if peak >= SCALE_UP_2_BACKLOG:
@@ -614,43 +614,43 @@ class SFServer:
             return
 
         if target > cur:
-            while len(self._workers) < target:
-                self._spawn_worker_locked()
-            print(f"[sf_server] scaled UP {cur} -> {len(self._workers)} workers "
+            while len(self.workers) < target:
+                self.spawn_worker_locked()
+            print(f"[sf_server] scaled UP {cur} -> {len(self.workers)} workers "
                   f"(rescore={rescore_total}, play_q={play_q})", flush=True)
-            self._cond.notify_all()
+            self.cond.notify_all()
         elif target < cur:
-            while len(self._workers) > target:
-                w = self._workers.pop()
+            while len(self.workers) > target:
+                w = self.workers.pop()
                 w["retire_ev"].set()
-                self._retiring.append(w)
-            self.n_workers = len(self._workers)
-            print(f"[sf_server] scaled DOWN {cur} -> {len(self._workers)} workers "
+                self.retiring.append(w)
+            self.n_workers = len(self.workers)
+            print(f"[sf_server] scaled DOWN {cur} -> {len(self.workers)} workers "
                   f"(rescore={rescore_total}, play_q={play_q})", flush=True)
-            self._cond.notify_all()
+            self.cond.notify_all()
 
     def start(self):
-        self._stop_ev.clear()
+        self.stop_ev.clear()
         for target, name in (
-            (self._ingress_moves, "sf-ingress-moves"),
-            (self._ingress_rescore, "sf-ingress-rescore"),
-            (self._watchdog_loop, "sf-watchdog"),
+            (self.ingress_moves, "sf-ingress-moves"),
+            (self.ingress_rescore, "sf-ingress-rescore"),
+            (self.watchdog_loop, "sf-watchdog"),
         ):
             t = threading.Thread(target=target, daemon=True, name=name)
             t.start()
-            self._threads.append(t)
+            self.threads.append(t)
 
-        with self._cond:
+        with self.cond:
             for _ in range(self.base_workers):
-                self._spawn_worker_locked()
+                self.spawn_worker_locked()
 
     def close(self):
-        self._stop_ev.set()
-        with self._cond:
-            all_w = list(self._workers) + list(self._retiring)
+        self.stop_ev.set()
+        with self.cond:
+            all_w = list(self.workers) + list(self.retiring)
             for w in all_w:
                 w["retire_ev"].set()
-            self._cond.notify_all()
+            self.cond.notify_all()
         for w in all_w:
             w["t"].join(timeout=5.0)
 
@@ -661,13 +661,13 @@ class SFServer:
         if prio not in (PRIO_VAL, PRIO_VS):
             prio = PRIO_VS
         now = time.monotonic()
-        with self._cond:
-            rid = next(self._rids)
+        with self.cond:
+            rid = next(self.rids)
             req = dict(req)
             req["rid"] = rid
             req["kind"] = "move"
             req["priority"] = prio
-            self._outstanding[rid] = {
+            self.outstanding[rid] = {
                 "client": client,
                 "req": req,
                 "submitted_at": now,
@@ -678,15 +678,15 @@ class SFServer:
                 "queued": True,
                 "worker_wid": None,
             }
-            self._queues[prio].append(rid)
-            self._maybe_scale_workers_locked()
-            self._cond.notify()
+            self.queues[prio].append(rid)
+            self.maybe_scale_workers_locked()
+            self.cond.notify()
         return rid
 
     def submit_rescore_game(self, gid, positions, info=None):
         now = time.monotonic()
-        with self._cond:
-            rid = next(self._rids)
+        with self.cond:
+            rid = next(self.rids)
             req = {
                 "rid": rid,
                 "kind": "rescore_game",
@@ -695,7 +695,7 @@ class SFServer:
                 "positions": positions,
                 "info": dict(info or {}),
             }
-            self._outstanding[rid] = {
+            self.outstanding[rid] = {
                 "client": "__rescore__",
                 "req": req,
                 "submitted_at": now,
@@ -706,33 +706,33 @@ class SFServer:
                 "queued": True,
                 "worker_wid": None,
             }
-            self._queues[PRIO_RESCORE].append(rid)
-            self._maybe_scale_workers_locked()
-            self._cond.notify()
+            self.queues[PRIO_RESCORE].append(rid)
+            self.maybe_scale_workers_locked()
+            self.cond.notify()
         return rid
 
-    def _ingress_moves(self):
-        while not self._stop_ev.is_set():
+    def ingress_moves(self):
+        while not self.stop_ev.is_set():
             try:
                 msg = self.in_q.get(timeout=0.2)
             except queue.Empty:
                 continue
             except Exception:
-                if self._stop_ev.is_set():
+                if self.stop_ev.is_set():
                     return
                 continue
             if msg is None:
                 continue
             self.submit_move(msg["client"], msg["req"])
 
-    def _ingress_rescore(self):
-        while not self._stop_ev.is_set():
+    def ingress_rescore(self):
+        while not self.stop_ev.is_set():
             try:
                 item = self.sf_game_q.get(timeout=0.2)
             except queue.Empty:
                 continue
             except Exception:
-                if self._stop_ev.is_set():
+                if self.stop_ev.is_set():
                     return
                 continue
             if item is None:
@@ -740,39 +740,39 @@ class SFServer:
             gid, positions, info = item
             self.submit_rescore_game(gid, positions, info)
 
-    def _pop_from_tier_locked(self, prio):
-        q = self._queues[prio]
+    def pop_from_tier_locked(self, prio):
+        q = self.queues[prio]
         while q:
             rid = q.popleft()
-            entry = self._outstanding.get(rid)
+            entry = self.outstanding.get(rid)
             if entry is not None and not entry["in_flight"]:
                 return rid, entry
         return None, None
 
-    def _has_queued_locked(self, prio):
-        q = self._queues[prio]
+    def has_queued_locked(self, prio):
+        q = self.queues[prio]
         while q:
-            entry = self._outstanding.get(q[0])
+            entry = self.outstanding.get(q[0])
             if entry is None or entry["in_flight"]:
                 q.popleft()
             else:
                 return True
         return False
 
-    def _pop_next(self, wid, retire_ev=None, val_only=False):
+    def pop_next(self, wid, retire_ev=None, val_only=False):
         """Pop the next valid request under lock:
           - If validation tasks are queued:  PRIO_VAL > PRIO_RESCORE > PRIO_VS
           - Otherwise (no validation):       PRIO_VS  > PRIO_RESCORE
           - Anti-starvation: when rescore_q >= 100 and no validation is queued,
             worker 0 pulls PRIO_RESCORE first.
         """
-        with self._cond:
-            while not self._stop_ev.is_set():
+        with self.cond:
+            while not self.stop_ev.is_set():
                 if retire_ev is not None and retire_ev.is_set() and not val_only:
                     return None
 
                 if val_only:
-                    rid, entry = self._pop_from_tier_locked(PRIO_VAL)
+                    rid, entry = self.pop_from_tier_locked(PRIO_VAL)
                     if rid is None:
                         return None
                     entry["in_flight"] = True
@@ -781,25 +781,25 @@ class SFServer:
                     entry["sent_at"] = time.monotonic()
                     return rid, entry["req"]
 
-                has_val = self._has_queued_locked(PRIO_VAL)
-                has_vs = self._has_queued_locked(PRIO_VS)
-                has_rs = self._has_queued_locked(PRIO_RESCORE)
+                has_val = self.has_queued_locked(PRIO_VAL)
+                has_vs = self.has_queued_locked(PRIO_VS)
+                has_rs = self.has_queued_locked(PRIO_RESCORE)
                 if not (has_val or has_vs or has_rs):
-                    self._maybe_scale_workers_locked()
+                    self.maybe_scale_workers_locked()
                     if retire_ev is not None and retire_ev.is_set():
                         return None
-                    self._cond.wait(timeout=0.2)
+                    self.cond.wait(timeout=0.2)
                     continue
 
                 val_active = has_val or any(
-                    e["req"]["priority"] == PRIO_VAL for e in self._outstanding.values()
+                    e["req"]["priority"] == PRIO_VAL for e in self.outstanding.values()
                 )
-                rescore_q, _ = self._queued_counts_locked()
+                rescore_q, _ = self.queued_counts_locked()
                 rescore_total = max(rescore_q, self.external_rescore_backlog)
-                first_wid = self._workers[0]["wid"] if self._workers else 0
+                first_wid = self.workers[0]["wid"] if self.workers else 0
                 if val_active:
                     order = (PRIO_VAL, PRIO_RESCORE, PRIO_VS)
-                elif (wid == first_wid and len(self._workers) > 1
+                elif (wid == first_wid and len(self.workers) > 1
                       and rescore_total >= RESCORE_HIGH_WATER):
                     order = (PRIO_RESCORE, PRIO_VS)
                 else:
@@ -807,7 +807,7 @@ class SFServer:
 
                 rid = entry = None
                 for prio in order:
-                    rid, entry = self._pop_from_tier_locked(prio)
+                    rid, entry = self.pop_from_tier_locked(prio)
                     if rid is not None:
                         break
                 if rid is None:
@@ -817,13 +817,13 @@ class SFServer:
                 entry["queued"] = False
                 entry["worker_wid"] = wid
                 entry["sent_at"] = time.monotonic()
-                self._maybe_scale_workers_locked()
+                self.maybe_scale_workers_locked()
                 return rid, entry["req"]
             return None
 
-    def _deliver_reply(self, rid, payload):
-        with self._cond:
-            entry = self._outstanding.pop(rid, None)
+    def deliver_reply(self, rid, payload):
+        with self.cond:
+            entry = self.outstanding.pop(rid, None)
             if entry is None:
                 return
             prio = entry["req"]["priority"]
@@ -836,14 +836,14 @@ class SFServer:
         elif q is not None:
             q.put(payload)
 
-    def _touch_in_flight(self, rid):
+    def touch_in_flight(self, rid):
         """Refresh sent_at for an active rescore game between plies."""
-        with self._cond:
-            entry = self._outstanding.get(rid)
+        with self.cond:
+            entry = self.outstanding.get(rid)
             if entry is not None and entry["in_flight"]:
                 entry["sent_at"] = time.monotonic()
 
-    def _requeue_or_fail(self, rid, why="", expected_wid=None):
+    def requeue_or_fail(self, rid, why="", expected_wid=None):
         """Retry an interrupted or timed-out request up to MAX_RETRIES, else
         deliver a failsafe reply so callers never hang.
 
@@ -854,8 +854,8 @@ class SFServer:
         fail_payload = None
         fail_client = None
         fail_q = None
-        with self._cond:
-            entry = self._outstanding.get(rid)
+        with self.cond:
+            entry = self.outstanding.get(rid)
             if entry is None:
                 return
             if expected_wid is not None and entry.get("worker_wid") != expected_wid:
@@ -869,15 +869,15 @@ class SFServer:
                 self.retries_total += 1
                 if not entry.get("queued"):
                     entry["queued"] = True
-                    self._queues[req["priority"]].append(rid)
-                self._maybe_scale_workers_locked()
-                self._cond.notify()
+                    self.queues[req["priority"]].append(rid)
+                self.maybe_scale_workers_locked()
+                self.cond.notify()
                 print(f"[sf_server] retry {entry['retries']}/{MAX_RETRIES} rid={rid} "
                       f"kind={req['kind']} ({why})", flush=True)
                 return
 
             # Exhausted retries: pop and send failsafe reply
-            self._outstanding.pop(rid, None)
+            self.outstanding.pop(rid, None)
             self.failures_total += 1
             fail_client = entry["client"]
             fail_q = self.client_qs.get(fail_client) if fail_client != "__rescore__" else None
@@ -899,52 +899,52 @@ class SFServer:
         elif fail_q is not None:
             fail_q.put(fail_payload)
 
-    def _watchdog_loop(self):
-        while not self._stop_ev.wait(timeout=5.0):
+    def watchdog_loop(self):
+        while not self.stop_ev.wait(timeout=5.0):
             now = time.monotonic()
             timed_out = []
             engines_to_kill = []
-            with self._cond:
+            with self.cond:
                 # Replace any worker thread that died unexpectedly
-                dead = [w for w in self._workers if not w["t"].is_alive()]
-                if dead and not self._stop_ev.is_set():
-                    self._workers = [w for w in self._workers if w["t"].is_alive()]
+                dead = [w for w in self.workers if not w["t"].is_alive()]
+                if dead and not self.stop_ev.is_set():
+                    self.workers = [w for w in self.workers if w["t"].is_alive()]
                     for _ in dead:
-                        self._spawn_worker_locked()
+                        self.spawn_worker_locked()
                     print(f"[sf_server] replaced {len(dead)} dead worker(s), "
-                          f"now {len(self._workers)} active", flush=True)
-                    self._cond.notify_all()
+                          f"now {len(self.workers)} active", flush=True)
+                    self.cond.notify_all()
 
-                self._maybe_scale_workers_locked()
-                for rid, e in list(self._outstanding.items()):
+                self.maybe_scale_workers_locked()
+                for rid, e in list(self.outstanding.items()):
                     if not e["in_flight"] or e["sent_at"] is None:
                         continue
                     if now - e["sent_at"] > e["timeout_s"]:
                         timed_out.append((rid, f"timeout>{e['timeout_s']:.0f}s"))
                         wid = e.get("worker_wid")
-                        eng = self._worker_engines.pop(wid, None) if wid is not None else None
+                        eng = self.worker_engines.pop(wid, None) if wid is not None else None
                         if eng is not None:
                             engines_to_kill.append(eng)
             for eng in engines_to_kill:
-                self._kill_engine(eng)
+                self.kill_engine(eng)
             for rid, why in timed_out:
-                self._requeue_or_fail(rid, why=why)
+                self.requeue_or_fail(rid, why=why)
 
     # Worker loop & Stockfish execution
 
-    def _open_engine(self):
+    def open_engine(self):
         eng = chess.engine.SimpleEngine.popen_uci(SF_LOC, timeout=180)
         eng.configure(self.sf_config)
         return eng
 
-    def _close_engine(self, eng):
+    def close_engine(self, eng):
         if eng is not None:
             try:
                 eng.quit()
             except Exception:
                 pass
 
-    def _kill_engine(self, eng):
+    def kill_engine(self, eng):
         """Non-blocking force close for hung engines (avoids blocking watchdog on quit())."""
         if eng is not None:
             try:
@@ -983,7 +983,7 @@ class SFServer:
         except Exception:
             return None
 
-    def _run_move(self, eng, req):
+    def run_move(self, eng, req):
         board = chess.Board(req["fen"])
         depth = int(req.get("depth") or self.cfg.sf_validation_depth)
         explore = bool(req.get("explore", False))
@@ -1003,7 +1003,7 @@ class SFServer:
             "elapsed": time.monotonic() - t0,
         }
 
-    def _run_rescore_game(self, wid, eng, req, helper):
+    def run_rescore_game(self, wid, eng, req, helper):
         """Run SFRescoreThread's exact sequential TT-local rescore_game()
         (keeping PV-skip, forced-move skip, and tier time budgets), while
         preempting between search() calls for any waiting PRIO_VAL move."""
@@ -1034,7 +1034,7 @@ class SFServer:
             results = helper.rescore_game(positions, info["moves"], tiers)
         return (gid, results)
 
-    def _make_rescore_helper(self, wid):
+    def make_rescore_helper(self, wid):
         server = self
 
         class PreemptingHelper(SFRescoreThread):
@@ -1042,24 +1042,24 @@ class SFServer:
                 """Serve any waiting PRIO_VAL validation move before a ply."""
                 active_rid = getattr(self_h, "active_rid", None)
                 if active_rid is not None:
-                    server._touch_in_flight(active_rid)
-                val_job = server._pop_next(wid, val_only=True)
+                    server.touch_in_flight(active_rid)
+                val_job = server.pop_next(wid, val_only=True)
                 while val_job is not None:
                     v_rid, v_req = val_job
                     try:
-                        v_reply = server._run_move(self_h.eng, v_req)
-                        server._deliver_reply(v_rid, v_reply)
+                        v_reply = server.run_move(self_h.eng, v_req)
+                        server.deliver_reply(v_rid, v_reply)
                     except Exception as e:
-                        server._requeue_or_fail(v_rid, why=f"val_preempt:{e}", expected_wid=wid)
+                        server.requeue_or_fail(v_rid, why=f"val_preempt:{e}", expected_wid=wid)
                         raise
                     if active_rid is not None:
-                        server._touch_in_flight(active_rid)
-                    val_job = server._pop_next(wid, val_only=True)
+                        server.touch_in_flight(active_rid)
+                    val_job = server.pop_next(wid, val_only=True)
 
             def touch(self_h):
                 active_rid = getattr(self_h, "active_rid", None)
                 if active_rid is not None:
-                    server._touch_in_flight(active_rid)
+                    server.touch_in_flight(active_rid)
 
             def search(self_h, ply_idx, board, xerces_uci, limits, side=None):
                 self_h.serve_val()
@@ -1075,22 +1075,22 @@ class SFServer:
 
         return PreemptingHelper(self.sf_game_q, self.sf_res_q, self.cfg)
 
-    def _worker_loop(self, wid, retire_ev):
+    def worker_loop(self, wid, retire_ev):
         eng = None
         seen_hash_gen = 0
-        helper = self._make_rescore_helper(wid)
+        helper = self.make_rescore_helper(wid)
         try:
-            eng = self._open_engine()
-            with self._cond:
-                self._worker_engines[wid] = eng
-            while not self._stop_ev.is_set() and not retire_ev.is_set():
-                job = self._pop_next(wid, retire_ev=retire_ev)
+            eng = self.open_engine()
+            with self.cond:
+                self.worker_engines[wid] = eng
+            while not self.stop_ev.is_set() and not retire_ev.is_set():
+                job = self.pop_next(wid, retire_ev=retire_ev)
                 if job is None:
                     continue
                 rid, req = job
 
-                if self._clear_hash_gen != seen_hash_gen:
-                    seen_hash_gen = self._clear_hash_gen
+                if self.clear_hash_gen != seen_hash_gen:
+                    seen_hash_gen = self.clear_hash_gen
                     try:
                         eng.configure({"Clear Hash": None})
                     except Exception:
@@ -1098,35 +1098,35 @@ class SFServer:
 
                 try:
                     if req["kind"] == "move":
-                        reply = self._run_move(eng, req)
+                        reply = self.run_move(eng, req)
                     else:
-                        reply = self._run_rescore_game(wid, eng, req, helper)
+                        reply = self.run_rescore_game(wid, eng, req, helper)
                     if reply is not None:
-                        self._deliver_reply(rid, reply)
+                        self.deliver_reply(rid, reply)
                 except Exception as e:
                     traceback.print_exc()
-                    with self._cond:
-                        self._worker_engines.pop(wid, None)
-                    self._close_engine(eng)
+                    with self.cond:
+                        self.worker_engines.pop(wid, None)
+                    self.close_engine(eng)
                     eng = None
-                    self._requeue_or_fail(rid, why=str(e), expected_wid=wid)
-                    if not self._stop_ev.is_set() and not retire_ev.is_set():
+                    self.requeue_or_fail(rid, why=str(e), expected_wid=wid)
+                    if not self.stop_ev.is_set() and not retire_ev.is_set():
                         try:
-                            eng = self._open_engine()
-                            with self._cond:
-                                self._worker_engines[wid] = eng
+                            eng = self.open_engine()
+                            with self.cond:
+                                self.worker_engines[wid] = eng
                         except Exception:
                             traceback.print_exc()
                             time.sleep(1.0)
         finally:
-            with self._cond:
-                self._worker_engines.pop(wid, None)
-            self._close_engine(eng)
+            with self.cond:
+                self.worker_engines.pop(wid, None)
+            self.close_engine(eng)
 
     def stats(self):
-        with self._cond:
+        with self.cond:
             out_by_prio = {PRIO_VAL: 0, PRIO_VS: 0, PRIO_RESCORE: 0}
-            for e in self._outstanding.values():
+            for e in self.outstanding.values():
                 p = e["req"]["priority"]
                 out_by_prio[p] = out_by_prio.get(p, 0) + 1
             return {

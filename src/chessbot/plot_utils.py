@@ -9,7 +9,7 @@ def moving_average_pd(arr, window=15):
 
 
 def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10,
-                           min_rows=12, title=None):
+                           min_rows=2, title=None):
     """
     metrics_history: pd.DataFrame or dict-like with columns used below.
     Each panel shows raw data as a pale line and MA as a bold line.
@@ -88,7 +88,7 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
 
     # value MSE (+optional value CE on twin axis)
     ax = axes[1, 0]
-    raw_mse = np.array(col_vals("value_mse") or [])
+    raw_mse = np.array(col_vals("value_q_mse") or [])
     raw_ce  = np.array(col_vals("value_ce")  or [])
     have_ce = raw_ce.size > 0 and not np.all(np.isnan(raw_ce))
 
@@ -122,7 +122,7 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
             plot_panel(ax, raw_mse, "mse", title="value MSE")
 
     # value corr
-    raw = np.array(col_vals("value_corr") or [])
+    raw = np.array(col_vals("value_q_corr") or [])
     if raw.size:
         plot_panel(axes[1, 1], raw, "corr", title="value corr")
 
@@ -167,12 +167,12 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
         ax.set_xlabel(x_label)
         ax.legend(fontsize=8)
 
-    # avg_top_prob & top1_exact
+    # avg_max_prob & top1_exact
     ax = axs[2]
-    avg_tp  = np.array(col_vals("avg_top_prob"))
+    avg_tp  = np.array(col_vals("avg_max_prob"))
     t1_exact = np.array(col_vals("top1_exact"))
     if not avg_tp.size and not t1_exact.size:
-        ax.text(0.5, 0.5, "missing: avg_top_prob / top1_exact", ha="center", va="center")
+        ax.text(0.5, 0.5, "missing: avg_max_prob / top1_exact", ha="center", va="center")
         ax.set_axis_off()
     else:
         plotted = False
@@ -193,40 +193,36 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
             ax.text(0.5, 0.5, "no data", ha="center", va="center")
             ax.set_axis_off()
 
-    # bottom row: train loss (4:1 recompute), KL ratio, grad norm mean
+    # bottom row: val_loss, KL ratio, grad norm mean
     axs_b = axs2d[1]
-    v_ce = np.array(col_vals("value_ce"))
-    p_ce = np.array(col_vals("policy_ce"))
-    have_ces = v_ce.size and p_ce.size and v_ce.size == p_ce.size
+    val_loss = np.array(col_vals("val_loss"))
 
     ax = axs_b[0]
-    if have_ces:
-        plot_panel(ax, 4.0 * v_ce + p_ce, "train_loss",
-                   title="train loss (4*value_ce + policy_ce)")
+    if val_loss.size:
+        plot_panel(ax, val_loss, "val_loss", title="val loss")
     else:
-        ax.text(0.5, 0.5, "missing: value_ce / policy_ce",
-                ha="center", va="center")
+        ax.text(0.5, 0.5, "missing: val_loss", ha="center", va="center")
         ax.set_axis_off()
 
     # KL = CE less the target-entropy floor, so the ratio is error vs error
     ax = axs_b[1]
-    v_kl = np.array(col_vals("value_kl"), dtype=float)
+    v_kl = np.array(col_vals("value_wdl_kl"), dtype=float)
     p_kl = np.array(col_vals("policy_kl"), dtype=float)
     if v_kl.size and p_kl.size and not np.all(np.isnan(v_kl)):
         with np.errstate(divide="ignore", invalid="ignore"):
             ratio = np.where(p_kl != 0, v_kl / p_kl, np.nan)
-        plot_panel(ax, ratio, "value_kl/policy_kl", title="value KL / policy KL")
+        plot_panel(ax, ratio, "value_wdl_kl/policy_kl", title="value KL / policy KL")
     else:
-        ax.text(0.5, 0.5, "missing: value_kl / policy_kl",
+        ax.text(0.5, 0.5, "missing: value_wdl_kl / policy_kl",
                 ha="center", va="center")
         ax.set_axis_off()
 
     ax = axs_b[2]
-    gn = np.array(col_vals("gn_mean"))
+    gn = np.array(col_vals("grad_norm_mean"))
     if gn.size:
-        plot_panel(ax, gn, "gn_mean", title="grad norm mean")
+        plot_panel(ax, gn, "grad_norm_mean", title="grad norm mean")
     else:
-        ax.text(0.5, 0.5, "missing: gn_mean", ha="center", va="center")
+        ax.text(0.5, 0.5, "missing: grad_norm_mean", ha="center", va="center")
         ax.set_axis_off()
 
     plt.tight_layout()
@@ -239,17 +235,17 @@ COMPARE_COLORS = ["tab:blue", "tab:orange", "tab:green"]
 # (panel title, column or (numerator, denominator)), one list per figure
 COMPARE_FIGS = [
     ((2, 2), [
-        ("value KL", "value_kl"),
+        ("value KL", "value_wdl_kl"),
         ("policy KL", "policy_kl"),
-        ("value MSE", "value_mse"),
-        ("value corr", "value_corr"),
+        ("value MSE", "value_q_mse"),
+        ("value corr", "value_q_corr"),
     ]),
     ((2, 3), [
         ("top1 mass", "top1_mass"),
-        ("avg max prob", "avg_top_prob"),
+        ("avg max prob", "avg_max_prob"),
         ("top1 exact", "top1_exact"),
-        ("chess loss (4*value_ce + policy_ce)", "chess_loss"),
-        ("value KL / policy KL", ("value_kl", "policy_kl")),
+        ("val loss", "val_loss"),
+        ("value KL / policy KL", ("value_wdl_kl", "policy_kl")),
         ("CE gain fraction", "ce_gain_frac"),
     ]),
 ]

@@ -466,7 +466,7 @@ class SelfPlayRunner:
         self.recorder.training_queue = self.rescorer.training_data_size
         self.recorder.primary_buffer_dir = self.layout.primary_buffer_dir
         self.recorder.primary_buffer_trigger = rb.PRIMARY_TRIGGER_SHARDS
-        self.recorder.quality_rows = self.rescorer.report_rows
+        self.recorder.quality_rows = self.rescorer.stats.report_rows
 
         self.reload_config()
         self.val_cfg = create_validation_config(
@@ -545,7 +545,7 @@ class SelfPlayRunner:
         if self.lc0_cfg is not None:
             self.lc0_cfg = create_lc0_replay_config(self.cfg)
             self.lc0_modes = lc0_mode_configs(self.cfg)
-            self.rescorer.lc0_cfg = self.lc0_cfg
+            self.rescorer.lc0.cfg = self.lc0_cfg
 
     def spawn_worker(self):
         """Start one worker off the current config, so a replacement picks
@@ -687,7 +687,7 @@ class SelfPlayRunner:
             self.lc0_cfg = create_lc0_replay_config(self.cfg)
             self.lc0_modes = lc0_mode_configs(self.cfg)
             # handing the rescorer the config is what turns on the teacher path
-            self.rescorer.lc0_cfg = self.lc0_cfg
+            self.rescorer.lc0.cfg = self.lc0_cfg
 
         if self.server_enabled():
             self.start_xc0_server()
@@ -733,7 +733,7 @@ class SelfPlayRunner:
         draining run sends whatever is held so no probe is stranded."""
         if self.lc0_confirmer is None:
             return 0
-        self.lc0_hold.extend(self.rescorer.take_lc0_specs())
+        self.lc0_hold.extend(self.rescorer.lc0.take_specs())
 
         held_for_val = self.val_pending and not self.stop_signal_sent
         held = held_for_val or EXTERNAL in self.holds["lc0"]
@@ -902,7 +902,7 @@ class SelfPlayRunner:
         self.tear_down_fleet("lc0")
         self.lc0_cfg = create_lc0_replay_config(self.cfg)
         self.lc0_modes = lc0_mode_configs(self.cfg)
-        self.rescorer.lc0_cfg = self.lc0_cfg
+        self.rescorer.lc0.cfg = self.lc0_cfg
         self.holds["lc0"].discard(RESPAWN)
         if self.holds["lc0"]:
             console.out(f"[runner] lc0 rebuilt from yaml, still held "
@@ -1257,10 +1257,10 @@ class SelfPlayRunner:
                 if self.val_pending == 0:
                     self.finish_validation_batch()
 
-        self.recorder.lc0_audit_ema = self.rescorer.lc0_audit_ema
-        self.recorder.lc0_audit_n = self.rescorer.lc0_audit_n
-        self.recorder.lc0_confirm_n = self.rescorer.lc0_confirm_n
-        self.recorder.lc0_confirm_ok = self.rescorer.lc0_confirm_ok
+        self.recorder.lc0_audit_ema = self.rescorer.lc0.audit_ema
+        self.recorder.lc0_audit_n = self.rescorer.lc0.audit_n
+        self.recorder.lc0_confirm_n = self.rescorer.lc0.confirm_n
+        self.recorder.lc0_confirm_ok = self.rescorer.lc0.confirm_ok
         self.recorder.maybe_log_results()
 
     def update_game_index(self, game):

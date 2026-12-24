@@ -16,6 +16,7 @@ import xerces.analysis.rescore as rescore_mod
 from xerces.config import Config
 from xerces.training.eval_metrics import last_total_samples, report_validation
 from xerces.layout import LineageLayout, read_pkl_zst, run_for_epoch, write_pkl_zst
+from xerces.analysis.game_records import write_lean_record
 from xerces.analysis.rescore import Rescorer
 from xerces.analysis.review import GameViewer, load_game_index
 from xerces.utils import next_model_epoch
@@ -160,14 +161,12 @@ def test_config_is_pure_pod(tmp_path):
 
 def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
     cfg, layout = make_cfg(tmp_path)
-    rs = Rescorer(cfg, queue.Queue(), queue.Queue())
-    rs.decide_reviewable = lambda scen: True
 
     epochs = [7, 11, 61, 20, 9, 10, 11, 8]
     for i, ep in enumerate(epochs):
         gid = f"g{i}_e{ep}"
         gs = dummy_game_state(layout, gid, ep)
-        rs.write_lean_record(gs, {})
+        write_lean_record(layout, gs, {}, True)
         expected_run = run_for_epoch(ep)
         zst_path = layout.game_log_path(gid, ep)
         assert os.path.exists(zst_path)
@@ -196,11 +195,10 @@ def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
 def test_get_unprocessed_only_reads_needed_runs(tmp_path):
     cfg, layout = make_cfg(tmp_path)
     rs = Rescorer(cfg, queue.Queue(), queue.Queue())
-    rs.decide_reviewable = lambda scen: False
 
     # Already-completed games in run0 and run6
-    rs.write_lean_record(dummy_game_state(layout, "done_r0", 8), {})
-    rs.write_lean_record(dummy_game_state(layout, "done_r6", 61), {})
+    write_lean_record(layout, dummy_game_state(layout, "done_r0", 8), {}, False)
+    write_lean_record(layout, dummy_game_state(layout, "done_r6", 61), {}, False)
 
     # Two surviving raw pkls: done_r0 (already in run0 index!) and todo_r1 (epoch 12 -> run1)
     for gid in ("done_r0", "todo_r1"):
@@ -499,7 +497,7 @@ def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
         sparsify_policy,
         sync_live_buffer,
     )
-    from xerces.analysis.rescore import ply_md
+    from xerces.analysis.mates import ply_md
 
     # ply_md merges SF + xc0 mate distances (shorter proof wins, clamps to int8)
     assert ply_md({}) == 0
@@ -766,7 +764,7 @@ def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
 
 
 def test_per_run_analysis_parquet_staging_and_loader(tmp_path):
-    from xerces.analysis.rescore import combine_analysis_staging, save_analysis_chunk_simple
+    from xerces.analysis.game_records import combine_analysis_staging, save_analysis_chunk_simple
     from xerces.analysis.review import load_analysis_df
 
     _, layout = make_cfg(tmp_path)

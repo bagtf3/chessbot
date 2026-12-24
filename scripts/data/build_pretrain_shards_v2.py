@@ -30,11 +30,12 @@ import numpy as np
 
 from xerces import SF_LOC, SP_DIR
 from xerces.training.pretrain_data import XC0BPA_WIDTH, new_shard_path, write_shard
-from xerces.analysis.rescore import (
+from xerces.analysis.targets import (
     SF_POLICY_W_OTHER, SF_POLICY_W_WON, blend_wdl_stm, blunder_cut_outcomes,
-    deviation_outcomes, sf_move_target, stm_to_white_wdl,
+    deviation_outcomes, sf_move_target,
 )
-from xerces.utils import cp_to_value_tanh, expected_score_loss, scalar_to_wdl
+from xerces.utils import (
+    cp_to_value_tanh, expected_score_loss, scalar_to_wdl, stm_to_white_wdl)
 
 TD = r"D:\Data\chessbot_data\training_data"
 OUT_DIR = os.path.join(TD, "pretrain_shards")

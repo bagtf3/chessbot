@@ -1,116 +1,52 @@
-import os, json, gzip, time
-from types import SimpleNamespace
-from pathlib import Path
-import uuid
+"""Rescorer: takes finished games through Stockfish scoring to training samples,
+game records and reports."""
+import gzip
+import os
+import pickle
 import random
 import threading
-from collections import deque, defaultdict
+import time
+from collections import deque
 from queue import Empty
+from types import SimpleNamespace
 
-import pickle
-import chess, chess.engine
-
-import pandas as pd
+import chess
 import numpy as np
+import pandas as pd
 
-from pyfastchess import Board
-
-from xerces import CTRL_MODEL, console
-from xerces.selfplay.ctrl_data import (
-    CTRL_SHARD_SIZE, Output, ensure_buffer, select_kept, selfplay_record)
-from xerces.utils import (
-    score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
-    scalar_to_wdl, cp_to_value_tanh, expected_score_loss,
-    mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, blend_to_uniform,
-    QUALITY, ReportRow, report_row_name, LOG_WIDTH,
+from xerces import console
+from xerces.analysis.admission import Admission, ctrl_shaky, update_ema_quantile
+from xerces.analysis.game_records import (
+    CtrlDataWriter, combine_analysis_staging, save_analysis_chunk_simple,
+    write_lean_record,
 )
-from xerces.training.replay_buffer import (
-    LiveBuffer, SF_SOURCE, sparsify_policy,
+from xerces.analysis.lc0_corrections import (
+    LC0_SENT_XC0_WEIGHT, Lc0Corrections, is_esl_candidate, policy_value_miss,
 )
-from xerces.training.opening_counts import (
-    REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
-)
-
-from xerces.lc0.replay import (
-    lc0_replay_spec,
-)
-
-from xerces.selfplay.game_utils import reconcile_game_boards
-
+from xerces.analysis.mates import consolidate_mates, ply_md, set_mate_distance
 from xerces.analysis.move_scoring import make_scorer
-
-from xerces.layout import LineageLayout, run_for_epoch, write_pkl_zst
-from xerces.analysis.review import load_game_index, ANALYZE_PKL
+from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
+from xerces.analysis.review import load_game_index
+from xerces.analysis.targets import (
+    blend_wdl_stm, blunder_cut_outcomes, deviation_outcomes, ply_x,
+    policy_from_raw_visits, target_kl, training_data_from_lc0,
+    training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
+)
+from xerces.layout import LineageLayout, run_for_epoch
+from xerces.selfplay.ctrl_data import select_kept
+from xerces.selfplay.game_utils import reconcile_game_boards
+from xerces.training.opening_counts import OpeningCounts
+from xerces.training.replay_buffer import SF_SOURCE, LiveBuffer, sparsify_policy
+from xerces.utils import (
+    cp_to_value_tanh, cross_entropy, expected_score_loss, kl_divergence,
+    load_json, rnd, scalar_to_wdl, stm_to_white_wdl,
+)
 
 RS = "[rescore]"
-# lc0 audit smoothing, counted in scored positions
-AUDIT_EMA_SPAN = 2000
-# blunder rule: a rescore_esl_blunder slip in a game the mover lost or drew,
-# an ESL_ANY_MIN slip in any game, or F (a won position thrown away)
-ESL_ANY_MIN = 0.20
-F_MIN_V = 1200
-F_MAX_P = 1000
-# teacher stream: plies the blunder path did not take,
-# sent to lc0 for one ply when ESL clears rescore_esl_inaccuracy and xc0's
-# search disagrees with SF's move (see policy_value_miss). The xc0 sample
-# still trains, at LC0_SENT_XC0_WEIGHT.
-# weight multiplier on an xc0 sample whose position also went to lc0
-LC0_SENT_XC0_WEIGHT = 0.5
-# admit: every live_buffer sample is accepted on these rules. A move SF played
-# counts as TSL 0. KLm = max(KLv / KLv_p80, KLp / KLp_p80), clipped to
-# [ACCEPT_KL_FLOOR, 1]; a right move (TSL <= ACCEPT_TSL_GOOD) that was extended,
-# had a lock rejected or has KLm 1 is always taken, the rest are drawn at
-# max(ACCEPT_FLOOR, draw * opening band weight * KLm)
-ACCEPT_TSL_GOOD = 50
-ACCEPT_KL_FLOOR = 0.4
-ACCEPT_FLOOR = 0.05
-ACCEPT_DRAW_P = 0.8
-# a forced move teaches nothing; a few stay so the model keeps seeing them
-ACCEPT_ONE_LEGAL_P = 0.2
-LC0_TEACHER_TOP_K = 5
-LC0_TEACHER_PV_K = 2
-BLUNDER_STAT_KEYS = (
-    "total", "missed_mate", "inaccuracy", "blunder", "blunder_lost",
-    "blunder_any", "F",
-)
-
-
-def is_esl_candidate(v, p, esl, z_stm, esl_blunder):
-    """Scalar ESL rule: E for the ESL thresholds, F for a thrown-away won
-    position, F first. Returns (is_candidate, label)."""
-    if z_stm <= 0 and v >= F_MIN_V and p < F_MAX_P:
-        return True, "F"
-    if esl >= ESL_ANY_MIN or (z_stm <= 0 and esl >= esl_blunder):
-        return True, "E"
-    return False, None
-
-
-def policy_value_miss(cm, sf_uci):
-    """SF's move outside xc0's top K by visits or by prior, or top PV_K by
-    prior yet outside the top PV_K by visits -- policy and value disagree."""
-    by_visits = [c['uci'] for c in
-                 sorted(cm, key=lambda c: c['visits'], reverse=True)]
-    by_prior = [c['uci'] for c in sorted(cm, key=lambda c: c['P'], reverse=True)]
-    k, pv_k = LC0_TEACHER_TOP_K, LC0_TEACHER_PV_K
-    return (sf_uci not in by_visits[:k]
-            or sf_uci not in by_prior[:k]
-            or (sf_uci in by_prior[:pv_k] and sf_uci not in by_visits[:pv_k]))
-
-
-# the rescore report (scenario table, trends, throughput, targets) prints
-# every REPORT_EVERY analyzed games
-REPORT_EVERY = 100
-# game-weighted EMA spans for the trend lines. The shortest is a running
-# mean for its first span of games; each longer one starts at the previous
-# span's game count, seeded with that EMA, and shows once its own span is in.
-TREND_SPANS = (100, 500, 2000)
-# per-ply TSL thresholds for the mistake / blunder rates in the trend lines
-TSL_MISTAKE = 50
-TSL_BLUNDER = 120
-# per-ply EMA span for the trend table's acc row (admitted xc0 plies)
-ACC_EMA_SPAN = 20000
 # the controller block prints every N analyzed games
 CTRL_WINDOW_GAMES = 100
+ANALYSIS_COMBINE_EVERY = 100
+REVIEW_RATE = 0.005
 
 # SF time tier of a position (budgets in sf_server): "decided" when the
 # search's |Q| or D is above DECIDED_QD, else "busy" from BUSY_MIN_PLY on
@@ -122,13 +58,6 @@ BUSY_LEGAL = 30
 BUSY_MATERIAL = 60
 PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5,
                 chess.QUEEN: 9}
-
-
-def ctrl_shaky(tr):
-    """The controller extended or rebuilt this move or rejected one of its
-    locks."""
-    cs = tr.get('ctrl_sum') or {}
-    return bool(cs.get('ext') or cs.get('rejections') or cs.get('rb'))
 
 
 def side_moves(tr):
@@ -145,215 +74,14 @@ def material(board):
                for pt, v in PIECE_VALUES.items() for c in chess.COLORS)
 
 
-class CtrlStats:
-    """Running sums of the search controller's per-move outcomes. Each group
-    is [moves, sims, TSL, CPL, blunders]."""
-    GROUPS = ("ctrl", "lock", "ext ctrl", "ext lock", "rb ctrl", "rb lock", "other")
-
-    def __init__(self):
-        self.groups = {g: [0, 0.0, 0.0, 0.0, 0] for g in self.GROUPS}
-        self.all = [0, 0.0, 0.0, 0.0, 0]
-        self.old = [0, 0.0, 0.0, 0.0, 0]
-        self.n = 0
-        self.sims = self.sched = 0          # moves the controller ran
-        self.old_sims = self.old_sched = 0
-        self.n_ext = 0
-        self.n_multi = 0                    # moves extended more than once
-        self.ext_extra = self.ext_changed = 0.0
-        # extended moves: [moves, TSL] for a kept leader; [moves, TSL,
-        # rejected TSL] where the leader changed, both from the side-by-side
-        # pair search
-        self.ext_same = [0, 0.0]
-        self.ext_chg = [0, 0.0, 0.0]
-        # rebuilt moves, the same way against the leader the rebuild threw
-        # away; rb_extra is the root visits thrown away
-        self.n_rb = 0
-        self.rb_extra = self.rb_changed = 0.0
-        self.rb_same = [0, 0.0]
-        self.rb_chg = [0, 0.0, 0.0]
-        self.ms = self.checkins = self.stab = self.qual = self.ties = 0.0
-
-    @staticmethod
-    def bump(g, sims, cpl, esl, blunder):
-        g[0] += 1
-        g[1] += sims
-        g[2] += 1000 * esl
-        g[3] += cpl
-        g[4] += esl >= blunder
-
-    def add_ctrl(self, c, reason, sims, cpl, esl, played, blunder, pair_esl=None,
-                 rb_pair_esl=None):
-        group = ("rb " if c.get('rb') else "ext " if c['ext'] else "") + reason
-        if group not in self.GROUPS:
-            group = "other"
-        if c['ext']:
-            self.n_ext += 1
-            self.ext_extra += sims - c['sims_max_start']
-            self.ext_changed += played != c['rejected']
-            self.n_multi += c['ext'] >= 2
-            if played == c['rejected']:
-                self.ext_same[0] += 1
-                self.ext_same[1] += 1000 * esl
-            elif pair_esl is not None:
-                self.ext_chg[0] += 1
-                self.ext_chg[1] += 1000 * pair_esl[0]
-                self.ext_chg[2] += 1000 * pair_esl[1]
-        if c.get('rb'):
-            self.n_rb += 1
-            self.rb_extra += c['rb_sims']
-            self.rb_changed += played != c['rb_rejected']
-            if played == c['rb_rejected']:
-                self.rb_same[0] += 1
-                self.rb_same[1] += 1000 * esl
-            elif rb_pair_esl is not None:
-                self.rb_chg[0] += 1
-                self.rb_chg[1] += 1000 * rb_pair_esl[0]
-                self.rb_chg[2] += 1000 * rb_pair_esl[1]
-        self.bump(self.groups[group], sims, cpl, esl, blunder)
-        self.bump(self.all, sims, cpl, esl, blunder)
-        self.n += 1
-        if c['checkins']:
-            self.sims += sims
-            self.sched += c['sims_max_start']
-        self.ms += c['ms']
-        self.checkins += c['checkins']
-        self.stab += c['stab']
-        self.qual += c['qual']
-        self.ties += c['ties']
-
-    def add_old(self, sims, cpl, esl, sims_max, blunder):
-        self.bump(self.old, sims, cpl, esl, blunder)
-        self.old_sims += sims
-        self.old_sched += sims_max or 0
-
-
-class Trend:
-    """Game-weighted EMAs of one metric at TREND_SPANS (see there)."""
-
-    def __init__(self):
-        self.n = 0
-        self.vals = [None] * len(TREND_SPANS)
-
-    def add(self, x):
-        self.n += 1
-        for i, span in enumerate(TREND_SPANS):
-            v = self.vals[i]
-            if v is None:
-                if i == 0:
-                    self.vals[0] = x
-                continue
-            a = 1.0 / self.n if i == 0 and self.n <= span else 2.0 / (span + 1)
-            self.vals[i] = v + a * (x - v)
-        for i in range(1, len(TREND_SPANS)):
-            if self.vals[i] is None and self.n == TREND_SPANS[i - 1]:
-                self.vals[i] = self.vals[i - 1]
-
-    def value(self, i):
-        """The i-th span's value once it has seen that many games, else None."""
-        return self.vals[i] if self.n >= TREND_SPANS[i] else None
-
-
-def set_mate_distance(node, mate, played_mate, source):
-    """STM-POV mate distances on a game-log ply: the position's and the
-    played move's, with their source; None when unknown."""
-    node['mate_distance'] = mate
-    node['played_mate_distance'] = played_mate
-    node['mate_distance_source'] = None if mate is None else source
-
-
-def merge_mate(own, proof):
-    """own tightened by proof, both STM-POV mate distances (None or 0 for
-    none). A proof beats no mate; of two the shorter holds, as each bounds
-    the distance; opposite signs keep own."""
-    if not proof:
-        return own
-    if not own or ((own > 0) == (proof > 0) and abs(proof) < abs(own)):
-        return proof
-    return own
-
-
-def ply_md(node):
-    """Best-known STM-POV mate distance (fullmoves, int8, 0 = none) for MCH."""
-    m = merge_mate(node.get('mate_distance'), node.get('xc0_mate_distance'))
-    if not m:
-        return 0
-    return max(-127, min(127, int(m)))
-
-
-def consolidate_mates(game_state):
-    """Tighten every ply's mate distances with the proofs its neighbors along
-    the game line hold, then rewrite the SF evals of a ply whose position or
-    played move turned from no mate to mate.
-
-    Only what follows from the moves actually played is used: a played move
-    of mate p puts its child at mate_after(p); a child mated in K makes the
-    played move a mate in K + 1; a child mating in K makes the played move a
-    mate against in K. A position is at least as good as its played move,
-    every move of a mated position is mated as soon, and a forced move is the
-    position. Repeats until nothing moves."""
-    plies, n_legal = game_state['plies'], game_state['n_legal']
-    n = len(plies)
-    md = [p.get('mate_distance') for p in plies]
-    pmd = [p.get('played_mate_distance') for p in plies]
-    before = list(zip(md, pmd))
-    if n and game_state.get('mated'):
-        pmd[-1] = merge_mate(pmd[-1], 1)
-
-    changed = True
-    while changed:
-        changed = False
-        for i in range(n):
-            m, p = md[i], pmd[i]
-            if m and m < 0:
-                p = merge_mate(p, m)
-            if i + 1 < n and md[i + 1]:
-                p = merge_mate(p, mate_before(md[i + 1]))
-            if p and (p > 0 or n_legal[i] == 1):
-                m = merge_mate(m, p)
-            if i > 0 and pmd[i - 1]:
-                m = merge_mate(m, mate_after(pmd[i - 1]))
-            if (m, p) != (md[i], pmd[i]):
-                md[i], pmd[i], changed = m, p, True
-
-    states = {s['ply_idx']: s for s in game_state['ply_states']}
-    for i, node in enumerate(plies):
-        if (md[i], pmd[i]) == before[i]:
-            continue
-        set_mate_distance(node, md[i], pmd[i], 'derived')
-        turn = node.get('stm')
-        st = states.get(i)
-        if st is not None:
-            turn = st['turn']
-            if md[i] and not before[i][0]:
-                st['best_cp'], st['best_abs'], st['sf_best_wdl'] = mate_evals(md[i], turn)
-            # the played evals score xc0's pick, so only when it was played
-            if pmd[i] and not before[i][1] and st['xerces_uci'] == st['mv']:
-                st['played_cp'], st['played_abs'], st['sf_played_wdl'] = mate_evals(
-                    pmd[i], turn)
-        elif md[i] and not before[i][0] and node.get('sel_method') == 'stockfish':
-            # SF's own move: a mate is a won or lost value and WDL
-            node['sf_value'] = 1.0 if md[i] > 0 else -1.0
-            node['sf_wdl'] = mate_evals(md[i], turn)[2]
-
-
-def mate_evals(m, turn):
-    """(STM cp, white cp, STM WDL) of a mate in m for the side to move, on
-    the same clip and mate-score conventions as a searched mate."""
-    pov = chess.engine.PovScore(chess.engine.Mate(m), turn)
-    wdl = (1.0, 0.0, 0.0) if m > 0 else (0.0, 0.0, 1.0)
-    return score_cp_stm_pov(pov), score_cp_white_pov(pov), wdl
-
-
-class Rescorer(object):
+class Rescorer:
     def __init__(self, cfg, sf_game_q, sf_res_q):
-        self.config   = cfg
-        self.game_q   = sf_game_q
-        self.res_q    = sf_res_q
+        self.config = cfg
+        self.game_q = sf_game_q
+        self.res_q = sf_res_q
 
         self.layout = LineageLayout.from_config(cfg)
         self.layout.ensure_dirs()
-        # controller trajectory shards, opened on the first game that has one
-        self.ctrl_out = None
         self.opening_counts = OpeningCounts(self.layout.opening_counts_file)
         loaded = self.opening_counts.load()
         n = self.opening_counts.occupancy()
@@ -361,78 +89,20 @@ class Rescorer(object):
               f"{n} slots occupied")
 
         self.live_buffer = LiveBuffer(self.layout.primary_buffer_dir, counts=self.opening_counts)
+        self.admission = Admission(self.live_buffer, self.opening_counts)
+        self.lc0 = Lc0Corrections(cfg, sf_game_q, self.admission)
+        self.stats = RescoreStats()
+        self.ctrl_data = CtrlDataWriter(self.layout)
+        self.scorer = make_scorer('rescore', cfg)
+
         self.analyzed_results = []
         self.analysis_chunks_since_combine = 0
         self.combine_thread = None
         self.closed = False
-
-        self.start_time = None  # set on first game to exclude idle startup time
         self.games_seen = set()
-        self.games_processed = 0
-        self.written_total = 0
-        self.written_this_round = 0
-        self.total_plies = 0
-        # since start: rows by scenario and selfplay quality trends
-        # (validation games stay out of the trends)
-        self.report_rows = defaultdict(ReportRow)
-        self.trends = {m: Trend() for m in (*QUALITY, "tsl_mistake", "tsl_blunder")}
-        # seeded at observed admitted-ply levels
-        self.acc_ema = {'cpl': 4.81, 'tsl': 6.03, 'klv': 0.115, 'klp': 0.47,
-                        'tsl_mistake': 0.045, 'tsl_blunder': 0.002}
-
-        self.n_sf_submitted = 0
-        self.sf_compute_time = 0.0
-        self.sf_compute_count = 0
-        self.sf_call_count = 0
-        self.sf_rerun_count = 0
-        # positions skipped along a PV, of all positions rescored: run total
-        # and the REPORT_EVERY window
-        self.pv_skips = self.pv_skips_window = 0
-        self.sf_positions = self.sf_positions_window = 0
-        self.sf_depth_sum = 0
-        self.sf_depth_count = 0
         self.current_movetime_ms = 0
-
-        # search controller, xc0's own moves only: running sums since this
-        # process started, printed every CTRL_WINDOW_GAMES games
-        self.ctrl_acc = CtrlStats()
-        self.ctrl_games = 0
-
-        zero_blunder = lambda: {'n': 0, 'cpl': 0.0, 'lc0': 0}
-        self.total_blunder = {st: zero_blunder() for st in BLUNDER_STAT_KEYS}
-
-        self.sample_counts = zero_sample_counts()
-        self.sample_counts_window = zero_sample_counts()
-
-        self.scorer = make_scorer('rescore', cfg)
-        self.lc0_scorer = make_scorer('lc0', cfg)
-
-        # lc0 audit: teacher output sent through SF to score it
-        self.lc0_audit = {}
-        self.lc0_audit_n = 0
-        # EMA rather than a lifetime mean: a mid-run change to the sims budget
-        # or the scoring rules should show up rather than be diluted forever.
-        # ply0 lc0 and xc0 only ever step together, so uplift always reconciles.
-        # seeded at the observed teacher/xerces loss so one lucky first
-        # probe does not own the number for thousands of samples
-        self.lc0_audit_ema = {'lc0': 9.4, 'xc0': 97.6, 'lc0_tsl': 15.0, 'xc0_tsl': 120.0}
-        # ply0 audits, and those lc0 answered within ACCEPT_TSL_GOOD
-        self.lc0_confirm_n = 0
-        self.lc0_confirm_ok = 0
-
-        self.kl_q50 = 0.21  # online-tracked EMA median of eligible-ply KL
-        self.kl_q80 = 0.55  # online-tracked EMA 80th percentile of eligible-ply KL
-        self.kl_value_q50 = 0.024  # EMA median of eligible-ply KL(target, root_wdl_nn)
-        self.kl_value_q80 = 0.124  # EMA 80th percentile of the same
-
         self.intake = deque()
         self.pending = {}
-
-        # teacher probes staged here; the runner chains them through the lc0
-        # server. lc0_cfg stays None when the run has no lc0 server, which
-        # turns queue_lc0_replay into a no-op.
-        self.lc0_pending = []
-        self.lc0_cfg = None
 
         self.init_analyzer()
 
@@ -486,8 +156,8 @@ class Rescorer(object):
         flushed = self.flush_buffers()
         if flushed:
             n = len(flushed) * self.live_buffer.shard_size
-            self.written_this_round += n
-            self.written_total += n
+            self.stats.written_this_round += n
+            self.stats.written_total += n
 
         if len(self.intake) > len(self.pending):
             intake_list = list(self.intake)
@@ -574,133 +244,10 @@ class Rescorer(object):
         return unprocessed_games
 
     def reset_writer(self):
-        self.written_this_round = 0
-    
-    def ply_x(self, tr, board):
-        """Encoded board for a ply record, preferring the cached encoding from
-        play time."""
-        if "xc0bpa" in tr:
-            return tr["xc0bpa"]
-        return board.encode("xc0-bpa")
+        self.stats.written_this_round = 0
 
-    def track_accepted(self, cpl, tsl, klv, klp):
-        a = 2.0 / (ACC_EMA_SPAN + 1.0)
-        for k, v in (('cpl', cpl), ('tsl', tsl), ('klv', klv), ('klp', klp),
-                     ('tsl_mistake', tsl > TSL_MISTAKE),
-                     ('tsl_blunder', tsl > TSL_BLUNDER)):
-            self.acc_ema[k] += a * (float(v) - self.acc_ema[k])
-
-    @staticmethod
-    def target_kl(Y, node):
-        nn = node.get('root_wdl_nn')
-        return float(kl_divergence(Y, nn)) if nn is not None else 0.0
-
-    def admit(self, entry, okey, tsl, klv, klp, shaky, is_draw, n_legal):
-        """Acceptance sampling into live_buffer; a proven mate always gets in.
-        lc0 teacher samples skip this. Returns True if the sample was taken."""
-        if entry[7] != 0:
-            self.live_buffer.append(entry, okey)
-            return True
-        if n_legal <= 1:
-            ok = random.random() < ACCEPT_ONE_LEGAL_P
-        else:
-            klm = max(klv / max(self.kl_value_q80, 1e-6),
-                      klp / max(self.kl_q80, 1e-6))
-            klm = min(max(klm, ACCEPT_KL_FLOOR), 1.0)
-            if tsl <= ACCEPT_TSL_GOOD and (shaky or klm >= 1.0):
-                ok = True
-            else:
-                freq = (1.0 if okey in (None, REWEIGHT_INELIGIBLE)
-                        else float(band_weights(self.opening_counts.counts[okey])))
-                p = (ACCEPT_DRAW_P if is_draw else 1.0) * freq * klm
-                ok = random.random() < max(ACCEPT_FLOOR, p)
-        if ok:
-            self.live_buffer.append(entry, okey)
-        return ok
-
-    def count_offer(self, kind, ok):
-        """Offered / accepted counts for an expert's plies (sf or vsl)."""
-        for c in (self.sample_counts, self.sample_counts_window):
-            c[f'{kind}_offered'] += 1
-            c[f'{kind}_accepted'] += int(ok)
-
-    def make_policy_example(self, board, ucis, visits):
-        indices = board.moves_to_indices(ucis)
-        policy = np.zeros(1858, dtype=np.float32)
-        s = sum(visits)
-        pi = np.array([v / s for v in visits], dtype=np.float32)
-        pi = blend_to_uniform(pi, 1e-6, self.config.prior_clip_max)
-        for idx, p in zip(indices, pi):
-            policy[idx] += p
-        x = board.encode("xc0-bpa")
-        return x, policy
-
-    def training_data_from_sf(self, board, mv, tr, sf_won):
-        """One SF ply. Policy: Xerces's search when SF played the search's
-        top move; otherwise sf_move_target on SF's move blended with the
-        search, SF weight SF_POLICY_W_WON if SF won the game
-        else SF_POLICY_W_OTHER. The clip is applied after the blend. Returns
-        (x, dense policy, okey, pwht, kl, n_legal); finalize_game attaches the
-        value target and admits it."""
-        cm = tr['candidate_moves']
-        lms = board.legal_moves()
-        idx_uci = dict(zip(board.moves_to_indices(lms), lms))
-        vmap = {u: 1.0 for u in lms}
-        for idx, v in zip(*tr['raw_visits']):
-            u = idx_uci.get(int(idx))
-            if u is not None:
-                vmap[u] = max(1.0, float(v))
-        ucis = list(vmap)
-        xc0 = np.array([vmap[u] for u in ucis], dtype=np.float64)
-
-        pi = xc0 / xc0.sum()
-        if mv != max(vmap, key=vmap.get):
-            w = SF_POLICY_W_WON if sf_won else SF_POLICY_W_OTHER
-            pi = w * sf_move_target(ucis, mv) + (1 - w) * pi
-
-        pwht = 1.0
-        priors_map = {c['uci']: c.get('P_raw', c['P']) for c in cm}
-        kl = kl_divergence(list(xc0), [priors_map.get(u, 0.0) for u in ucis])
-
-        x, policy = self.make_policy_example(board, ucis, list(pi))
-        return (x, policy, self.opening_counts.key(board, x), pwht, kl,
-                len(lms))
-
-    def training_data_from_lc0(self, board, tr):
-        """One lc0 ply of a vs_leela game, built as an xc0 ply is: lc0's
-        visits are the policy target and the ply's NN fields are xc0's, so the
-        KL is lc0's target against xc0's priors. Returns (x, dense policy,
-        okey, pwht, kl, n_legal); finalize_game attaches the value target and
-        admits it."""
-        cm = tr['candidate_moves']
-        lms = board.legal_moves()
-        vmap = {c['uci']: max(1, int(c['visits'])) for c in cm}
-        for u in lms:
-            vmap.setdefault(u, 1)
-        priors_map = {c['uci']: c.get('P_raw', c['P']) for c in cm}
-        kl = kl_divergence(list(vmap.values()),
-                           [priors_map.get(u, 0.0) for u in vmap])
-        pwht = 1.0
-        x = self.ply_x(tr, board)
-        policy = np.zeros(1858, dtype=np.float32)
-        for idx, prob in tr['policy']:
-            policy[idx] = prob
-        return (x, policy, self.opening_counts.key(board, x), pwht, kl, len(lms))
-
-    def training_data_from_proven_pv(self, board, tr):
-        """One proven-mate PV ply: pristine WDL, md, and policy (pwht=1 on
-        attacker plies, 0 on defender plies), skipping Stockfish rescore."""
-        lms = board.legal_moves()
-        x = self.ply_x(tr, board)
-        policy = np.zeros(1858, dtype=np.float32)
-        for idx, prob in tr.get('policy', ()):
-            policy[int(idx)] = float(prob)
-        Y = np.asarray(tr['best_wdl'], dtype=np.float32)
-        pwht = float(tr.get('proven_pv_pwht', 0.0))
-        md = int(tr.get('proven_pv_md', tr.get('xc0_mate_distance', 0)))
-        proven_by = tr.get('proven_by', 'xc0')
-        return (x, policy, Y, pwht, md, proven_by,
-                self.opening_counts.key(board, x), len(lms))
+    def ingest_lc0_replay(self, meta):
+        return self.lc0.ingest(meta, self.config.prior_clip_max)
 
     def start_game(self, pkl_file):
         path = str(pkl_file)
@@ -791,7 +338,7 @@ class Rescorer(object):
                 tr['kl_value'] = 0.0
                 if not skip_all_training:
                     game_state.setdefault('proven_pv_examples', []).append(
-                        (i, turn, self.training_data_from_proven_pv(b_fast, tr)))
+                        (i, turn, training_data_from_proven_pv(b_fast, tr, self.opening_counts)))
                 board_ch.push(move_ch)
                 b_fast.push_uci(mv)
                 continue
@@ -827,7 +374,7 @@ class Rescorer(object):
             if tr.get('sel_method') == 'lc0':
                 if not skip_all_training:
                     game_state['lc0_examples'].append(
-                        (i, turn, self.training_data_from_lc0(b_fast, tr)))
+                        (i, turn, training_data_from_lc0(b_fast, tr, self.opening_counts)))
                 board_ch.push(move_ch)
                 b_fast.push_uci(mv)
                 continue
@@ -844,7 +391,8 @@ class Rescorer(object):
                 # value target waits for finalize_game, which knows the
                 # blunder cuts
                 sf_won = result != 0 and (result > 0) == bool(sf_color)
-                ex = self.training_data_from_sf(b_fast, mv, tr, sf_won)
+                ex = training_data_from_sf(
+                    b_fast, mv, tr, sf_won, self.opening_counts, cfg.prior_clip_max)
                 tr['policy'] = [(int(j), float(ex[1][j]))
                                 for j in np.flatnonzero(ex[1])]
                 game_state['sf_examples'].append((i, turn, outcome, ex))
@@ -869,7 +417,7 @@ class Rescorer(object):
                 xerces_uci = visits[0][0]
 
             lms = b_fast.legal_moves()
-            x = self.ply_x(tr, b_fast)
+            x = ply_x(tr, b_fast)
             # short_fen still needed for the lc0 waypoint FEN check
             short_fen = b_fast.fen(include_counters=False)
 
@@ -936,7 +484,7 @@ class Rescorer(object):
         self.pending[gid] = game_state
         # submit to SF thread, or finalize immediately if every move was SF's own
         if to_sf_positions:
-            self.n_sf_submitted += len(to_sf_positions)
+            self.stats.n_sf_submitted += len(to_sf_positions)
             game_state['waiting'] = True
             # validation games are the cleanest quality signal there is --
             # high sims, no training use -- so they buy a deeper SF pass than
@@ -951,8 +499,8 @@ class Rescorer(object):
 
     def handle_game_results(self, gid, results):
         # an lc0 audit never enters self.pending
-        if gid in self.lc0_audit:
-            self.record_lc0_audit(gid, results)
+        if gid in self.lc0.audits:
+            self.lc0.record_audit(gid, results)
             return
 
         if gid not in self.pending:
@@ -961,12 +509,7 @@ class Rescorer(object):
         game = self.pending[gid]
         ply_map = {p['ply_idx']: p for p in game['ply_states']}
 
-        n_pv = sum(r.get('skipped') == 'pv' for r in results)
-        for k in ('', '_window'):
-            setattr(self, f'pv_skips{k}', getattr(self, f'pv_skips{k}') + n_pv)
-            setattr(self, f'sf_positions{k}',
-                    getattr(self, f'sf_positions{k}') + len(results))
-
+        self.stats.add_sf(results)
         for r in results:
             ply_idx    = r['ply_idx']
             best_uci   = r['best_uci']
@@ -974,17 +517,6 @@ class Rescorer(object):
             best_abs   = r['best_abs']
             played_cp  = r['played_cp']
             played_abs = r['played_abs']
-
-            self.sf_compute_time  += r['elapsed']
-            self.sf_compute_count += 1
-            ds = r.get('depths') or []
-            self.sf_depth_sum   += sum(ds)
-            self.sf_depth_count += len(ds)
-            if r.get('rerun'):
-                self.sf_call_count += 2
-                self.sf_rerun_count += 1
-            else:
-                self.sf_call_count += 1
 
             ply = ply_map.get(ply_idx)
             if ply is None:
@@ -1017,152 +549,9 @@ class Rescorer(object):
         game['waiting'] = False
         self.finalize_game(self.pending.pop(gid))
 
-    def queue_lc0_replay(self, game_data, aux, meta_extra=None):
-        """Hand one blunder position to the teacher fleet.
-
-        Only stages the spec; the runner drains lc0_pending onto the queue.
-        Nothing is held for the reply -- a probe that never returns just
-        means this position contributes no sample.
-        """
-        if self.lc0_cfg is None:
-            return None
-
-        # xc0_move is xc0's answer at the position; lc0 matching it ends the
-        # confirmation chain after one ply
-        meta = {
-            'src_game_id': game_data.get('game_id'),
-            'orig_cpl': aux.get('orig_cpl'),
-            'xc0_move': aux.get('xerces_uci'),
-        }
-        meta.update(meta_extra or {})
-        spec = lc0_replay_spec(
-            self.lc0_cfg, game_data, aux['ply_i'], aux['sfen'], meta)
-        if spec is not None:
-            self.lc0_pending.append(spec)
-        return spec
-
-    def take_lc0_specs(self):
-        """Read-and-clear the staged teacher probes."""
-        out = self.lc0_pending
-        self.lc0_pending = []
-        return out
-
-    def ingest_lc0_replay(self, meta):
-        """Turn a returned teacher probe into live_buffer samples.
-
-        One per ply actually played -- syzygy or a terminal can end the probe
-        short of LC0_BRP_PLIES. Straight visits and WDL, weight 1.0, no
-        opening-table bump: these are not xerces-played positions.
-        """
-        # rebuilt from the path, not start_fen: a bare FEN has no history and
-        # lc0's input stacks it
-        board = Board(meta['replay_fen'])
-        for uci in meta['replay_moves']:
-            board.push_uci(uci)
-
-        tree_data = meta.get('tree_search_data') or {}
-        n = 0
-        audit = []
-        for k, mv in enumerate(meta.get('moves_played') or []):
-            # collect_tree_search_data runs before plies is bumped, so the
-            # search at moves_played[k] is stored under k, not k + 1
-            tr = tree_data.get(k, tree_data.get(str(k)))
-            if tr:
-                n += self.add_lc0_replay_training_example(board, tr)
-                # only ply 0 is audited; the continuations go in untested
-                cm = tr.get('candidate_moves') or [] if k == 0 else []
-                if cm:
-                    top = max(cm, key=lambda c: int(c['visits']))['uci']
-                    audit.append((k, chess.Board(board.fen()), top))
-            board.push_uci(mv)
-
-        self.submit_lc0_audit(
-            meta.get('game_id'), audit, meta.get('xc0_cpl'),
-            meta.get('xc0_tsl'), meta.get('stream') != 'teacher')
-
-        self.sample_counts['lc0_samples'] += n
-        self.sample_counts_window['lc0_samples'] += n
-        return n
-
-    def submit_lc0_audit(self, game_id, positions, xc0_cpl=None,
-                         xc0_tsl=None, blunder=False):
-        """Score the teacher's own moves with SF, same budget and
-        throttle as normal rescoring. Prefixed gid so it cannot collide with
-        a real game in self.pending."""
-        if not positions:
-            return
-        gid = f"lc0aud_{game_id}"
-        self.lc0_audit[gid] = {
-            'xc0_cpl': xc0_cpl,
-            'xc0_tsl': xc0_tsl,
-            'ucis': {k: uci for k, _, uci in positions},
-            'blunder': blunder,
-        }
-        self.game_q.put((gid, positions, {}))
-
-    def record_lc0_audit(self, gid, results):
-        """Only ply 0 is submitted: it is the escalated blunder and
-        the only ply xc0 also answered. Scored under normal rescoring rules."""
-        info = self.lc0_audit.pop(gid, None) or {}
-        ucis = info.get('ucis') or {}
-        xc0_cpl = info.get('xc0_cpl')
-        xc0_tsl = info.get('xc0_tsl')
-
-        for r in results:
-            k = r['ply_idx']
-            ms = self.lc0_scorer.score(
-                r['best_uci'], r['best_cp'], ucis.get(k, ''), r['played_cp'])
-            lc0_tsl = 1000 * expected_score_loss(ms.best_cp, ms.best_cp - ms.loss)
-
-            # each pair steps together, so the printed subtraction is one population
-            E = self.lc0_audit_ema
-            if xc0_cpl is not None:
-                self.lc0_audit_n += 1
-                E['lc0'] = ema_step(E.get('lc0'), ms.loss, AUDIT_EMA_SPAN)
-                E['xc0'] = ema_step(E.get('xc0'), xc0_cpl, AUDIT_EMA_SPAN)
-            if xc0_tsl is not None:
-                E['lc0_tsl'] = ema_step(E.get('lc0_tsl'), lc0_tsl, AUDIT_EMA_SPAN)
-                E['xc0_tsl'] = ema_step(E.get('xc0_tsl'), xc0_tsl, AUDIT_EMA_SPAN)
-
-            if k == 0:
-                ok = lc0_tsl <= ACCEPT_TSL_GOOD
-                if info.get('blunder'):
-                    self.lc0_confirm_n += 1
-                    self.lc0_confirm_ok += ok
-
-    def add_lc0_replay_training_example(self, board, tr):
-        """Teacher visits to policy: 1-visit floor on every legal move, then the
-        unified blend_to_uniform(prior_clip_max), same as every other target."""
-        cm = tr.get('candidate_moves') or []
-        wdl = tr.get('best_wdl')
-        if not cm or wdl is None:
-            return False
-
-        legal = board.legal_moves()
-        if len(legal) <= 1 and random.random() >= ACCEPT_ONE_LEGAL_P:
-            return False
-
-        vmap = {c['uci']: max(1, int(c['visits'])) for c in cm}
-        for u in legal:
-            vmap.setdefault(u, 1)
-
-        ucis = list(vmap)
-        counts = np.array([vmap[u] for u in ucis], dtype=np.float32)
-        counts /= counts.sum()
-        counts = blend_to_uniform(counts, 1e-6, self.config.prior_clip_max)
-        policy = np.zeros(1858, dtype=np.float32)
-        for idx, p in zip(board.moves_to_indices(ucis), counts):
-            policy[idx] += p
-
-        Y = np.array(wdl, dtype=np.float32)
-        record = (board.encode("xc0-bpa"), None, sparsify_policy(policy),
-                  Y, 1.0, 1.0, 'lc0', ply_md(tr))
-        self.live_buffer.append(record, REWEIGHT_INELIGIBLE)
-        return True
-
     def finalize_game(self, game_state):
-        if self.start_time is None:
-            self.start_time = time.time()
+        if self.stats.start_time is None:
+            self.stats.start_time = time.time()
         # before any CPL, TSL, blunder or target is read off the SF evals
         consolidate_mates(game_state)
         cfg = game_state['cfg']
@@ -1234,13 +623,13 @@ class Rescorer(object):
                     pair_esl[key] = tuple(expected_score_loss(ref, cp) for cp in pair)
                     tr[gain] = (rnd(1000 * (pair_esl[key][1] - pair_esl[key][0]), 2),
                                 int(round(pair[0] - pair[1])))
-                self.ctrl_acc.add_ctrl(tr['ctrl_sum'], tr.get('stop_reason', ''),
+                self.stats.ctrl_acc.add_ctrl(tr['ctrl_sum'], tr.get('stop_reason', ''),
                                        tr.get('sims', 0), loss_this, esl, xerces_uci,
                                        self.config.rescore_esl_blunder,
                                        pair_esl.get('pair_cp'), pair_esl.get('rb_pair_cp'))
             elif tr.get('sel_method') != 'stockfish':
                 # xc0 moves searched without the controller
-                self.ctrl_acc.add_old(tr.get('sims', 0), loss_this, esl,
+                self.stats.ctrl_acc.add_old(tr.get('sims', 0), loss_this, esl,
                                       tr.get('sims_max', 0),
                                       self.config.rescore_esl_blunder)
             rows.append([
@@ -1276,7 +665,7 @@ class Rescorer(object):
             if ply['skip_training']:
                 continue
 
-            stat_keys = self.accumulate_blunder_stats(
+            stat_keys = self.stats.accumulate_blunder_stats(
                 missed_mate, best_cp, played_cp, loss_this, Z_stm, esl, cfg)
 
             # a blunder is handed to the teacher instead of trained on
@@ -1288,8 +677,8 @@ class Rescorer(object):
                           and policy_value_miss(cm, best_uci))
 
             vwht = pwht = 1.0
-            self.kl_q50 = update_ema_quantile(self.kl_q50, kl, 0.5, self.config.kl_quantile_lr)
-            self.kl_q80 = update_ema_quantile(self.kl_q80, kl, 0.8, self.config.kl_quantile_lr)
+            self.admission.kl_q50 = update_ema_quantile(self.admission.kl_q50, kl, 0.5, self.config.kl_quantile_lr)
+            self.admission.kl_q80 = update_ema_quantile(self.admission.kl_q80, kl, 0.8, self.config.kl_quantile_lr)
 
             policy = np.zeros(1858, dtype=np.float32)
             for idx, prob in tr['policy']:
@@ -1312,8 +701,8 @@ class Rescorer(object):
                 'best_wdl':        tr.get('best_wdl'),
             })
 
-        sc = self.sample_counts
-        scw = self.sample_counts_window
+        sc = self.admission.sample_counts
+        scw = self.admission.sample_counts_window
 
         row_by_ply = {r[0]: r for r in rows}
         cut_outcome = blunder_cut_outcomes(
@@ -1334,10 +723,10 @@ class Rescorer(object):
                 0.5 * outcome + 0.5 * np.asarray(sf_w, dtype=np.float32)
             ).astype(np.float32)
             node['wdl_target'] = Y
-            klv = self.target_kl(Y, node)
+            klv = target_kl(Y, node)
             vwht = 1.0
             self.opening_counts.bump(okey)
-            self.count_offer('sf', self.admit(
+            self.admission.count_offer('sf', self.admission.admit(
                 (x, None, sparsify_policy(policy), Y, vwht, pwht, SF_SOURCE, ply_md(node)),
                 okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
 
@@ -1351,10 +740,10 @@ class Rescorer(object):
             if cut is not None:
                 Y = blend_wdl_stm(stm_to_white_wdl(cut, stm), node.get('best_wdl'))
                 node['wdl_target'] = Y
-            klv = self.target_kl(Y, node)
+            klv = target_kl(Y, node)
             vwht = 1.0
             self.opening_counts.bump(okey)
-            self.count_offer('vsl', self.admit(
+            self.admission.count_offer('vsl', self.admission.admit(
                 (x, None, sparsify_policy(policy), Y, vwht, pwht, 'lc0', ply_md(node)),
                 okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
 
@@ -1368,7 +757,7 @@ class Rescorer(object):
             src = 'xc0' if proven_by == 'xc0' else (SF_SOURCE if proven_by == 'sf' else 'lc0')
             entry = (x, None, sparsify_policy(policy), Y, 1.0, pwht, src, md)
             self.opening_counts.bump(okey)
-            ok = self.admit(entry, okey, 0.0, 0.0, 0.0, False, is_draw, n_legal)
+            ok = self.admission.admit(entry, okey, 0.0, 0.0, 0.0, False, is_draw, n_legal)
             if proven_by == 'xc0':
                 # (cpl, depth, esl) on the game record only; the acc and
                 # trend stats read SF-scored plies
@@ -1379,7 +768,7 @@ class Rescorer(object):
                     sc['accepted'] += 1
                     scw['accepted'] += 1
             else:
-                self.count_offer('sf' if proven_by == 'sf' else 'vsl', ok)
+                self.admission.count_offer('sf' if proven_by == 'sf' else 'vsl', ok)
 
         # loop 2: compute WDL targets and add to training
         for tup, aux in zip(pending, pending_aux):
@@ -1395,11 +784,11 @@ class Rescorer(object):
                 Y = blend_wdl_stm(outcome, node.get('best_wdl'))
                 node['wdl_target'] = Y
 
-            klv = self.target_kl(Y, node)
-            self.kl_value_q50 = update_ema_quantile(
-                self.kl_value_q50, klv, 0.5, self.config.kl_quantile_lr)
-            self.kl_value_q80 = update_ema_quantile(
-                self.kl_value_q80, klv, 0.8, self.config.kl_quantile_lr)
+            klv = target_kl(Y, node)
+            self.admission.kl_value_q50 = update_ema_quantile(
+                self.admission.kl_value_q50, klv, 0.5, self.config.kl_quantile_lr)
+            self.admission.kl_value_q80 = update_ema_quantile(
+                self.admission.kl_value_q80, klv, 0.8, self.config.kl_quantile_lr)
 
             wdl_node = aux.get('best_wdl')
             if wdl_node is not None:
@@ -1417,20 +806,20 @@ class Rescorer(object):
             self.opening_counts.bump(okey)
 
             if aux['to_lc0']:
-                spec = self.queue_lc0_replay(
+                spec = self.lc0.queue(
                     game_data, aux,
                     {'xc0_cpl': aux['loss'], 'xc0_tsl': 1000 * aux['esl']})
                 if spec is not None:
                     sc['lc0_queued'] += 1
                     scw['lc0_queued'] += 1
-                    self.count_lc0_send(aux['stat_keys'])
+                    self.stats.count_lc0_send(aux['stat_keys'])
                     continue
                 console.out(f"{RS} lc0 queue refused blunder {gid} ply {ply_i}, "
                       f"left to the training path")
 
             sent = False
             if aux['to_teacher']:
-                spec = self.queue_lc0_replay(
+                spec = self.lc0.queue(
                     game_data, aux, {'xc0_cpl': aux['loss'], 'xc0_tsl': 1000 * aux['esl'],
                                      'stream': 'teacher'})
                 if spec is not None:
@@ -1438,7 +827,7 @@ class Rescorer(object):
                     scw['lc0_queued'] += 1
                     sent = True
             if sent:
-                self.count_lc0_send(aux['stat_keys'])
+                self.stats.count_lc0_send(aux['stat_keys'])
             # the teacher's samples for this position train at full weight
             if sent:
                 vwht *= LC0_SENT_XC0_WEIGHT
@@ -1447,11 +836,11 @@ class Rescorer(object):
             entry = (x, None, sparsify_policy(policy), Y, vwht, pwht, 'xc0', ply_md(node))
             sc['offered'] += 1
             scw['offered'] += 1
-            if self.admit(entry, okey, 1000 * aux['esl'], klv, aux['kl'],
+            if self.admission.admit(entry, okey, 1000 * aux['esl'], klv, aux['kl'],
                           ctrl_shaky(node), is_draw, len(aux['lms'])):
                 sc['accepted'] += 1
                 scw['accepted'] += 1
-                self.track_accepted(aux['loss'], 1000 * aux['esl'], klv, aux['kl'])
+                self.admission.track_accepted(aux['loss'], 1000 * aux['esl'], klv, aux['kl'])
 
         cols = [
             'move_num', 'played_move', 'most_visited_move', 'best_move',
@@ -1484,276 +873,29 @@ class Rescorer(object):
         out['df'] = out_df
 
         self.analyzed_results.append(out)
-        self.games_processed += 1
-        self.total_plies += n_plies
-        self.record_report_game(game_data, len(game_state['plies']), out_df,
+        self.stats.games_processed += 1
+        self.stats.total_plies += n_plies
+        self.stats.record_report_game(game_data, len(game_state['plies']), out_df,
                                 game_state['ply_states'])
         reviewable = self.decide_reviewable(
             game_state['header'].get('scenario', ''))
-        self.write_ctrl_data(game_state)
-        self.write_lean_record(game_state, cpl_by_ply, reviewable=reviewable)
+        self.ctrl_data.write(game_state)
+        write_lean_record(self.layout, game_state, cpl_by_ply, reviewable)
         self.games_seen.add(gid)
         # cfg here is the per-game snapshot; the controller flag is run-wide
         if self.config.ctrl_enable:
-            self.ctrl_games += 1
-            if self.ctrl_games % CTRL_WINDOW_GAMES == 0:
-                console.report(self.print_ctrl_stats)
+            self.stats.ctrl_games += 1
+            if self.stats.ctrl_games % CTRL_WINDOW_GAMES == 0:
+                console.report(self.stats.print_ctrl_stats)
         if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
             self.push_analyzed()
-        if self.games_processed % REPORT_EVERY == 0:
+        if self.stats.games_processed % REPORT_EVERY == 0:
             console.report(self.print_report)
-
-    def record_report_game(self, game_data, game_plies, out_df, ply_states):
-        """One finished game into its scenario row and, for selfplay, the
-        quality trends. Quality is the game's mean over its scored xc0
-        plies. KLp and KLv are the ones admit samples on: KL(visits with a
-        1-visit floor on every legal move || priors) and KL(value target || NN
-        WDL); the value target is final here (cliff-walker cut applied)."""
-        n = len(out_df)
-        tsl = 1000 * out_df['esl'] if n else None
-        trs = [p['tr'] for p in ply_states if p.get('tr')]
-        klps = out_df['kl'].dropna().tolist() if n else []
-        klvs = [kl_divergence(t['wdl_target'], t['root_wdl_nn']) for t in trs
-                if t.get('wdl_target') is not None
-                and t.get('root_wdl_nn') is not None]
-        quality = {
-            'cpl': out_df['delta'].mean() if n else None,
-            'tsl': tsl.mean() if n else None,
-            'klv': float(np.mean(klvs)) if klvs else None,
-            'klp': float(np.mean(klps)) if klps else None,
-        }
-        scenario = game_data.get('scenario', 'unknown')
-        name = report_row_name(scenario, game_data.get('stockfish_color'))
-        self.report_rows[name].add_game(game_data['result'], game_plies, quality)
-        if scenario == 'paired_validation' or not n:
-            return
-        quality['tsl_mistake'] = float((tsl > TSL_MISTAKE).mean())
-        quality['tsl_blunder'] = float((tsl > TSL_BLUNDER).mean())
-        for m, v in quality.items():
-            if v is not None and np.isfinite(v):
-                self.trends[m].add(v)
-
-
-    def write_ctrl_data(self, game_state):
-        """The game's labelled controller plies as trajectory records in
-        buffers/ctrl/."""
-        picks = game_state.get('ctrl_picks')
-        if not picks:
-            return
-        if self.ctrl_out is None:
-            ensure_buffer(self.layout.ctrl_buffer_dir, CTRL_MODEL)
-            self.ctrl_out = Output(self.layout.ctrl_buffer_dir, CTRL_SHARD_SIZE, "rs")
-        header, plies = game_state['header'], game_state['plies']
-        kept = game_state['ctrl_kept']
-        states = {p['ply_idx']: p for p in game_state['ply_states']}
-        for i in sorted(kept):
-            tr, st = plies[i], states.get(i, {})
-            sf = st.get('ctrl_sf')
-            if sf is not None:
-                rec = selfplay_record(header, i, tr, st['fen'], sf,
-                                      st['parentQ_white'], st['parent_p_draw'])
-                if rec is not None:
-                    self.ctrl_out.write(rec)
 
     def decide_reviewable(self, scenario):
         """Keep the fat record for review. Later this may fold in KL/CPL/RMS(Q)
         signal; for now paired validation plus a flat sample rate."""
         return (scenario == 'paired_validation') or (random.random() < REVIEW_RATE)
-
-    def write_lean_record(self, game_state, cpl_by_ply, reviewable=None):
-        """Transform the fat {header, plies} into the on-disk retrain-ready
-        record: STM-POV lean plies (+ fat extras when reviewable), write
-        <game_id>.pkl.zst, append the final game_index row, drop the looper .pkl."""
-        header = dict(game_state['header'])
-        plies_in = game_state['plies']
-        if reviewable is None:
-            reviewable = self.decide_reviewable(header.get('scenario', ''))
-
-        out_plies = []
-        for i, node in enumerate(plies_in):
-            entry = {k: node[k] for k in (
-                'stm', 'move_played', 'z_wdl', 'wdl_target', 'policy',
-                'kl', 'kl_value')}
-            for k in ('abs_ply', 'sel_method', 'xc0_move', 'stop_reason',
-                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'root_mch', 'xc0bpa', 'raw_visits',
-                      'pv_len', 'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
-                      'played_mate_distance', 'mate_distance_source',
-                      'xc0_move_mate_distance', 'xc0_mate_distance',
-                      'xc0_played_mate_distance'):
-                entry[k] = node.get(k)
-            # the controller's heads at the stop, and per rejected lock
-            # (leader uci, stab, qual, root STM Q, D)
-            cs = node.get('ctrl_sum')
-            if cs:
-                entry['ctrl_stab'] = round(cs['stab'], 4)
-                entry['ctrl_qual'] = round(cs['qual'], 4)
-                entry['ctrl_ext'] = cs['ext']
-                entry['ctrl_rej'] = [(m, *(round(x, 4) for x in v))
-                                     for m, *v in cs.get('rejections', [])]
-                entry['ctrl_rb'] = cs.get('rb', 0)
-                entry['ctrl_rb_rej'] = cs.get('rb_rejected', '')
-                entry['ctrl_rb_sims'] = cs.get('rb_sims', 0)
-                entry['policy_writes'] = cs.get('policy_writes', 0)
-            # (TSL, CPL) the move played gained over a thrown-away leader
-            for k in ('ext_gain', 'rb_gain'):
-                if k in node:
-                    entry[k] = node[k]
-
-            hit = cpl_by_ply.get(i)
-            if hit is not None:
-                entry['cpl'], entry['cpl_depth'], entry['esl'] = hit
-
-            if reviewable:
-                for k in ('sims', 'time', 'expert_move_time', 'avg_depth', 'max_depth',
-                          'children_visited', 'total_children', 'pv',
-                          'pv_played', 'sharp_by_depth', 'scout'):
-                    if k in node:
-                        entry[k] = node[k]
-                entry['candidate_moves'] = node.get('candidate_moves', [])
-
-            out_plies.append(entry)
-
-        cpl_vals = [p['cpl'] for p in out_plies if 'cpl' in p]
-        n = len(cpl_vals)
-        header['reviewable'] = reviewable
-        header['mean_cpl'] = round(sum(cpl_vals) / n, 4) if n else None
-        header['mean_bmr'] = round(sum([1 for c in cpl_vals if c == 0]) / n, 4) if n else None
-        esl_vals = [p['esl'] for p in out_plies if 'esl' in p]
-        header['mean_esl'] = round(sum(esl_vals) / len(esl_vals), 4) if esl_vals else None
-
-        epoch = int(header.get('model_epoch', 0))
-        run_num = run_for_epoch(epoch)
-        header['run'] = run_num
-
-        record = {'header': header, 'plies': out_plies}
-        out_path = self.layout.game_log_path(header['game_id'], epoch)
-        write_pkl_zst(record, out_path)
-
-        self.append_final_index(header, out_path, run_num)
-
-        old_pkl = game_state.get('pkl_path')
-        if old_pkl and old_pkl.lower().endswith('.pkl') and os.path.exists(old_pkl):
-            os.remove(old_pkl)
-        return record
-
-    def append_final_index(self, header, pkl_zst_path, run_num=None):
-        """Append the closed-out game_index_run{N}.json row: the header plus
-        the final pkl.zst path, beat_sf, and analysis stats. This row is the
-        done marker."""
-        if run_num is None:
-            run_num = run_for_epoch(header.get('model_epoch', 0))
-        beat_sf = False
-        if header.get('vs_stockfish'):
-            result = header.get('result', 0)
-            sf_white = header.get('stockfish_color')
-            beat_sf = bool((result > 0 and not sf_white) or (result < 0 and sf_white))
-
-        row = {**header, 'run': run_num, 'pkl_file': pkl_zst_path, 'beat_sf': beat_sf}
-        idx_path = self.layout.game_index_file(run_num)
-        os.makedirs(os.path.dirname(idx_path), exist_ok=True)
-        with open(idx_path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(row, default=str) + '\n')
-            f.flush()
-
-    def accumulate_blunder_stats(self, missed_mate, best_cp, played_cp, cpl,
-                                 z_stm, esl, cfg):
-        """Bump the blunder-type rows this ply falls in; returns their keys."""
-        keys = []
-
-        def bump(key, value):
-            keys.append(key)
-            self.total_blunder[key]['n'] += 1
-            self.total_blunder[key]['cpl'] += value
-
-        bump('total', cpl)
-        if missed_mate:
-            bump('missed_mate', cpl)
-            return keys
-
-        if esl >= cfg.rescore_esl_blunder:
-            bump('blunder', cpl)
-            if z_stm <= 0:
-                bump('blunder_lost', cpl)
-        elif esl >= cfg.rescore_esl_inaccuracy:
-            bump('inaccuracy', cpl)
-        if esl >= ESL_ANY_MIN:
-            bump('blunder_any', cpl)
-
-        _, label = is_esl_candidate(
-            best_cp, played_cp, esl, z_stm, cfg.rescore_esl_blunder)
-        if label == "F":
-            bump('F', cpl)
-        return keys
-
-    def count_lc0_send(self, keys):
-        for key in keys:
-            self.total_blunder[key]['lc0'] += 1
-
-    def print_ctrl_stats(self):
-        """Search controller since this process started: how each search
-        ended and the quality of the move it played."""
-        a = self.ctrl_acc
-        n = a.n
-        if not n:
-            return
-
-        def line(label, g, share):
-            k, sims, tsl, cpl, bl = g
-            if k:
-                console.out(f"  {label:<12}{share:>10.1%}{sims / k:>9.0f}"
-                            f"{tsl / k:>9.2f}{cpl / k:>9.2f}{bl / k:>11.2%}")
-
-        def tsl_line(label, same, chg):
-            sk, st = same
-            ck, ct, cr = chg
-            same = st / sk if sk else 0.0
-            chg = ct / ck if ck else 0.0
-            rej = cr / ck if ck else 0.0
-            console.out(f"  {label:<12}{same:>11.2f}{chg:>10.2f}{rej:>10.2f}"
-                        f"{f'{rej - chg:+.2f} ({ck})':>17}")
-
-        def count_line(label, k, extra, changed):
-            console.out(f"{label:<14}{f'{k} ({k / n:.1%})':<16}"
-                        f"{f'{extra:+.0f} sims':<13}changed {changed:.0%}")
-
-        old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
-        console.header("CONTROLLER", LOG_WIDTH)
-        console.out(f"all {self.ctrl_games} games since start "
-                    f"({n} ctrl{old_n} moves)")
-        console.out(f"{'stop':<14}{'share':>10}{'sims':>9}{'TSL':>9}{'CPL':>9}"
-                    f"{'blund':>11}")
-        for g in CtrlStats.GROUPS[:-1]:
-            line(g, a.groups[g], a.groups[g][0] / n)
-        line("all", a.all, 1.0)
-        if a.old[0]:
-            # old rules: share is of all xc0 moves
-            line("old", a.old, a.old[0] / (n + a.old[0]))
-
-        saved = 1 - a.sims / a.sched if a.sched else float("nan")
-        n_ext = a.n_ext
-        extra = a.ext_extra / n_ext if n_ext else 0.0
-        changed = a.ext_changed / n_ext if n_ext else 0.0
-        n_rb = a.n_rb
-        rb_extra = a.rb_extra / n_rb if n_rb else 0.0
-        rb_changed = a.rb_changed / n_rb if n_rb else 0.0
-        console.out(f"{'sims':<14}{a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M   "
-                    f"saved {saved:.1%}")
-        if a.old_sched:
-            console.out(f"{'  old':<14}{a.old_sims / 1e6:.2f}M/"
-                        f"{a.old_sched / 1e6:.2f}M   "
-                        f"saved {1 - a.old_sims / a.old_sched:.1%}")
-        count_line("extend", n_ext, extra, changed)
-        console.out(f"{'  2+':<14}{a.n_multi} ({a.n_multi / n:.1%})")
-        count_line("rebuild", n_rb, rb_extra, rb_changed)
-        console.out(f"{'':<14}{'same':>11}{'changed':>10}{'rejected':>10}{'gain':>17}")
-        tsl_line("ext TSL", a.ext_same, a.ext_chg)
-        tsl_line("rb TSL", a.rb_same, a.rb_chg)
-        console.out(f"{'ctrl':<14}{a.ms / n:.1f} ms/mv    {a.checkins / n:.1f} ci/mv")
-        console.out(f"{'':<14}stab {a.stab / n:.3f}   qual {a.qual / n:.3f}   "
-                    f"ties {a.ties / max(1, a.checkins):.2%}")
-        # the 100-game report's own header closes this block when it follows
-        if self.games_processed % REPORT_EVERY:
-            console.out("=" * LOG_WIDTH)
 
     def push_analyzed(self):
         """Write analyzed games as one staging chunk; every 100 chunks,
@@ -1779,377 +921,5 @@ class Rescorer(object):
                 self.combine_thread.start()
         self.analyzed_results = []
 
-    def trend_lines(self):
-        """The quality trend table: a row per TREND_SPANS EMA that has seen
-        enough games, the KL quantiles, and acc."""
-        def cell(v, width, spec, unit=""):
-            text = "" if v is None else format(v, spec) + unit
-            return f"{text:>{width}}"
-
-        def row(label, cpl=None, tsl=None, klv=None, klp=None, mistake=None,
-                blunder=None):
-            return (f"{label:<16}" + cell(cpl, 7, ".2f") + cell(tsl, 7, ".2f")
-                    + cell(klv, 7, ".3f") + cell(klp, 6, ".2f")
-                    + cell(None if mistake is None else 100 * mistake, 9, ".1f", "%")
-                    + cell(None if blunder is None else 100 * blunder, 10, ".1f", "%")
-                    ).rstrip()
-
-        lines = [f"{'trend (game EMA)':<16}{'CPL':>7}{'TSL':>7}{'KLv':>7}{'KLp':>6}"
-                 f"{f'TSL>{TSL_MISTAKE}':>9}{f'TSL>{TSL_BLUNDER}':>10}"]
-        for i, span in enumerate(TREND_SPANS):
-            vals = {m: t.value(i) for m, t in self.trends.items()}
-            if vals['cpl'] is not None:
-                lines.append(row(f"ema {span}", vals['cpl'], vals['tsl'], vals['klv'],
-                                 vals['klp'], vals['tsl_mistake'], vals['tsl_blunder']))
-        lines.append(row("p50", klv=self.kl_value_q50, klp=self.kl_q50))
-        lines.append(row("p80", klv=self.kl_value_q80, klp=self.kl_q80))
-        a = self.acc_ema
-        if a:
-            lines.append(row("acc", a['cpl'], a['tsl'], a['klv'], a['klp'],
-                             a['tsl_mistake'], a['tsl_blunder']))
-        return lines
-
     def print_report(self):
-        """Every REPORT_EVERY games: quality trends, throughput, SF and
-        training targets. The SF and recent-target windows reset here. The
-        per-scenario table is the epoch log's (it reads report_rows)."""
-        def cols(label, cells, widths):
-            line = f"{label:<14}" + "".join(
-                f"{c:>{w}}" for c, w in zip(cells, widths))
-            console.out(line.rstrip())
-
-        console.out(" RESCORE ".center(LOG_WIDTH, "="))
-        for line in self.trend_lines():
-            console.out(line)
-        console.out(" THROUGHPUT ".center(LOG_WIDTH, "="))
-
-        if self.start_time is not None:
-            elapsed = time.time() - self.start_time
-            avg_depth = (self.sf_depth_sum / self.sf_depth_count
-                         if self.sf_depth_count else 0.0)
-            cols("throughput", ["games", "games/hr", "moves/s", "depth"], [12] * 4)
-            cols("", [self.games_processed,
-                      f"{self.games_processed / elapsed * 3600:.1f}",
-                      f"{self.total_plies / elapsed:.2f}",
-                      f"{avg_depth:.1f}"], [12] * 4)
-
-        ms_pos = (1000 * self.sf_compute_time / self.sf_call_count
-                  if self.sf_call_count else 0.0)
-        ms_ply = (1000 * self.sf_compute_time / self.sf_compute_count
-                  if self.sf_compute_count else 0.0)
-        # share of plies where xerces already played SF's best move, so the
-        # second pass was skipped
-        first_run = (100 * (self.sf_compute_count - self.sf_rerun_count)
-                     / self.sf_compute_count if self.sf_compute_count else 0.0)
-        sf_widths = (11, 10, 10, 9, 8)
-        cols("SF", ["positions", "ms/pos", "ms/ply", "1st run", "backlog"], sf_widths)
-        cols("", [self.n_sf_submitted, f"{ms_pos:.0f}ms", f"{ms_ply:.0f}ms",
-                  f"{first_run:.1f}%", len(self.intake) + len(self.pending)],
-             sf_widths)
-
-        def share(n, d):
-            return f"{n} ({n / d:.1%})" if d else f"{n}"
-        # positions skipped along a PV, of all positions rescored
-        window = (f"last {REPORT_EVERY} "
-                  f"{share(self.pv_skips_window, self.sf_positions_window)}")
-        console.out(f"{'PV skips':<14}{window:<27}"
-                    f"total {share(self.pv_skips, self.sf_positions)}")
-        self.pv_skips_window = self.sf_positions_window = 0
-        console.out("")
-
-        def kept(sc, kind):
-            off = sc[f'{kind}offered']
-            return f"{sc[f'{kind}accepted'] / off * 100:.1f}%" if off else "-"
-
-        def admitted_cells(sc):
-            return [sc['accepted'], kept(sc, ''), sc['sf_accepted'], kept(sc, 'sf_'),
-                    sc['vsl_accepted'], kept(sc, 'vsl_')]
-
-        def correction_cells(sc):
-            # sent and back do not balance within a window: a chain is
-            # answered a few seconds after it is sent, often after this print
-            total = (sc['accepted'] + sc['sf_accepted'] + sc['vsl_accepted']
-                     + sc['lc0_samples'])
-            pct = f"{sc['lc0_samples'] / total * 100:.1f}%" if total else "-"
-            return [sc['lc0_queued'], sc['lc0_samples'], pct]
-
-        six, three = [8] * 6, [8] * 3
-        cols("admitted", ["xc0", "xc0-%", "sf", "sf-%", "lc0", "lc0-%"], six)
-        cols(f"  last {REPORT_EVERY}", admitted_cells(self.sample_counts_window), six)
-        cols("  total", admitted_cells(self.sample_counts), six)
-        cols("corrections", ["sent", "back", "share"], three)
-        cols(f"  last {REPORT_EVERY}", correction_cells(self.sample_counts_window),
-             three)
-        cols("  total", correction_cells(self.sample_counts), three)
-        console.out(f"training samples this round: {self.written_this_round} | "
-                    f"total: {self.written_total}")
-        console.out("=" * LOG_WIDTH)
-
-        self.sf_compute_time = 0.0
-        self.sf_compute_count = 0
-        self.sf_call_count = 0
-        self.sf_rerun_count = 0
-        self.sf_depth_sum = 0
-        self.sf_depth_count = 0
-        self.sample_counts_window = zero_sample_counts()
-
-# helpers
-def zero_sample_counts():
-    """xc0 offered / accepted (no prefix), the same for SF's and lc0's plies
-    in their match games, and the correction chains sent and samples back."""
-    return {'offered': 0, 'accepted': 0, 'sf_offered': 0, 'sf_accepted': 0,
-            'vsl_offered': 0, 'vsl_accepted': 0,
-            'lc0_queued': 0, 'lc0_samples': 0}
-
-
-def update_ema_quantile(estimate, x, target_q, lr):
-    """Online stochastic-approximation quantile tracker (Robbins-Monro).
-    Self-corrects toward the point where P(X < estimate) == target_q."""
-    if x < estimate:
-        return estimate + lr * (target_q - 1.0)
-    return estimate + lr * target_q
-
-
-def z_to_wdl(z_stm):
-    if z_stm > 0:
-        return np.array([1.0, 0.0, 0.0], dtype=np.float32)
-    elif z_stm < 0:
-        return np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    return np.array([0.0, 1.0, 0.0], dtype=np.float32)
-
-
-def blend_wdl_stm(outcome_wdl_stm, best_wdl_stm):
-    """Blend an outcome WDL and the search WDL, both in STM perspective."""
-    if best_wdl_stm is None:
-        return outcome_wdl_stm
-    return (0.5 * outcome_wdl_stm + 0.5 * np.asarray(best_wdl_stm, dtype=np.float32))
-
-
-def sampled_off_pick(p):
-    """A sampled move that differs from xc0's own pick. Older logs leave
-    xc0_move None when the two match."""
-    xc0 = p.get('xc0_move')
-    return (p.get('sel_method') == 'sampled' and bool(xc0)
-            and xc0 != p.get('move_played'))
-
-
-def deviation_outcomes(plies, white_first, result, bootstrap):
-    """White-POV outcome WDL per ply. With bootstrap, a sampled move that
-    differed from Xerces's choice ends a segment: that ply and every ply
-    before it, back to the previous such move, take the search WDL from just
-    before the sampled move instead of the game result."""
-    carry = z_to_wdl(result)
-    out = [None] * len(plies)
-    for i in range(len(plies) - 1, -1, -1):
-        p = plies[i] or {}
-        bw = p.get('best_wdl')
-        if (bootstrap and bw is not None and sampled_off_pick(p)):
-            bw = np.asarray(bw, dtype=np.float32)
-            white = white_first if i % 2 == 0 else not white_first
-            carry = bw if white else bw[::-1].copy()
-        out[i] = carry
-    return out
-
-
-def blunder_cut_outcomes(plies, cut_white, bootstrap):
-    """White-POV WDL per ply from the nearest SF-flagged blunder at or after
-    it. A sampled deviation that deviation_outcomes already cuts at wins when
-    it is nearer; plies with neither ahead of them are left out."""
-    out = {}
-    carry = None
-    for i in range(len(plies) - 1, -1, -1):
-        p = plies[i] or {}
-        if i in cut_white:
-            carry = cut_white[i]
-        elif (bootstrap and p.get('best_wdl') is not None
-                and sampled_off_pick(p)):
-            carry = None
-        if carry is not None:
-            out[i] = carry
-    return out
-
-
-def blend_wdl(z_stm, best_wdl_white_pov, is_white):
-    """50% game result (one-hot), 50% Xerces search WDL."""
-    z_wdl = z_to_wdl(z_stm)
-
-    if best_wdl_white_pov is not None:
-        bw = np.array(best_wdl_white_pov, dtype=np.float32)
-        if not is_white:
-            bw = bw[[2, 1, 0]]
-    else:
-        bw = z_wdl
-
-    return (0.5 * z_wdl + 0.5 * bw).astype(np.float32)
-
-
-REVIEW_RATE = 0.005
-# SF-ply policy: SF's share of the blend when SF's move is not the search's
-# top move, by game outcome from SF's side
-SF_POLICY_W_WON = 0.8
-SF_POLICY_W_OTHER = 0.5
-# SF's move as a policy target: this share on SF's move, the rest flat
-SF_MOVE_SHARE = 0.8
-
-
-def sf_move_target(ucis, mv):
-    """SF_MOVE_SHARE on mv, the rest spread evenly over the other moves in
-    ucis; 1.0 when mv is the only move. Aligned to ucis."""
-    n = len(ucis)
-    if n == 1:
-        return np.ones(1)
-    p = np.full(n, (1.0 - SF_MOVE_SHARE) / (n - 1))
-    p[ucis.index(mv)] = SF_MOVE_SHARE
-    return p
-
-
-def policy_from_raw_visits(raw_visits, prior_clip_max):
-    indices, visits = raw_visits
-    counts = np.maximum(np.asarray(visits, dtype=np.float32), 1)
-    counts /= counts.sum()
-    probs = blend_to_uniform(counts, 1e-6, prior_clip_max)
-    return list(zip(np.asarray(indices).tolist(), probs.tolist()))
-
-
-def build_policy_sparse(board, candidate_moves, prior_clip_max):
-    """Blended sparse training policy: floor every legal move to 1 visit,
-    normalize, blend toward uniform (clip-only via 1e-6 eps), keep legal entries.
-    Returns [(index, probability)] with float32 precision."""
-    vmap = {c['uci']: c['visits'] for c in candidate_moves}
-    for u in board.legal_moves():
-        vmap[u] = max(vmap.get(u, 0), 1)
-    ucis = list(vmap.keys())
-    counts = np.array([vmap[u] for u in ucis], dtype=np.float32)
-    counts /= counts.sum()
-    # 1e-6 eps: clip-only, no uniform floor unless prior_clip_max forces it
-    counts = blend_to_uniform(counts, 1e-6, prior_clip_max)
-    policy = np.zeros(1858, dtype=np.float32)
-    for ci, prob in zip(board.moves_to_indices(ucis), counts):
-        policy[ci] += prob
-    nz = np.nonzero(policy)[0]
-    return list(zip(nz.tolist(), policy[nz].tolist()))
-
-
-ANALYSIS_COMBINE_EVERY = 100
-
-
-def combine_analysis_staging(run_dir):
-    """
-    Combine all chunked pickles in staging/analysis_staging into per-run
-    Parquet files under analysis/df_runN.parquet (mirroring runs/runN/ and
-    game_indices/game_index_runN.json). Only the affected runs are touched.
-    Chunk files are removed only after all affected parquets are written.
-    """
-    layout = LineageLayout(run_dir)
-    staging = layout.analysis_staging_dir
-
-    if not os.path.isdir(staging):
-        console.out("[combine] no /analysis_staging dir")
-        return None
-
-    fns = sorted([fn for fn in os.listdir(staging) if fn.endswith(".pkl")])
-    if not fns:
-        console.out("[combine] no chunk files in /analysis_staging dir")
-        return None
-
-    chunk_dfs = []
-    for fn in fns:
-        path = os.path.join(staging, fn)
-        with open(path, "rb") as f:
-            chunk = pickle.load(f)
-        cdf = chunk.get("df_all", None)
-        if cdf is not None and len(cdf):
-            chunk_dfs.append(cdf)
-
-    if not chunk_dfs:
-        for fn in fns:
-            os.remove(os.path.join(staging, fn))
-        return None
-
-    new_df = pd.concat(chunk_dfs, ignore_index=True)
-
-    # columns dropped from the written file are recoverable: ts/scenario/
-    # stockfish_color from game_index on game_id; best_cp/played_cp as
-    # clip(<absolute> * stm_sign); loss is an exact duplicate of delta
-    drop_cols = ['ts', 'scenario', 'stockfish_color',
-                 'best_cp', 'played_cp', 'loss']
-    new_df = new_df.drop(columns=[c for c in drop_cols if c in new_df.columns])
-
-    # Route rows to runN via explicit 'run' column or game_index fallback
-    if 'run' not in new_df.columns or new_df['run'].isna().any():
-        gi_rows = load_game_index(run_dir)
-        gid_to_run = {
-            str(r['game_id']): int(r.get('run', run_for_epoch(r.get('model_epoch', 0))))
-            for r in gi_rows if 'game_id' in r
-        }
-        mapped = new_df['game_id'].astype(str).map(gid_to_run).fillna(0).astype(int)
-        if 'run' in new_df.columns:
-            new_df['run'] = new_df['run'].fillna(mapped).astype(int)
-        else:
-            new_df['run'] = mapped
-    else:
-        new_df['run'] = new_df['run'].astype(int)
-
-    os.makedirs(layout.analysis_dir, exist_ok=True)
-    touched_runs = []
-    total_games = 0
-    for rnum, grp in new_df.groupby('run', sort=True):
-        rnum = int(rnum)
-        out_pq = layout.analysis_run_file(rnum)
-        grp_clean = grp.drop(columns=['run'])
-        if os.path.exists(out_pq):
-            prev = pd.read_parquet(out_pq)
-            merged = pd.concat([prev, grp_clean], ignore_index=True)
-        else:
-            merged = grp_clean
-        merged = (merged.drop_duplicates(['game_id', 'move_num'])
-                  .sort_values(['game_id', 'move_num'])
-                  .reset_index(drop=True))
-        for col in merged.select_dtypes("float64").columns:
-            merged[col] = merged[col].astype("float32")
-        for col in merged.select_dtypes("int64").columns:
-            merged[col] = merged[col].astype("int32")
-        tmp_pq = out_pq + ".tmp"
-        merged.to_parquet(tmp_pq, index=False)
-        os.replace(tmp_pq, out_pq)
-        touched_runs.append(rnum)
-        total_games += int(merged['game_id'].nunique())
-
-    console.out(
-        f"[combine] updated {len(touched_runs)} analysis parquet(s) "
-        f"(run{touched_runs[0]}..run{touched_runs[-1]}, {total_games} games in touched runs)"
-    )
-
-    for fn in fns:
-        os.remove(os.path.join(staging, fn))
-    console.out(f"[combine] removed {len(fns)} chunk files from {Path(staging).name}")
-
-    return {"runs": touched_runs}
-
-
-def save_analysis_chunk_simple(run_dir, batch):
-    """
-    Build a combined-style object for `batch` (list of analysis_out dicts)
-    and write it as one pickle into staging/analysis_staging/ with a unique
-    filename. No tmp file, no exceptions swallowed.
-    """
-    staging = LineageLayout(run_dir).analysis_staging_dir
-    os.makedirs(staging, exist_ok=True)
-
-    all_dfs = [analysis_out.get("df") for analysis_out in batch]
-    all_dfs = [df for df in all_dfs if df is not None]
-
-    # df_all is concat of per-game dfs (or None)
-    df_all = pd.concat(all_dfs, ignore_index=True) if all_dfs else None
-
-    chunk_obj = {"df_all": df_all}
-
-    fname = f"{int(time.time())}_{uuid.uuid4().hex}.pkl"
-    outp = os.path.join(staging, fname)
-
-    with open(outp, "wb") as f:
-        pickle.dump(chunk_obj, f, protocol=pickle.HIGHEST_PROTOCOL)
-
-    return outp
-
-
+        self.stats.print_report(self.admission, len(self.intake) + len(self.pending))

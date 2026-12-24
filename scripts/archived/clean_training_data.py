@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 
 from xerces import SP_DIR
-from xerces.analysis.rescore import load_game_index
-from xerces.analysis.rescore import ANALYZE_PKL
+from xerces.analysis.review import load_game_index
+from xerces.analysis.review import ANALYZE_PKL
 
 
 CPL_MIN = 60

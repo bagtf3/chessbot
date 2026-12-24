@@ -266,7 +266,7 @@ def worker(run_tag, lc0_mp_q, stats_q, review_rate, prior_clip_override,
     game_logs_tmp and forwards lc0 bundles to lc0_mp_q."""
     import pyfastchess as pf
     from xerces.selfplay.game_utils import reconcile_game_boards, STARTPOS_FEN
-    from xerces.analysis.rescore import blend_wdl, z_to_wdl
+    from xerces.analysis.targets import blend_wdl, z_to_wdl
 
     SL_IDX = np.nonzero(pf.build_sometimes_legal_mask().astype(bool))[0]
     N_1858 = len(SL_IDX)

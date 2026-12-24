@@ -23,7 +23,8 @@ import chess.engine
 import numpy as np
 import pandas as pd
 
-from xerces.analysis.rescore import Rescorer, combine_analysis_staging
+from xerces.analysis.game_records import combine_analysis_staging
+from xerces.analysis.rescore import Rescorer
 from xerces.config import Config
 from xerces.experimentation.runner import sf_eval_from_score
 from xerces.layout import LineageLayout, read_pkl_zst
@@ -148,7 +149,7 @@ def run(root):
 
     for n, game in enumerate(games):
         # one game with no teacher, so its blunders take the training path
-        rs.lc0_cfg = None if n == 1 else cfg
+        rs.lc0.cfg = None if n == 1 else cfg
         gid = game["header"]["game_id"]
         path = layout.raw_game_path(gid)
         with open(path, "wb") as f:
@@ -156,26 +157,29 @@ def run(root):
         rs.start_game(path)
         drain()
         assert not os.path.exists(path)
-        for spec in rs.take_lc0_specs():
+        for spec in rs.lc0.take_specs():
             out["specs"].append(digest([spec.fen, spec.moves, spec.meta]))
             rs.ingest_lc0_replay(lc0_reply(spec, game["plies"], probes))
             probes += 1
             drain()
-    assert not rs.pending and not rs.lc0_audit
+    assert not rs.pending and not rs.lc0.audits
 
     out["live_buffer"] = [digest(r) for r in rs.live_buffer.records]
     out["live_keys"] = digest([None if k is None else int(k) for k in rs.live_buffer.keys])
     counts = rs.opening_counts
     out["opening_counts"] = digest([counts.counts, counts.n_bumps, counts.n_decays])
+    sums = {**vars(rs.admission), **vars(rs.stats), "lc0_audit_ema": rs.lc0.audit_ema,
+            "lc0_audit_n": rs.lc0.audit_n, "lc0_confirm_n": rs.lc0.confirm_n,
+            "lc0_confirm_ok": rs.lc0.confirm_ok}
     for name in ("sample_counts", "sample_counts_window", "acc_ema", "lc0_audit_ema",
                  "total_blunder"):
-        out[name] = {k: repr(v) for k, v in getattr(rs, name).items()}
-    out["counters"] = {k: repr(getattr(rs, k)) for k in (
+        out[name] = {k: repr(v) for k, v in sums[name].items()}
+    out["counters"] = {k: repr(sums[k]) for k in (
         "kl_q50", "kl_q80", "kl_value_q50", "kl_value_q80", "lc0_audit_n", "lc0_confirm_n",
         "lc0_confirm_ok", "games_processed", "total_plies", "n_sf_submitted", "sf_compute_count",
         "sf_call_count", "sf_rerun_count", "sf_depth_sum", "sf_depth_count", "pv_skips",
         "sf_positions", "ctrl_games")}
-    out["trends"] = {k: repr((t.n, t.vals)) for k, t in rs.trends.items()}
+    out["trends"] = {k: repr((t.n, t.vals)) for k, t in rs.stats.trends.items()}
 
     lean = {}
     for game in games:
@@ -201,10 +205,10 @@ def run(root):
                     recs.append(digest(pickle.load(f)))
     out["ctrl_records"] = recs
 
-    rs.start_time = NOW - 3600
+    rs.stats.start_time = NOW - 3600
     text = io.StringIO()
     with contextlib.redirect_stdout(text):
-        rs.print_ctrl_stats()
+        rs.stats.print_ctrl_stats()
         rs.print_report()
     out["reports"] = text.getvalue().splitlines()
 

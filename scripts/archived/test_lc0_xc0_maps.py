@@ -2,9 +2,8 @@
 import numpy as np
 import pyfastchess
 import chess
-from xerces_training.uci_to_idx import uci_to_idx as UCI_TO_IDX
-from xerces.lc0.utils import lc0_logits_to_xc0_batch, Lc0Board
-from xerces.analysis.rescore import lc0_table_index
+from xerces.lc0.uci_tables import uci_to_idx as UCI_TO_IDX
+from xerces.lc0.utils import Lc0Board, lc0_logits_to_xc0_batch, lc0_table_index
 
 
 def get_indices(board, features_uint8):

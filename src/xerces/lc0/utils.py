@@ -1,6 +1,6 @@
 # Board encoding adapted from lczero-tools (MIT license, abandoned ~2019).
 # Original source: https://github.com/so-much-meta/lczero_tools
-# UCI-to-index tables vendored into xerces_training (same origin).
+# The UCI-to-index tables in uci_tables.py have the same origin.
 # Credit: Leela Chess Zero contributors and the lczero_tools authors.
 
 import collections
@@ -10,8 +10,66 @@ import struct
 import chess
 import numpy as np
 
-from xerces_training.uci_to_idx import IDX_TO_UCI, uci_to_idx as UCI_TO_IDX
-from xerces_training.parse_utils import uci_to_xerces_index
+from xerces.lc0.uci_tables import IDX_TO_UCI, uci_to_idx as UCI_TO_IDX
+
+
+def square_str_to_index(sq):
+    """'a1' -> 0, 'h8' -> 63 (file a..h, rank 1..8)."""
+    file_idx = ord(sq[0]) - ord("a")
+    rank_idx = int(sq[1]) - 1
+    return rank_idx * 8 + file_idx
+
+
+def flip_index(idx):
+    """Vertical flip across ranks: a1(0) -> a8(56), h1(7) -> h8(63)."""
+    file = idx % 8
+    rank = idx // 8
+    return (7 - rank) * 8 + file
+
+
+def promo_pair_rank(from_file, to_file):
+    """Pair rank (0-based) for a promotion file pair, from_file outer / to_file inner."""
+    pr = 0
+    for ff in range(8):
+        tf_min = max(0, ff - 1)
+        tf_max = min(7, ff + 1)
+        if ff == from_file:
+            for tf in range(tf_min, to_file):
+                pr += 1
+            return pr
+        pr += tf_max - tf_min + 1
+    return pr
+
+
+def uci_to_xerces_index(uci, stm_white=True):
+    """Convert one UCI move string to xc0 4288 flat index.
+
+    Promo convention (matches lc0): q/r/b promos -> promo tail at
+    4096 + promo_pair_rank*3 + type (q=0,r=1,b=2); knight promo and all
+    other moves -> bare from*64+to board slot. Castling uses king-destination
+    (e1g1/e1c1), intentionally different from lc0's king-rook slots.
+    """
+    if len(uci) < 4:
+        raise ValueError("bad uci: " + repr(uci))
+    from_raw = square_str_to_index(uci[0:2])
+    to_raw   = square_str_to_index(uci[2:4])
+
+    if not stm_white:
+        from_slot = flip_index(from_raw)
+        to_slot   = flip_index(to_raw)
+    else:
+        from_slot = from_raw
+        to_slot   = to_raw
+
+    if len(uci) > 4:
+        ch = uci[4].lower()
+        if ch in ('q', 'r', 'b'):
+            promo_type = {'q': 0, 'r': 1, 'b': 2}[ch]
+            pr = promo_pair_rank(from_slot % 8, to_slot % 8)
+            return 4096 + pr * 3 + promo_type
+
+    # knight promo ('n'), normal move, or castling (king-dest) -> bare board slot
+    return from_slot * 64 + to_slot
 
 
 def lc0_table_index(features_uint8):

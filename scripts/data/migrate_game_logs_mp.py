@@ -530,7 +530,7 @@ def migrate_game_worker(log, is_review, sf_index, lc0_mp_q,
             high_cpl = cpl is not None and cpl > lc0_distill_cpl
             if sf_disagree or high_cpl:
                 from xerces.lc0.utils import lc0_table_index
-                from xerces_training.uci_to_idx import uci_to_idx as UCI_TO_IDX
+                from xerces.lc0.uci_tables import uci_to_idx as UCI_TO_IDX
                 lc0_feats  = board.lc0_features()
                 legal_ucis = board.legal_moves()
                 tbl        = UCI_TO_IDX[lc0_table_index(lc0_feats)]

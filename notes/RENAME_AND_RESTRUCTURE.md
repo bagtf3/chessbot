@@ -1,6 +1,6 @@
 # Rename to xerces and restructure
 
-Status: step 1 done except the pip swap. Written 2026-12-23.
+Status: steps 1 to 4 done except the pip swap. Written 2026-12-23.
 
 Work happens on branch `pre-rename` in the worktree `repos\xerces`; selfplay stays on
 `dev` in `repos\chessbot`. The pip swap waits until the end. Deletions need the

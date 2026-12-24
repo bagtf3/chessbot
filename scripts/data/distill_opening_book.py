@@ -19,10 +19,10 @@ import numpy as np
 import chess
 
 sys.path.insert(0, r'C:\Users\Bryan\repos\xerces\src')
-from xerces.lc0.utils import Lc0Board, softmax, make_lc0_trt_session
+from xerces.lc0.utils import (
+    Lc0Board, make_lc0_trt_session, softmax, uci_to_xerces_index,
+)
 from pyfastchess import Board as FastBoard
-
-from xerces_training.parse_utils import uci_to_xerces_index
 
 PRE_OPENED_PKL = os.getenv('PRE_OPENED_UCI_PATHS', '')
 TRT_CACHE      = r'D:\Data\chessbot_data\lc0\trt_cache'

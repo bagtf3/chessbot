@@ -20,6 +20,22 @@ VOCAB = 15        # 0 empty, 1-6 us P/N/B/R/Q/K, 7-12 them P/N/B/R/Q/K, 13 ep, 1
 TOKEN_DIM = 18
 
 
+def piece_embedding():
+    """Token embedding whose rows start as sums of shared parts: a side (us / them)
+    plus how the piece moves, so a queen starts as diagonal + orthogonal. Rows are
+    unit length with a little noise to break ties."""
+    emb = nn.Embedding(VOCAB, TOKEN_DIM)
+    empty, knight, pawn, diagonal, us, orthogonal, them, king, pad = (
+        torch.randn(TOKEN_DIM) for _ in range(9))
+    pieces = [pawn, knight, diagonal, orthogonal, diagonal + orthogonal, king]
+    rows = torch.stack([empty, *(us + p for p in pieces), *(them + p for p in pieces),
+                        empty + them, pad])
+    rows = rows / (rows.norm(dim=1, keepdim=True) + 1e-6)
+    with torch.no_grad():
+        emb.weight.copy_(rows + torch.randn_like(rows) * 0.02)
+    return emb
+
+
 class CrossAttention(nn.Module):
     def __init__(self, d, heads):
         super().__init__()
@@ -44,7 +60,7 @@ class M137Xc0h(ChessModel):
     def __init__(self):
         super().__init__()
         D = WIDTH
-        self.xc0h_tok_emb = nn.Embedding(VOCAB, TOKEN_DIM)
+        self.xc0h_tok_emb = piece_embedding()
         self.xc0h_cast_emb = nn.Embedding(16, SEQ_LEN)
         # history frames, then rep x K, castling, stm and hmc
         self.xc0h_proj = nn.Linear(HISTORY_K * TOKEN_DIM + HISTORY_K + 3, D - 4)
@@ -141,3 +157,10 @@ class M137Xc0h(ChessModel):
             x = block(x)
         x = self.trunk(x)
         return self.policy_head(x), self.value_head(x)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        """The player checkpoint carries gate-monitor averages, which are dropped."""
+        for key in [k for k in state_dict if k.startswith(prefix)
+                    and k.endswith(("_mean_ema", "_std_ema", "_range_ema"))]:
+            del state_dict[key]
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)

@@ -34,7 +34,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from xerces.config import Config
-from xerces.validation import SF_TABLE_DEFAULT, create_validation_config
+from xerces.analysis.validation import SF_TABLE_DEFAULT, create_validation_config
 
 RUN_TAG = "elo_test"
 ELO_TEST_DIR = Path(r"D:\Data\chessbot_data\selfplay_runs\elo_test")

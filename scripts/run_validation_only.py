@@ -18,13 +18,13 @@ import sys
 import time
 
 from xerces.game_utils import GameGenerator
-from xerces.rescore import Rescorer
-from xerces.sf_server import SFServer
-from xerces.review import RecordKeeper
+from xerces.analysis.rescore import Rescorer
+from xerces.analysis.sf_server import SFServer
+from xerces.analysis.review import RecordKeeper
 from xerces.looper import child_looper
 from xerces.selfplay_runner import drain_queue, parse_paths
 from xerces.utils import make_jsonable
-from xerces.validation import (
+from xerces.analysis.validation import (
     build_validation_summary_from_rows, create_validation_config,
     print_validation_info,
 )

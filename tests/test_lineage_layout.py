@@ -12,14 +12,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import xerces.rescore as rescore_mod
+import xerces.analysis.rescore as rescore_mod
 from xerces.config import Config
 from xerces.training.eval_metrics import last_total_samples, report_validation
 from xerces.layout import LineageLayout, read_pkl_zst, run_for_epoch, write_pkl_zst
-from xerces.rescore import Rescorer
-from xerces.review import GameViewer, load_game_index
+from xerces.analysis.rescore import Rescorer
+from xerces.analysis.review import GameViewer, load_game_index
 from xerces.utils import next_model_epoch
-from xerces.validation import (
+from xerces.analysis.validation import (
     append_validation_summary,
     find_last_history_entry_for_run,
 )
@@ -499,7 +499,7 @@ def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
         sparsify_policy,
         sync_live_buffer,
     )
-    from xerces.rescore import ply_md
+    from xerces.analysis.rescore import ply_md
 
     # ply_md merges SF + xc0 mate distances (shorter proof wins, clamps to int8)
     assert ply_md({}) == 0
@@ -766,8 +766,8 @@ def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
 
 
 def test_per_run_analysis_parquet_staging_and_loader(tmp_path):
-    from xerces.rescore import combine_analysis_staging, save_analysis_chunk_simple
-    from xerces.review import load_analysis_df
+    from xerces.analysis.rescore import combine_analysis_staging, save_analysis_chunk_simple
+    from xerces.analysis.review import load_analysis_df
 
     _, layout = _make_cfg(tmp_path)
     df0 = pd.DataFrame({

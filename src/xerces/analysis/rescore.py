@@ -38,10 +38,10 @@ from xerces.lc0.replay import (
 
 from xerces.game_utils import reconcile_game_boards
 
-from xerces.move_scoring import make_scorer
+from xerces.analysis.move_scoring import make_scorer
 
 from xerces.layout import LineageLayout, run_for_epoch, write_pkl_zst
-from xerces.review import load_game_index, ANALYZE_PKL
+from xerces.analysis.review import load_game_index, ANALYZE_PKL
 
 RS = "[rescore]"
 LC0_BRP_SHARD_DIR = os.environ.get("LC0_BRP_SHARD_PATH", "")
@@ -525,7 +525,7 @@ class Rescorer(object):
 
         # seen games from existing per-run parquets (or legacy fallback)
         self.games_seen = set()
-        from xerces.review import load_analysis_df
+        from xerces.analysis.review import load_analysis_df
         df_ids = load_analysis_df(run_dir, columns=["game_id"])
         if df_ids is not None and not df_ids.empty and "game_id" in df_ids.columns:
             self.games_seen = set(df_ids["game_id"].astype(str).unique())

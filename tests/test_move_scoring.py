@@ -7,7 +7,7 @@ to the behaviour it replaced rather than to a restatement of it.
 import pytest
 
 from xerces.config import Config
-from xerces.move_scoring import make_scorer
+from xerces.analysis.move_scoring import make_scorer
 
 CFG = Config()
 

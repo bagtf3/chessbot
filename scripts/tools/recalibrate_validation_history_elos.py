@@ -52,7 +52,7 @@ def load_sf_depth_table(repo_root):
     First occurrence wins for duplicate depths (e.g. the depth-5 duplicate).
     Fails loudly if the table is missing or unparseable.
     """
-    validation_py = os.path.join(repo_root, "src", "xerces", "validation.py")
+    validation_py = os.path.join(repo_root, "src", "xerces", "analysis", "validation.py")
     if not os.path.exists(validation_py):
         raise FileNotFoundError(f"validation.py not found at: {validation_py}")
 

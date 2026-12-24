@@ -34,15 +34,15 @@ from xerces.lc0.replay import create_lc0_replay_config
 from xerces.lc0.server import lc0_mode_configs, lc0_server_main
 from xerces.request_router import RequestRouter
 
-from xerces.rescore import Rescorer
+from xerces.analysis.rescore import Rescorer
 from xerces.training.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
-from xerces.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
-from xerces.review import RecordKeeper
+from xerces.analysis.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
+from xerces.analysis.review import RecordKeeper
 from xerces.utils import (
     format_time, make_jsonable, next_model_epoch, SCORE_EMA_START,
 )
 
-from xerces.validation import (
+from xerces.analysis.validation import (
     build_validation_summary_from_rows, create_validation_config,
     find_last_history_entry_for_run, print_validation_info
 )

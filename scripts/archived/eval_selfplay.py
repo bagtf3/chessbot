@@ -8,7 +8,7 @@ import chess
 import chess.engine
 from xerces import SF_LOC
 from xerces.utils import rnd, format_time
-from xerces.review import load_json, load_game_index, analyze_with_sf_core
+from xerces.analysis.review import load_json, load_game_index, analyze_with_sf_core
 
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED

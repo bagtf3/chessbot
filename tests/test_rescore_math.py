@@ -7,7 +7,7 @@ target built for one must come out identical to the other.
 import numpy as np
 import pytest
 
-from xerces.rescore import blend_wdl, blend_wdl_stm, z_to_wdl
+from xerces.analysis.rescore import blend_wdl, blend_wdl_stm, z_to_wdl
 
 
 def test_native_stm_wdl_winning_mover():

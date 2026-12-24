@@ -30,7 +30,7 @@ import numpy as np
 
 from xerces import SF_LOC, SP_DIR
 from xerces.training.pretrain_data import XC0BPA_WIDTH, new_shard_path, write_shard
-from xerces.rescore import (
+from xerces.analysis.rescore import (
     SF_POLICY_W_OTHER, SF_POLICY_W_WON, blend_wdl_stm, blunder_cut_outcomes,
     deviation_outcomes, sf_move_target, stm_to_white_wdl,
 )

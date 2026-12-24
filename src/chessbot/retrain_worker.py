@@ -35,7 +35,8 @@ import numpy as np
 
 from chessbot.config import Config
 from chessbot.eval_metrics import (
-    _combine_slices, _metrics_block, last_total_samples, report_validation,
+    MCH_W, POLICY_W, VALUE_W, _combine_slices, _metrics_block,
+    last_total_samples, report_validation,
 )
 from chessbot.infer_server import make_remote_infer
 from chessbot.replay_buffer import (
@@ -549,6 +550,11 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
                 "policy": c_blk["policy_ce"],
                 "value": c_blk["value_ce"],
                 "mch": c_blk.get("mch_ce", float("nan")),
+                "kl": (POLICY_W * c_blk["policy_kl"] + VALUE_W * c_blk["value_wdl_kl"]
+                       + MCH_W * c_blk.get("mch_kl", 0.0)),
+                "policy_kl": c_blk["policy_kl"],
+                "value_kl": c_blk["value_wdl_kl"],
+                "mch_kl": c_blk.get("mch_kl", float("nan")),
             },
         }
     del c_slices, c_combined, c_X, c_P, c_Y, c_md

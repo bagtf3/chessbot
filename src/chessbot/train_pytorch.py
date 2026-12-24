@@ -744,7 +744,8 @@ def tier_policy_rows(logits, tgt):
 
 def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
                             policy_lw=POLICY_W, value_lw=VALUE_W, mch_lw=MCH_W):
-    """Unweighted (loss, policy, value, mch) summary from predictions.
+    """Unweighted (loss, policy, value, mch) summary from predictions, and the
+    same four as KL: each CE less its target entropy.
     Uses identical math for before-training (TRT/start_pass) and after-training
     (SWA model with mch_logit=False)."""
     eps = 1e-7
@@ -760,8 +761,13 @@ def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
     with np.errstate(invalid="ignore"):
         pol_ce = float(-np.mean(np.where(legal, P_dense * logp, 0.0).sum(axis=1)))
 
-    mch_ce = float("nan")
+    log_tgt = np.log(np.where(legal, P_dense, 1.0))
+    pol_kl = pol_ce + float(np.mean((P_dense * log_tgt).sum(axis=1)))
+    val_kl = val_ce + float(np.mean(np.sum(pt * np.log(np.clip(pt, eps, 1.0)), axis=1)))
+
+    mch_ce = mch_kl = float("nan")
     total = policy_lw * pol_ce + value_lw * val_ce
+    total_kl = policy_lw * pol_kl + value_lw * val_kl
     if mch_pred is not None and md is not None and mch_lw > 0.0:
         mch_t, mch_w = mch_targets_and_weights(pt, md)
         prob_p = np.clip(0.5 * (np.asarray(mch_pred, dtype=np.float64).reshape(-1) + 1.0),
@@ -770,7 +776,11 @@ def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
         bce = -(prob_t * np.log(prob_p) + (1.0 - prob_t) * np.log(1.0 - prob_p))
         mch_ce = float((bce * mch_w.astype(np.float64)).mean())
         total = total + mch_lw * mch_ce
-    return {"loss": total, "policy": pol_ce, "value": val_ce, "mch": mch_ce}
+        ent = -(prob_t * np.log(prob_t) + (1.0 - prob_t) * np.log(1.0 - prob_t))
+        mch_kl = float(((bce - ent) * mch_w.astype(np.float64)).mean())
+        total_kl = total_kl + mch_lw * mch_kl
+    return {"loss": total, "policy": pol_ce, "value": val_ce, "mch": mch_ce,
+            "kl": total_kl, "policy_kl": pol_kl, "value_kl": val_kl, "mch_kl": mch_kl}
 
 
 def score_post_eval(cfg, epoch, model, post_eval, batch_size,
@@ -843,6 +853,10 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
                 stats[f"{prefix}_before_{k}"] = before[k]
             if after is not None and k in after:
                 stats[f"{prefix}_after_{k}"] = after[k]
+        # after KL is after CE less the same target entropy, so only before is kept
+        for k in ("kl", "policy_kl", "value_kl", "mch_kl"):
+            if before is not None and k in before:
+                stats[f"{prefix}_before_{k}"] = before[k]
 
     # 1. Set C: unseen primary holdout
     hold = post_eval.get("holdout")

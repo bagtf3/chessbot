@@ -22,7 +22,7 @@ from xerces.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
     scalar_to_wdl, cp_to_value_tanh, expected_score_loss, pov_mate, mate_key,
     mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, save_pickle_atomic, blend_to_uniform,
-    QUALITY, ReportRow, report_row_name,
+    QUALITY, ReportRow, report_row_name, LOG_WIDTH,
 )
 from xerces.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
@@ -1810,7 +1810,7 @@ class Rescorer(object):
                         f"{f'{extra:+.0f} sims':<13}changed {changed:.0%}")
 
         old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
-        console.header("CONTROLLER", 62)
+        console.header("CONTROLLER", LOG_WIDTH)
         console.out(f"all {self.ctrl_games} games since start "
                     f"({n} ctrl{old_n} moves)")
         console.out(f"{'stop':<14}{'share':>10}{'sims':>9}{'TSL':>9}{'CPL':>9}"
@@ -1846,7 +1846,7 @@ class Rescorer(object):
                     f"ties {a.ties / max(1, a.checkins):.2%}")
         # the 100-game report's own header closes this block when it follows
         if self.games_processed % REPORT_EVERY:
-            console.out("=" * 62)
+            console.out("=" * LOG_WIDTH)
 
     def push_analyzed(self):
         """Write analyzed games as one staging chunk; every 100 chunks,
@@ -1911,14 +1911,14 @@ class Rescorer(object):
                 f"{c:>{w}}" for c, w in zip(cells, widths))
             console.out(line.rstrip())
 
-        console.out(" RESCORE ".center(62, "="))
+        console.out(" RESCORE ".center(LOG_WIDTH, "="))
         for line in self.trend_lines():
             console.out(line)
         # blunder types report, silenced
         # if self.games_processed % STATS_WINDOW_GAMES == 0:
         #     console.out("")
         #     self.print_blunder_stats()
-        console.out(" THROUGHPUT ".center(62, "="))
+        console.out(" THROUGHPUT ".center(LOG_WIDTH, "="))
 
         if self.start_time is not None:
             elapsed = time.time() - self.start_time
@@ -1980,7 +1980,7 @@ class Rescorer(object):
         cols("  total", correction_cells(self.sample_counts), three)
         console.out(f"training samples this round: {self.written_this_round} | "
                     f"total: {self.written_total}")
-        console.out("=" * 62)
+        console.out("=" * LOG_WIDTH)
 
         self.sf_compute_time = 0.0
         self.sf_compute_count = 0

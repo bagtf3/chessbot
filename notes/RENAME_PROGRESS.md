@@ -105,8 +105,9 @@ importing, so a missed import fails instead of quietly loading the old code.
 
 On the live run: the TRT engine built, the inference server came up and workers started.
 
-**Not confirmed yet:** one full retrain on the new code. `playxerces` has not been started,
-only its imports checked.
+First full retrain (epoch 8, 2026-12-24): report printed, new engine built, workers resumed.
+
+**Not confirmed yet:** `playxerces` has not been started, only its imports checked.
 
 ## Known leftovers
 - `tests/test_ply_log.py`: one test failed once in step 2. It plays random moves and
@@ -118,7 +119,7 @@ only its imports checked.
   of `parse_utils`, and `test_lc0_remap.py`.
 
 ## Next
-1. Confirm one full retrain: report printed, new weights loaded, games resumed.
+1. DONE: one full retrain on the renamed code.
 2. With selfplay down, merge `retrain-cleanup` into `pre-rename`: retrain cleanup and the
    rescore split. CPU tested only.
 3. Merge `pre-rename` into `dev` in both repos.

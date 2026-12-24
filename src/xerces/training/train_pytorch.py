@@ -1084,7 +1084,8 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
 
     os.makedirs(os.path.dirname(opt_state_path), exist_ok=True)
     opt_state_to_save = opt.state_dict() if muon_opt is not None else flat_opt_state(model, opt)
-    torch.save(scaler.state_dict(), scaler_state_path)
+    tmp_scaler = scaler_state_path + ".tmp"
+    torch.save(scaler.state_dict(), tmp_scaler)
 
     if has_mch:
         model.mch_logit = False      # exported checkpoints always output tanh
@@ -1119,6 +1120,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             except Exception as e:
                 print(f"{tag} failed to backup existing model:", e)
         save_pt_model(swa_model, model_path, arch, quiet=True)
+    os.replace(tmp_scaler, scaler_state_path)
     if overflows:
         inf = [b for b, _, ok, _ in overflows if not ok]
         print(f"{tag} overflow {len(overflows)}: "

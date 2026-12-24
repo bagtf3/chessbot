@@ -264,6 +264,9 @@ def col_trend(df, col, window=100, weight_col="total_plies"):
 
 def print_trend(label, df, col, window=100, weight_col="total_plies"):
     """One line: direction and significance of col's movement vs row index."""
+    if len(df) < 2:
+        print(f"  {label:<24} needs 2+ points for a trend")
+        return
     t = col_trend(df, col, window, weight_col)
     arrow = ("up" if t["slope_per"] > 0
              else "down" if t["slope_per"] < 0 else "flat")

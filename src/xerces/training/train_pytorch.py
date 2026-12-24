@@ -317,10 +317,14 @@ def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
     Iterative clamp-then-rescale: clamp to [lo, hi], scale toward the target mean,
     repeat.  Values pinned at a bound stay there; the interior carries the mean.
     Bounds are never violated (max cannot exceed hi, min cannot fall below lo); to
-    keep the mean exact the realized extremes may sit inside the bounds.  Always
-    feasible here since lo < target < hi.
+    keep the mean exact the realized extremes may sit inside the bounds.
+
+    A zero weight stays exactly zero (the policy weight of a mated side's plies
+    on a proven-mate line); the rest carry the mean over the whole array.
     """
-    x = np.clip(np.asarray(x, dtype=np.float64), lo, hi)
+    x = np.asarray(x, dtype=np.float64)
+    lo = np.where(x == 0, 0.0, lo)
+    x = np.clip(x, lo, hi)
     for _ in range(iters):
         m = x.mean()
         if m <= 0 or abs(m - target) <= tol:

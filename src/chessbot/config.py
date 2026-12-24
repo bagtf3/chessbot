@@ -86,7 +86,7 @@ class Config(object):
     ctrl_ext_absq0 = 0.6
     ctrl_ext_slope = 0.6666667
     ctrl_ext_pruning = 1.0      # pruning_factor while extended; restored next move
-    # controller training data (CTRL_SELFPLAY_DATA.md); a rate of 0 is off
+    # controller training data; a rate of 0 is off
     ctrl_data_probe = 0.02      # probe share of eligible xc0 moves
     ctrl_data_sample = 0.10     # random share of xc0's other moves
     ctrl_data_keep = 0.10       # rescore's labelled share of a game's xc0 moves

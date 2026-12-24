@@ -1,6 +1,6 @@
 """Search-controller training data: label rules, the SF restricted search and
 trajectory shard I/O shared by the collector and rescore, and the record
-rescore builds from a selfplay ply (CTRL_SELFPLAY_DATA.md)."""
+rescore builds from a selfplay ply."""
 import json
 import os
 import pickle

@@ -2,7 +2,7 @@
 
 One corpus position is one trajectory: one tree, searched without noise
 under the elo_test-style search and controller params, with every check-in
-recorded in the compiled v3 feature layout (see search_controller_model.md).
+recorded in the compiled v3 feature layout.
 
 Each search stops the way live selfplay does: the loaded controller (e.g.
 the 59-feature model) plus the sims schedule, rebuilds, and extensions.

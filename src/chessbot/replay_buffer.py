@@ -1,5 +1,5 @@
 """LiveBuffer + primary/replay/historic directory management for the retrain
-data pipeline. See replay_buffer_redesign.md for the full design.
+data pipeline.
 
 Record schema (used uniformly regardless of source file format):
     (x, mask, policy, Y, vwht, pwht, source)

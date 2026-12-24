@@ -1,4 +1,4 @@
-"""Search-controller trainer: fits the K5L6 controller (search_controller_model.md)
+"""Search-controller trainer: fits the K5L6 controller
 to the trajectories of one or more collections (DEFAULT_COLLECTIONS when none
 are named). Val and test are drawn at startup from whole held-out shards;
 training streams the rest through an async shuffle pool.

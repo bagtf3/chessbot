@@ -3,8 +3,7 @@
 Writes <checkpoint stem>.ctrl/ next to the checkpoint:
   init.onnx   root context (1,48) -> p, FiLM scale and beta per conv block
   step.onnx   one check-in (1, checkin_dim) plus the running state -> head logits and
-              the next state (the cached causal step graph of
-              search_controller_model.md)
+              the next state (the cached causal step graph)
   meta.json   shapes, input / output names, heads, feature version and
               feature names, which the C++ loader validates
   parity.npz  a few test trajectories with the PyTorch logits, for the C++

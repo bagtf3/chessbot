@@ -201,7 +201,7 @@ def collect_equiv_row(game):
 
     This is the byte-stable-ish equivalence check for early-stop changes --
     compare stop-ply/stop-reason *distributions* (not exact equality) across
-    builds, per cpp_migration_plan.md's Stage 5 verification note.
+    builds.
     """
     moves = []
     for ply, data in sorted(game.tree_data.items()):

@@ -1,5 +1,5 @@
 """Build next-gen pretraining shards (xc0-bpa) from lc0 V6/V7 games and xc0
-selfplay game logs. Design: PRETRAIN_DATA_BUILD.md.
+selfplay game logs.
 
 Main walks the sources lazily, round-robin, and keeps the work queue
 N_WORKERS * 2 bundles of BUNDLE_SIZE games ahead. Workers replay every game

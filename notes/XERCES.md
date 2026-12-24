@@ -33,7 +33,7 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
   `CTRL_CHECK_EVERY` root visits). Stops are `ctrl` (heads agree) or `lock`
   (visit dominance). A low-quality lock starts the move over on the warm cache up
   to `ctrl_ext_rebuilds` times (any lock does with `ctrl_rebuild_lock`), then is
-  extended up to `ctrl_ext_max` times. Design: `SEARCH_CONTROLLER.md`.
+  extended up to `ctrl_ext_max` times.
 - With `sticky_bounds`, a search also stops once a proven root move leads in
   visits (`proven`), or the only move not proven lost does (`only_survivor`).
   With no other stop a search runs to `sims_max` (`full`).
@@ -122,7 +122,6 @@ train pool carry the `no-swap-` prefix, which keeps them out of set C and the
 - SF searches are time-based, with decided / busy / normal time tiers (constants
   at the top of `rescore.py`)
 - Also writes the search controller's training shards to `buffers/ctrl`
-  (`CTRL_SELFPLAY_DATA.md`)
 
 ## Validation Ladder
 - Paired games from UHO positions (each played as both colors)

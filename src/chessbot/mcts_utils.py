@@ -26,7 +26,7 @@ MOVE_FIELDS = ("c_puct", "ctrl_min_stop", "sims_max")
 SCOUT_FIELDS = ("scout_time_us", "scout_nodes")
 # set by ChessGame.sync_controller on xc0's own moves
 GAME_FIELDS = ("ctrl_record",)
-# probe moves (CTRL_SELFPLAY_DATA.md): eligible past this ply, under these
+# probe moves: eligible past this ply, under these
 # parent |Q| and D (MCTSTree.advance), with more pieces than this
 PROBE_MIN_PLY = 10
 PROBE_MAX_Q = 0.6

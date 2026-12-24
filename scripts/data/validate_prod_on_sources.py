@@ -8,7 +8,7 @@ corr(Q), where Q = p_win - p_loss (prod prediction vs the source's stored target
 Usage:
     python scripts/data/validate_prod_on_sources.py
         [--model-tag 18m_10c6t_SWA_selfplay6] [--games 100]
-        [--distill-shards 10] [--brp-shards 5] [--lc0pkl-games 100] [--seed 0]
+        [--distill-shards 10] [--lc0pkl-games 100] [--seed 0]
 """
 import argparse
 import gzip
@@ -167,7 +167,6 @@ def main():
     ap.add_argument('--model-tag', default='18m_10c6t_SWA_selfplay6')
     ap.add_argument('--games',          type=int, default=100)
     ap.add_argument('--distill-shards', type=int, default=10, dest='distill_shards')
-    ap.add_argument('--brp-shards',     type=int, default=5,  dest='brp_shards')
     ap.add_argument('--lc0pkl-games',   type=int, default=100, dest='lc0pkl_games')
     ap.add_argument('--seed',           type=int, default=0)
     args = ap.parse_args()
@@ -185,8 +184,6 @@ def main():
         ('lc0_distilled_positions',
          lambda: shard_source(os.path.join(TD, 'lc0_distilled_positions'),
                               args.distill_shards)),
-        ('lc0_BRP',
-         lambda: shard_source(os.path.join(TD, 'lc0_BRP'), args.brp_shards)),
         ('lc0_pkl',
          lambda: lc0pkl_source(args.lc0pkl_games)),
     ]

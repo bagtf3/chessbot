@@ -67,8 +67,8 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
   logs go to `<run_dir>/runs/runN/` as `.pkl.zst`
 - Analysis chunks staged to `<run_dir>/staging/analysis_staging/`, merged to
   `<run_dir>/analysis/df_runN.parquet`
-- Pickle stores a class by its module path: moving or renaming a class that gets pickled
-  breaks files already on disk (`GameSpec` and `Config` in `staging/lc0_backlog.pkl`)
+- Pickle stores a class by its module path, so files on disk get plain dicts, tuples and
+  arrays, never our own classes
 
 ## Style Preferences
 - Lines under 89 chars where possible (not strict)

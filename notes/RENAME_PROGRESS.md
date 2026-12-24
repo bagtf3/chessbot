@@ -68,8 +68,8 @@ of saved data had missed it, and the checks covered code imports only.
   the old package, and their loader finds that class by name. Those shards and one file
   from each controller collection were test-read.
 - Older data outside the live run was not fully searched.
-- Going back to the old code would hit the reverse: it cannot read a backlog saved by
-  `xerces`.
+- The backlog is saved as plain dicts, so it no longer depends on module paths. Code from
+  before that change cannot read it.
 
 ## Deleted, all approved by the user
 - `src/xerces/model.py`, and with it 14 speed test variants, the gated
@@ -120,8 +120,8 @@ First full retrain (epoch 8, 2026-12-24): report printed, new engine built, work
 
 ## Next
 1. DONE: one full retrain on the renamed code.
-2. With selfplay down, merge `retrain-cleanup` into `pre-rename`: retrain cleanup and the
-   rescore split. CPU tested only.
+2. DONE: `retrain-cleanup` (retrain cleanup, rescore split) merged into `pre-rename`. CPU
+   tested only; its first live retrain is still to come.
 3. Merge `pre-rename` into `dev` in both repos.
 4. Step 6: rename the GitHub repo, then let the main repo take over the `repos\xerces`
    name with selfplay down. `.claude/` has to be carried over; git does not track it.

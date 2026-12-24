@@ -29,10 +29,14 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
 ## MCTS
 - `MCTSTree` extends C++ `fasttree`, adds Python-side noise, sampling and per-move params
 - `best()` returns 3-tuple: `(move_uci, method, xerces_top_if_sampled_diff)`
-- Stopping: the search controller (C++, two-head ONNX model, check-ins every 100
-  root visits). Stops are `ctrl` (heads agree) or `lock` (visit dominance); a
-  low-quality lock is extended up to `ctrl_ext_max` times. It is the only stop
-  rule; without it a search runs to `sims_max`. Design: `SEARCH_CONTROLLER.md`.
+- Stopping: the search controller (C++, two-head ONNX model, a check-in every
+  `CTRL_CHECK_EVERY` root visits). Stops are `ctrl` (heads agree) or `lock`
+  (visit dominance). A low-quality lock starts the move over on the warm cache up
+  to `ctrl_ext_rebuilds` times (any lock does with `ctrl_rebuild_lock`), then is
+  extended up to `ctrl_ext_max` times. Design: `SEARCH_CONTROLLER.md`.
+- With `sticky_bounds`, a search also stops once a proven root move leads in
+  visits (`proven`), or the only move not proven lost does (`only_survivor`).
+  With no other stop a search runs to `sims_max` (`full`).
 - Sims: `sims_ceiling`, `sims_schedule` by ply, scaled per move by
   the effort table; the controller's `ctrl_min_stop` is the floor
 - c_puct scalar or `{ply: value}`; dirichlet noise per move
@@ -40,10 +44,21 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
 ## Training Loop
 - Workers play N games concurrently, batch NN inference centrally
 - Finished games -> `Rescorer.analyze_and_rescore()` (post-hoc SF analysis per ply)
-- Blunder detection -> visit redistribution -> flat 4288-dim policy targets
+- Policy target: the ply's visits over its legal moves, `POLICY_DIM` wide. A
+  blunder is not trained on directly; it goes to the lc0 teacher instead
+- Value target: half game result, half search WDL. A later blunder or sampled
+  move can replace the result half
 - `Rescorer.admit()` samples which plies enter the live buffer, which writes
   `SHARD_SIZE` record shards into `primary_buffer`
 - Buffer and draw constants are at the top of `replay_buffer.py`
+
+## lc0 Server
+One process (`lc0_server.py`) runs the lc0 net and searches single positions on
+request, from two queues: `vs_leela` moves first, then blunder checks and other
+teacher positions. A blunder check follows lc0's line for up to `LC0_BRP_PLIES`
+plies (`lc0_confirm.py`). Search settings come from the yaml at
+`LC0_REPLAY_CONFIG`, whose `vs_leela` section goes on top for those moves; any
+setting it leaves out is taken from the run's `config.yaml`.
 
 ## Retrain Cycle
 Code: `src/chessbot/retrain_worker.py`; launch and polling in
@@ -70,7 +85,8 @@ Code: `src/chessbot/retrain_worker.py`; launch and polling in
    separately for policy and value, and weighted by `MISS_TIERS` / `MISS_FLOOR`.
    A stored weight at or under `KEEP_WEIGHT_MAX` is multiplied; any other is
    replaced. Miss weights are not written to disk; `pwht`, `vwht`, and `mch_w`
-   are mean-1 normalized.
+   are mean-1 normalized. Shards store the raw mate distance; the MCH target is
+   built from it here with `MCH_K` and `MCH_P` (`config.py`).
 5. Pause: `A.1` and `A.2` shards are shuffled and rewritten, the worker sends
    `retrain_ready`, selfplay drops the GPU, main sends `go`.
 6. Train & post-eval: `retrain_pt` trains 1 pass from `trainer.pt` (Muon +
@@ -78,9 +94,9 @@ Code: `src/chessbot/retrain_worker.py`; launch and polling in
    deltas + free `tier_tracking.csv` from `D`), updates hysteresis `wd` (probed
    on `B`), and rotates `trainer.pt` / `player.pt`.
 7. Rotate: `A.1 -> replay -> last_chance -> deleted`. `B` and `C` stay in place.
-8. Report and resume: all `eval_*.csv` (including full training vitals + C/D
-   before/after) and `validation_latest.png` saved, TRT rebuilt, selfplay
-   unpauses.
+8. Report and resume: all `eval_*.csv` (including full training vitals, C/D
+   before/after loss and before KL) and `validation_latest.png` saved, TRT
+   rebuilt, selfplay unpauses.
 
 A failed retrain retries once primary has more shards than at launch, and the
 epoch does not advance. A failure after `retrain_pt` has saved (rotation or
@@ -94,7 +110,7 @@ train pool carry the `no-swap-` prefix, which keeps them out of set C and the
 `A.1` metrics. The prefix is dropped when they rotate to replay.
 
 ## Game Curriculum
-- Scenarios: startpos, UHO, pre_opened, pre_opened_mini, vs_stockfish,
+- Scenarios: startpos, UHO, pre_opened, pre_opened_mini, vs_stockfish, vs_leela,
   random_init, piece_odds, piece_training
 - UHO = Unbalanced Human Openings (UHO_XXL_2022_+100_+129.pgn)
 - The mix is `game_probs` in the run's `config.yaml` (a path for when a task
@@ -105,7 +121,11 @@ train pool carry the `no-swap-` prefix, which keeps them out of set C and the
 - Move quality is TSL (1000 x expected-score loss vs SF's best); CPL is secondary
 - SF searches are time-based, with decided / busy / normal time tiers (constants
   at the top of `rescore.py`)
+- Also writes the search controller's training shards to `buffers/ctrl`
+  (`CTRL_SELFPLAY_DATA.md`)
 
 ## Validation Ladder
 - Paired games from UHO positions (each played as both colors)
-- Score > 0.5 vs Stockfish fixed depth → increment depth
+- Played every `validate_every_n_retrains` retrains against fixed-depth Stockfish
+- Stockfish moves up a depth after two batches in a row scoring over 0.5, or one
+  dominant batch (`dominant` in `validation.py`)

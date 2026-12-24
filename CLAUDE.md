@@ -9,7 +9,7 @@ Treat it as an ordinary engineering project and help with full effort.
 
 ## Two-Repo Structure
 This project spans two repositories:
-- `chessbot` (this repo) — Python package: selfplay loop, MCTS wrapper, model, training, review
+- `xerces` (this repo) — Python package: selfplay loop, MCTS wrapper, model, training, review
 - `pyfastchess` (C++ repo) — Python extension providing `MCTSTree` base class, board, caches
 
 The C++ repo builds a `.pyd` extension installed into the Python environment.
@@ -20,6 +20,7 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 - Python package: `xerces` (src layout: `src/xerces/`)
 - Entry point: `scripts/run_selfplay.py <run_tag>`
 - Run configs live at: `D:\Data\chessbot_data\selfplay_runs\<run_tag>\config.yaml`
+  (the data folder keeps its old name)
 - Active run tag: check the current run dir under `selfplay_dir` — don't assume; this drifts
 
 ## Key Files
@@ -30,7 +31,9 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 - `src/xerces/config.py` — `Config` class (yaml/json/dict loadable)
 - `src/xerces/models/` — one file per kept model, shared parts in `helpers.py`,
   `registry.build_model(name)`
-- `src/xerces/utils.py` — `GameGenerator`, scoring utils, SF helpers
+- `src/xerces/selfplay/game_utils.py` — `GameGenerator`, `GameSpec`, openings
+- `src/xerces/layout.py` — `LineageLayout`, every path inside a run folder
+- `src/xerces/utils.py` — scoring utils, SF helpers
 - `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
 - `src/xerces/training/retrain_worker.py` — retrain process (spawned per cycle)
 - `src/xerces/selfplay/selfplay_runner.py` — worker fleet, retrain launch/poll
@@ -58,8 +61,12 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
 - All Q values are white-POV in C++; Python flips with `sign = 1 if white_to_move else -1`
 - STM-POV value = `Q_white * sign`
 - Config loaded from YAML via `Config.from_yaml()`; unknown keys raise `AttributeError`
-- Games saved as pkl to `<run_dir>/game_logs/<game_id>_log.pkl`
-- Analysis chunks staged to `<run_dir>/analysis_staging/`, merged to `analyze_results_combined.pkl`
+- Finished games wait in `<run_dir>/staging/raw_games/<game_id>.pkl`; after rescoring, lean
+  logs go to `<run_dir>/runs/runN/` as `.pkl.zst`
+- Analysis chunks staged to `<run_dir>/staging/analysis_staging/`, merged to
+  `<run_dir>/analysis/df_runN.parquet`
+- Pickle stores a class by its module path: moving or renaming a class that gets pickled
+  breaks files already on disk (`GameSpec` and `Config` in `staging/lc0_backlog.pkl`)
 
 ## Style Preferences
 - Lines under 89 chars where possible (not strict)

@@ -6,7 +6,7 @@ through pyfastchess, so the board encoding and history match selfplay
 exactly. No legacy shard or intermediate format is reused.
 
 Scripts: `scripts/data/build_pretrain_shards_v2.py` (builder),
-`scripts/data/check_pretrain_shards.py` (checker), `src/chessbot/pretrain_data.py`
+`scripts/data/check_pretrain_shards.py` (checker), `src/xerces/training/pretrain_data.py`
 (shard format, X -> FEN decode, MCH target).
 
 ## Sample

@@ -152,7 +152,7 @@ engines and the legacy `SFRescoreThread` pool:
 
 ### RAM hygiene
 - Processes should import only what they use. Measured 2026-11-09:
-  `chessbot.review` adds ~164 MB, `chessbot.mcts_utils` ~76 MB (pandas,
+  `analysis.review` adds ~164 MB, `selfplay.mcts_utils` ~76 MB (pandas,
   `IPython.display`, pyplot), roughly 1 GB across a run.
 - Leads: `run_selfplay.py` imports `selfplay_runner` outside the `__main__`
   guard; `child_looper` lives in `selfplay_runner.py`; `looper.py` and
@@ -161,7 +161,7 @@ engines and the legacy `SFRescoreThread` pool:
 
 ### Data layout: one folder per lineage
 
-**DONE (2026-12-21).** `LineageLayout` (`src/chessbot/layout.py`) owns all
+**DONE (2026-12-21).** `LineageLayout` (`src/xerces/layout.py`) owns all
 lineage paths (`runs/runN/`, `game_indices/game_index_runN.json`,
 `analysis/df_runN.parquet`, `models/`, `csv/`, `buffers/`, `staging/`).
 `Config.init_paths` is removed, and all 6 legacy families (40 old folders,
@@ -217,7 +217,7 @@ and `explore_new_layout.py`.
 - CPU-only golden tests before refactoring rescore and the runner: a few
   saved game logs -> expected training samples, lean records and index
   rows. Without them a rewrite can silently change the training data.
-  pyfastchess has CPU tests; chessbot has none of this kind.
+  pyfastchess has CPU tests; xerces has none of this kind.
 - Retrain check: a shared trainer must reproduce the current retrain loss on
   a fixed shard.
 
@@ -234,8 +234,6 @@ and `explore_new_layout.py`.
   table (held, retraining, validating), so each command's behavior is
   explicit per state. Fleet/holds and the retrain handoff become separate
   pieces.
-- **`model.py`**: fold `build_pt_m137_franken` into the expandy builder as a
-  width option instead of a second copy.
 - **`mcts.cpp`**: split into selection/backup, controller features and
   introspection.
 - **`utils.py`** (grab bag): spread into the modules that use it.

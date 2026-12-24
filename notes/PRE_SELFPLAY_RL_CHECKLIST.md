@@ -14,7 +14,7 @@ Milestone achieved (2026-12-22): `wsd_swa_exp1` finished 400M+ `1e-4` Muon
 ### 1. Final Script Cleanup & Git Commit
 - Delete approved temporary pretrain / experiment scripts (`pretrain_v2_wsd_swa_experiment.py`,
   `decay_test_experimentation.py`, `rollback_l6_to_sma10.py`, etc.).
-- Commit the working tree in `chessbot`.
+- Commit the working tree in `xerces`.
 
 ---
 

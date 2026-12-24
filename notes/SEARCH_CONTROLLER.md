@@ -47,7 +47,7 @@ The controller is the only stop rule. The old tiered early stop (tier1
 and the `qmm_gap_block` veto were removed after the controller took
 validation to SF d16. Recover them only for an A/B backtest:
 
-1. Check out pyfastchess `68562d3` and chessbot `93b142a` (the last commits
+1. Check out pyfastchess `68562d3` and xerces `93b142a` (the last commits
    with the old rules), each on its own branch.
 2. Rebuild pyfastchess: `pip install -e .` in the pyfastchess repo.
 3. Run with `stop_rules: old` (or put `stop_rules: [ctrl, old]` in

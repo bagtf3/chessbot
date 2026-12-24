@@ -6,14 +6,23 @@ self-play with Stockfish rescoring and lc0 teacher corrections.
 - PUCT Monte Carlo Tree Search in C++ (`pyfastchess`), with a learned
   search controller that decides when to stop or extend each search
   (`notes/SEARCH_CONTROLLER.md`)
-- Neural network: convolution + transformer hybrid (m137_8c8t), WDL value
-  and 1858-move policy, run with ONNX Runtime + TensorRT fp16
+- Neural network: convolution + transformer hybrid (m137_4g10t_d256s) with
+  WDL, mate and 1858-move policy heads, run with ONNX Runtime + TensorRT fp16
 - Stockfish post-hoc rescoring for blunder detection and visit
   redistribution
-- Retrain loop running between self-play rounds
+- Retrain loop that pauses self-play only for the training pass
 
 ## Project files
 
+- `src/xerces/`: the package
+  - `selfplay/`: game loop, search wrapper, worker fleet
+  - `inference/`: ONNX Runtime + TensorRT inference and its server
+  - `models/`: one file per model, picked by name
+  - `training/`: retrain worker, trainer, replay buffers
+  - `analysis/`: Stockfish rescoring, validation, game review
+  - `lc0/`: lc0 teacher server and move mapping
+  - `experimentation/`: search controller data and training
+- `notes/XERCES.md`: how the engine works.
 - `notes/CHANGELOG.md`: brief notes on finished features. Entries are added once a
   feature is done developing and tuning, not on every change.
 - `notes/ROADMAP_SEARCH.md`, `notes/ROADMAP_MODEL.md`, `notes/ROADMAP_INFRA.md`: planned work.
@@ -37,7 +46,7 @@ hit rate, PUCT stats, per-scenario results.
   <img src="docs/images/retrain_loop.JPG" width="750">
 </p>
 
-Retraining runs as a subprocess between self-play rounds.
+Retraining runs in its own process; self-play pauses only while it trains.
 
 ## MCTS Move Analysis
 
@@ -45,7 +54,7 @@ Retraining runs as a subprocess between self-play rounds.
   <img src="docs/images/gameviewer.JPG" width="750">
 </p>
 
-Post-hoc analysis via `review.py::GameViewer`: visit counts, policy prior vs
+Post-hoc analysis via `analysis/review.py::GameViewer`: visit counts, policy prior vs
 search distribution, Q values, PUCT contributions, entropy, KL divergence,
 and Stockfish comparison.
 
@@ -69,7 +78,7 @@ Re-run Stockfish on any position during game review via `sf <depth>`.
 # Setup
 
     pip install -r requirements.txt
-    export PYTHONPATH=./src
+    pip install -e . --no-deps
 
 `pyfastchess` is a separate repo, built with `pip install -e .`.
 

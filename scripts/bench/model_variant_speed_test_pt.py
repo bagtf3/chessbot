@@ -21,8 +21,8 @@ import argparse
 import numpy as np
 import torch
 
-from chessbot.model import VARIANTS, PT_BUILDERS, HISTORY_K
-from chessbot.pretrain_data import XC0BPA_WIDTH
+from xerces.model import VARIANTS, PT_BUILDERS, HISTORY_K
+from xerces.pretrain_data import XC0BPA_WIDTH
 
 ATTACK_WIDTH = 12 * 64
 

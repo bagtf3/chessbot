@@ -5,9 +5,9 @@ import pickle
 import numpy as np
 import pandas as pd
 
-from chessbot import SP_DIR
-from chessbot.rescore import load_game_index
-from chessbot.rescore import ANALYZE_PKL
+from xerces import SP_DIR
+from xerces.rescore import load_game_index
+from xerces.rescore import ANALYZE_PKL
 
 
 CPL_MIN = 60

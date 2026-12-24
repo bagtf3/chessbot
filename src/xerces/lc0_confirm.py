@@ -20,8 +20,8 @@ import queue
 import threading
 import uuid
 
-from chessbot.lc0_replay import LC0_BRP_PLIES
-from chessbot.lc0_server import TEACHER, is_searchable
+from xerces.lc0_replay import LC0_BRP_PLIES
+from xerces.lc0_server import TEACHER, is_searchable
 
 
 class Lc0Confirmer(object):

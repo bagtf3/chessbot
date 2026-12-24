@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from chessbot import CUTECHESS_CLI_LOC, LC0_LOC, SF_LOC, ENDGAME_LOC
+from xerces import CUTECHESS_CLI_LOC, LC0_LOC, SF_LOC, ENDGAME_LOC
 
 CC_PATH = CUTECHESS_CLI_LOC
 SF_PATH = SF_LOC

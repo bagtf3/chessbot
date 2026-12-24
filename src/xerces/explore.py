@@ -12,7 +12,7 @@ import pandas as pd
 import yaml
 from scipy.stats import spearmanr
 
-from chessbot.utils import rnd
+from xerces.utils import rnd
 
 
 def weight_moving_avg(df, col, N, weight_col="total_plies"):

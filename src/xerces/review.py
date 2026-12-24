@@ -37,15 +37,15 @@ pd.set_option('display.width', None)
 pd.set_option('display.max_columns', None)
 import numpy as np
 
-from chessbot import SF_LOC, console
-from chessbot.engines import lc0_analyze
-from chessbot.game_utils import reconcile_game_boards
-from chessbot.layout import LineageLayout, read_pkl_zst
-from chessbot.utils import (
+from xerces import SF_LOC, console
+from xerces.engines import lc0_analyze
+from xerces.game_utils import reconcile_game_boards
+from xerces.layout import LineageLayout, read_pkl_zst
+from xerces.utils import (
     print_summary_from_stats, accumulate_game_stats,
     compact_count, compact_span, LOG_WIDTH, ema_step,
 )
-from chessbot.utils import (
+from xerces.utils import (
     score_cp_stm_pov, score_cp_white_pov, score_clipped, rnd, scalar_to_wdl,
     calc_entropy, kl_divergence, load_json, save_pickle_atomic,
 )

@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 from tabulate import tabulate
 
-from chessbot import SP_DIR
+from xerces import SP_DIR
 
 
 def say(msg):

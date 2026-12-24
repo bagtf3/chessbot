@@ -3,7 +3,7 @@ trajectory (both heads at every check-in, plus the fields a stop rule replay
 needs), then print the fire and gate tables on the trajectories the checkpoint
 never trained or validated on (its test split, plus anything it never saw).
 
-python -m chessbot.experimentation.predict_controller <checkpoint .pt> <collection> [...]
+python -m xerces.experimentation.predict_controller <checkpoint .pt> <collection> [...]
 """
 import argparse
 import json
@@ -11,9 +11,9 @@ import os
 
 import torch
 
-from chessbot.experimentation import train_controller
-from chessbot.experimentation.collector import COLLECTIONS_DIR
-from chessbot.experimentation.train_controller import (
+from xerces.experimentation import train_controller
+from xerces.experimentation.collector import COLLECTIONS_DIR
+from xerces.experimentation.train_controller import (
     VAL_BATCH, Controller, load_collection, load_metadata, predict, read_shard, report,
     save_predictions, trajectory_rows)
 

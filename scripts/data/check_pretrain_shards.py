@@ -20,8 +20,8 @@ from collections import Counter
 import numpy as np
 import pyfastchess as pf
 
-from chessbot import SF_LOC
-from chessbot.pretrain_data import META, PLANES_WIDTH, read_shard, shard_policy, x_to_fen
+from xerces import SF_LOC
+from xerces.pretrain_data import META, PLANES_WIDTH, read_shard, shard_policy, x_to_fen
 
 
 def check_shard(sh, stats, mates):

@@ -37,19 +37,19 @@ from pyfastchess import (
     NN_FEATURE_NAMES, MCTSForest, load_search_controller,
     raw_cache_bulk_insert_np)
 
-from chessbot import CTRL_MODEL, SF_LOC
-from chessbot.config import Config
-from chessbot.ctrl_data import (
+from xerces import CTRL_MODEL, SF_LOC
+from xerces.config import Config
+from xerces.ctrl_data import (
     EXPERT_RULE, SCHEMA_VERSION, XC0_EQUIV_RULE, Output, build_targets,
     expert_set, iter_shard, read_shard_ids, restricted_infos, shard_paths,
     xc0_equiv_set)
-from chessbot.effort_scale import bin_key
-from chessbot.experimentation.corpus import CORPUS_DIR
-from chessbot.experimentation.runner import (
+from xerces.effort_scale import bin_key
+from xerces.experimentation.corpus import CORPUS_DIR
+from xerces.experimentation.runner import (
     SfEval, Unpickler, is_equiv, position_boards, sf_eval_from_score,
     start_server)
-from chessbot.mcts_utils import PROVEN_STOPS, MCTSTree, micro_batch_for
-from chessbot.utils import compact_count, compact_span
+from xerces.mcts_utils import PROVEN_STOPS, MCTSTree, micro_batch_for
+from xerces.utils import compact_count, compact_span
 
 FEATURE_VERSION = CTRL_FEATURE_VERSION
 CONTINUATION_POLICY = "none"
@@ -592,7 +592,7 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
     waiting only on teacher labels have released their trees and do not,
     so the GPU stays fed while SF catches up. Records go straight to this
     worker's shards; the main process only gets their summaries."""
-    from chessbot.infer_server import make_remote_infer
+    from xerces.infer_server import make_remote_infer
     if cfg.ctrl_enable and CTRL_MODEL:
         load_search_controller(CTRL_MODEL)
     infer = make_remote_infer(remote)
@@ -959,7 +959,7 @@ def run_collection(path):
 
 
 if __name__ == "__main__":
-    from chessbot.experimentation import collector
+    from xerces.experimentation import collector
     code = 1
     try:
         collector.run_collection(sys.argv[1])

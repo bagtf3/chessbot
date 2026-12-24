@@ -18,9 +18,9 @@ import scipy.stats
 import torch
 import torch.nn.functional as F
 
-from chessbot import SP_DIR
-from chessbot.replay_buffer import POLICY_DIM
-from chessbot.train_pytorch import load_pt_model
+from xerces import SP_DIR
+from xerces.replay_buffer import POLICY_DIM
+from xerces.train_pytorch import load_pt_model
 
 BATCH = 256
 

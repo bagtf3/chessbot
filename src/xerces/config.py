@@ -1,4 +1,4 @@
-from chessbot import SP_DIR, MODEL_DIR
+from xerces import SP_DIR, MODEL_DIR
 from copy import deepcopy
 import os
 import yaml, json

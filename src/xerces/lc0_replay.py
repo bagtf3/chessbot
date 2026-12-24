@@ -9,7 +9,7 @@ import yaml
 
 from pyfastchess import Board as fastboard
 
-from chessbot.game_utils import STARTPOS_FEN, GameSpec, short_fen
+from xerces.game_utils import STARTPOS_FEN, GameSpec, short_fen
 
 LC0 = "[lc0_brp]"
 
@@ -25,7 +25,7 @@ LC0_BRP_PLIES = 3
 def lc0_config_yaml(cfg, yaml_file=None):
     """The lc0 yaml as a dict. A copy in the run dir (val_test forks) wins
     over the shared one."""
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     run_yaml = os.path.join(LineageLayout.from_config(cfg).root, "lc0_replay_config.yaml")
     if not yaml_file and os.path.exists(run_yaml):
         yaml_file = run_yaml

@@ -16,7 +16,7 @@ import uuid
 import numpy as np
 import zstandard
 
-from chessbot.config import MCH_K, MCH_P
+from xerces.config import MCH_K, MCH_P
 
 XC0BPA_WIDTH = 1349
 PLANES_WIDTH = 6 * 12 * 8

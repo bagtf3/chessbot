@@ -11,12 +11,12 @@ from pyfastchess import (
     raw_cache_bulk_insert_np, priors_cache_clear, priors_cache_stats, MCTSForest
 )
 
-from chessbot import CTRL_MODEL
+from xerces import CTRL_MODEL
 
-from chessbot.infer_ort_trt import make_ort_trt_infer
+from xerces.infer_ort_trt import make_ort_trt_infer
 
-from chessbot.mcts_utils import ChessGame, micro_batch_for
-from chessbot.utils import RateMeter, ema_step, next_model_epoch
+from xerces.mcts_utils import ChessGame, micro_batch_for
+from xerces.utils import RateMeter, ema_step, next_model_epoch
 
 # telemetry smoothing, counted in pushes rather than seconds. sims/move is
 # deliberately faster: it should visibly react to validation and hard probes.
@@ -190,7 +190,7 @@ class GameLooper(object):
                               else self.forest.get_all_leaf_rows)
 
         if self.remote is not None:
-            from chessbot.infer_server import make_remote_infer
+            from xerces.infer_server import make_remote_infer
             self.model, self.infer = None, make_remote_infer(self.remote)
 
         elif cfg.inference_backend == "ort_trt":
@@ -202,7 +202,7 @@ class GameLooper(object):
             )
 
         elif lc0:
-            from chessbot.lc0_utils import make_lc0_trt_session, make_lc0_infer
+            from xerces.lc0_utils import make_lc0_trt_session, make_lc0_infer
             lc0_model = cfg.lc0_distill_model_name or os.getenv('LC0_DISTILL_MODEL', '')
             lc0_cache = os.getenv('LC0_DISTILL_TRT_CACHE', '')
             if not lc0_model or not lc0_cache:
@@ -700,7 +700,7 @@ class GameLooper(object):
 
         record = {"header": {**mem_summary, **rest}, "plies": plies}
 
-        from chessbot.layout import LineageLayout
+        from xerces.layout import LineageLayout
         out_file = LineageLayout.from_config(cfg).raw_game_path(game.game_id)
         out_path = pathlib.Path(out_file)
         mem_summary['pkl_file'] = str(out_path)
@@ -905,7 +905,7 @@ def init_selfplay(config, queues, remote=None, lc0_link=None, sf_link=None):
 
     # infer the current epoch from eval_overall.csv using the same max+1 rule
     # the runner uses and stay in agreement with it.
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     looper.n_retrains = next_model_epoch(LineageLayout.from_config(config).eval_overall_csv)
 
     return looper

@@ -6,8 +6,8 @@ import os
 import numpy as np
 import pandas as pd
 
-from chessbot.replay_buffer import SEED_SOURCE, SF_SOURCE
-from chessbot.utils import policy_metric_means
+from xerces.replay_buffer import SEED_SOURCE, SF_SOURCE
+from xerces.utils import policy_metric_means
 
 EVAL_CSVS = {
     "overall": "eval_overall.csv",
@@ -63,7 +63,7 @@ def last_total_samples(csv_dir):
 
 def _mch_metrics_block(mch_pred, wdl_true, md_true):
     """MCH validation metrics matching scripts/train/pretrain_v2.py exactly."""
-    from chessbot.train_pytorch import mch_targets_and_weights
+    from xerces.train_pytorch import mch_targets_and_weights
 
     mch = np.asarray(mch_pred, dtype=np.float64).reshape(-1)
     md = np.asarray(md_true, dtype=np.int8).reshape(-1)

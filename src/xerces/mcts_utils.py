@@ -15,8 +15,8 @@ from pyfastchess import CTRL_CHECK_EVERY, LEAF_XC0BPA, terminal_value_white_pov
 
 from pyfastchess import SearchParams
 
-from chessbot import ENDGAME_LOC, EFFORT_SCALE_TABLE
-from chessbot.utils import rnd, proven_mate, blend_to_uniform
+from xerces import ENDGAME_LOC, EFFORT_SCALE_TABLE
+from xerces.utils import rnd, proven_mate, blend_to_uniform
 
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
@@ -189,7 +189,7 @@ class MCTSTree(fasttree):
         self.effort_d_edges = None
         self.effort_ply_edges = None
         if EFFORT_SCALE_TABLE and cfg.effort_alpha:
-            from chessbot.effort_scale import Q_EDGES, D_EDGES, PLY_EDGES, bin_key
+            from xerces.effort_scale import Q_EDGES, D_EDGES, PLY_EDGES, bin_key
             lut_data = json.load(open(EFFORT_SCALE_TABLE))
             self.effort_lut = lut_data.get(str(cfg.effort_alpha), {})
             edges = lut_data.get("edges", {})
@@ -336,7 +336,7 @@ class MCTSTree(fasttree):
     def effort_scale(self):
         if not self.effort_lut:
             return 1.0
-        from chessbot.effort_scale import bin_key
+        from xerces.effort_scale import bin_key
         key = bin_key(
             self.n_plies, self.saved_parent_q, self.saved_parent_pdraw,
             self.effort_q_edges, self.effort_d_edges, self.effort_ply_edges,

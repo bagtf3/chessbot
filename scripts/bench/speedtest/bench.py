@@ -20,11 +20,11 @@ from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 from pyfastchess import load_search_controller, search_controller_loaded
 from pyfastchess import priors_cache_clear, raw_cache_clear
 
-from chessbot import CTRL_MODEL
-from chessbot.config import Config
-from chessbot.mcts_utils import ChessGame, MCTSTree, micro_batch_for
+from xerces import CTRL_MODEL
+from xerces.config import Config
+from xerces.mcts_utils import ChessGame, MCTSTree, micro_batch_for
 
-from chessbot.game_utils import GameSpec
+from xerces.game_utils import GameSpec
 
 from . import paths
 from .fixtures import load_fixture_set
@@ -101,14 +101,14 @@ def make_pt_infer(model):
 
 def build_real_infer(cfg):
     if cfg.inference_backend == "ort_trt":
-        from chessbot.infer_ort_trt import make_ort_trt_infer, selfplay_trt_paths
+        from xerces.infer_ort_trt import make_ort_trt_infer, selfplay_trt_paths
         trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
         _, infer = make_ort_trt_infer(
             onnx_path, model_name, trt_dir, cfg.macro_batch)
     elif cfg.inference_backend == "pt_eager":
         # benchmark baseline only, not a selfplay backend
-        from chessbot.layout import LineageLayout
-        from chessbot.train_pytorch import load_pt_model
+        from xerces.layout import LineageLayout
+        from xerces.train_pytorch import load_pt_model
         model, _arch = load_pt_model(LineageLayout.from_config(cfg).player_model)
         infer = make_pt_infer(model)
     else:

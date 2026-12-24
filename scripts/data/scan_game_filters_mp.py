@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pqf
 
-from chessbot import SP_DIR
+from xerces import SP_DIR
 
 OUT_DIR_DEFAULT = r"D:\Data\chessbot_data\training_data\pretrain_filter_lists"
 COLLAR_CP, COLLAR_N, COLLAR_REV = 350, 7, 3

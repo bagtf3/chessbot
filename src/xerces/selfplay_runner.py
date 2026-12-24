@@ -21,33 +21,33 @@ import time
 import traceback
 from collections import deque
 
-from chessbot import PX_DIR, SP_DIR, console
-from chessbot.config import Config
-from chessbot.infer_ort_trt import prepare_trt, selfplay_trt_paths
-from chessbot.game_utils import GameGenerator
-from chessbot.infer_server import server_main
-from chessbot.layout import LineageLayout
-from chessbot.looper import child_looper
+from xerces import PX_DIR, SP_DIR, console
+from xerces.config import Config
+from xerces.infer_ort_trt import prepare_trt, selfplay_trt_paths
+from xerces.game_utils import GameGenerator
+from xerces.infer_server import server_main
+from xerces.layout import LineageLayout
+from xerces.looper import child_looper
 
-from chessbot.lc0_confirm import Lc0Confirmer
-from chessbot.lc0_replay import create_lc0_replay_config
-from chessbot.lc0_server import lc0_mode_configs, lc0_server_main
-from chessbot.request_router import RequestRouter
+from xerces.lc0_confirm import Lc0Confirmer
+from xerces.lc0_replay import create_lc0_replay_config
+from xerces.lc0_server import lc0_mode_configs, lc0_server_main
+from xerces.request_router import RequestRouter
 
-from chessbot.rescore import Rescorer
-from chessbot.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
-from chessbot.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
-from chessbot.review import RecordKeeper
-from chessbot.utils import (
+from xerces.rescore import Rescorer
+from xerces.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
+from xerces.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
+from xerces.review import RecordKeeper
+from xerces.utils import (
     format_time, make_jsonable, next_model_epoch, SCORE_EMA_START,
 )
 
-from chessbot.validation import (
+from xerces.validation import (
     build_validation_summary_from_rows, create_validation_config,
     find_last_history_entry_for_run, print_validation_info
 )
 
-import chessbot.replay_buffer as rb
+import xerces.replay_buffer as rb
 
 GAME_QUEUE_MIN = 36
 GAME_QUEUE_TARGET = GAME_QUEUE_MIN * 2

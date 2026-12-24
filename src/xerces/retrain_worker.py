@@ -33,13 +33,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from chessbot.config import Config
-from chessbot.eval_metrics import (
+from xerces.config import Config
+from xerces.eval_metrics import (
     MCH_W, POLICY_W, VALUE_W, _combine_slices, _metrics_block,
     last_total_samples, report_validation,
 )
-from chessbot.infer_server import make_remote_infer
-from chessbot.replay_buffer import (
+from xerces.infer_server import make_remote_infer
+from xerces.replay_buffer import (
     D_SAMPLE_PER_BUFFER, HISTORIC_VAL_DRAW_SHARDS, RETRAIN_HOLDOUT_SHARDS,
     RETRAIN_LAST_CHANCE_SHARDS, RETRAIN_PRIMARY_SHARDS, RETRAIN_REPLAY_SHARDS,
     SF_SOURCE, VAL_LC0_MIN, VAL_SF_MIN, VAL_XC0_MIN,
@@ -48,7 +48,7 @@ from chessbot.replay_buffer import (
     sample_holdout_primary, sample_retrain_primary, stack_policies,
     write_shard_as,
 )
-from chessbot.utils import policy_metric_rows
+from xerces.utils import policy_metric_rows
 
 # above the runner's RETRAIN_RELEASE_TIMEOUT_S so main's go normally wins
 GO_TIMEOUT_S = 120.0
@@ -143,7 +143,7 @@ def predictor(slots, cfg, model_path):
     outputs for a shard, or running model_path in PyTorch when there are none
     (or once the server fails). waits["server"] totals the seconds spent
     blocked on the server."""
-    from chessbot.train_pytorch import load_pt_model, start_pass
+    from xerces.train_pytorch import load_pt_model, start_pass
     local = None
     backend = ["server" if slots else "pytorch"]
     waits = {"server": 0.0}
@@ -392,8 +392,8 @@ def run_retrain_worker(run_dir, msg_q, result_q, epoch, remote=None):
 def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     t_worker_start = time.monotonic()
     import torch
-    from chessbot.layout import LineageLayout
-    from chessbot.train_pytorch import loss_summary_from_preds, retrain_pt
+    from xerces.layout import LineageLayout
+    from xerces.train_pytorch import loss_summary_from_preds, retrain_pt
 
     layout = LineageLayout(run_dir)
     cfg = Config.from_yaml(layout.config_yaml)

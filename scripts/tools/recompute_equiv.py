@@ -12,8 +12,8 @@ import sys
 
 import pandas as pd
 
-from chessbot import SP_DIR
-from chessbot.config import Config
+from xerces import SP_DIR
+from xerces.config import Config
 
 FRAMES = ("df_all.parquet", "df_means.parquet")
 MISSED_MATE_CAP = 100

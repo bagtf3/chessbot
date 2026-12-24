@@ -61,7 +61,7 @@ plies (`lc0_confirm.py`). Search settings come from the yaml at
 setting it leaves out is taken from the run's `config.yaml`.
 
 ## Retrain Cycle
-Code: `src/chessbot/retrain_worker.py`; launch and polling in
+Code: `src/xerces/retrain_worker.py`; launch and polling in
 `selfplay_runner.py`. The worker is spawned fresh each cycle to reclaim VRAM.
 
 1. Launch: `primary_buffer` holds `PRIMARY_TRIGGER_SHARDS` shards.

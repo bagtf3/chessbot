@@ -6,9 +6,9 @@ import pickle
 from pprint import pprint
 import chess
 import chess.engine
-from chessbot import SF_LOC
-from chessbot.utils import rnd, format_time
-from chessbot.review import load_json, load_game_index, analyze_with_sf_core
+from xerces import SF_LOC
+from xerces.utils import rnd, format_time
+from xerces.review import load_json, load_game_index, analyze_with_sf_core
 
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED

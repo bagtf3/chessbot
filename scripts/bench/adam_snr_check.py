@@ -61,7 +61,7 @@ def main():
     sd = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
     arch = args.arch or (ckpt.get("arch", "?") if isinstance(ckpt, dict) else "?")
 
-    from chessbot.model import VARIANTS, PT_BUILDERS
+    from xerces.model import VARIANTS, PT_BUILDERS
     cfg = VARIANTS[arch]
     model = PT_BUILDERS[arch](cfg)
     model.load_state_dict(sd)

@@ -8,10 +8,10 @@ import pytest
 import pyfastchess
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 
-from chessbot import CTRL_MODEL
-from chessbot.config import Config
-from chessbot.experimentation import collector as C
-from chessbot.experimentation.runner import SfEval
+from xerces import CTRL_MODEL
+from xerces.config import Config
+from xerces.experimentation import collector as C
+from xerces.experimentation.runner import SfEval
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 MATE_IN_ONE = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"

@@ -12,7 +12,7 @@ Writes <checkpoint stem>.ctrl/ next to the checkpoint:
 The export checks itself: init + step through onnxruntime must match the
 PyTorch full causal forward on PARITY_TRAJ test trajectories.
 
-python -m chessbot.experimentation.export_controller <checkpoint.pt>
+python -m xerces.experimentation.export_controller <checkpoint.pt>
 """
 import argparse
 import json
@@ -23,8 +23,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from chessbot.experimentation import train_controller as T
-from chessbot.experimentation.collector import COLLECTIONS_DIR
+from xerces.experimentation import train_controller as T
+from xerces.experimentation.collector import COLLECTIONS_DIR
 
 OPSET = 17
 CHECK_EVERY = 100

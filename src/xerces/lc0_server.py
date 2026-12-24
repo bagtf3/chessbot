@@ -22,11 +22,11 @@ from queue import Empty
 
 from pyfastchess import Board as fastboard
 
-from chessbot.game_utils import GameSpec
-from chessbot.lc0_replay import (VS_LEELA_SECTION, create_lc0_replay_config,
+from xerces.game_utils import GameSpec
+from xerces.lc0_replay import (VS_LEELA_SECTION, create_lc0_replay_config,
                                  lc0_config_yaml)
-from chessbot.looper import GameLooper
-from chessbot.mcts_utils import ChessGame
+from xerces.looper import GameLooper
+from xerces.mcts_utils import ChessGame
 
 LC0_SCENARIO = "lc0_position"
 TEACHER, VS_LEELA = "teacher", VS_LEELA_SECTION

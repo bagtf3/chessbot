@@ -12,7 +12,7 @@ import chess.engine
 
 from pyfastchess import Board as fastboard
 
-from chessbot import SF_LOC
+from xerces import SF_LOC
 
 from collections import deque, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed

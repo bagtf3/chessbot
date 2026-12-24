@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from chessbot.layout import LineageLayout
+from xerces.layout import LineageLayout
 
 VALIDATION_CONFIG_FILENAME = "validation_config.yaml"
 HISTORY_FILENAME = "validation_history.jsonl"
@@ -249,7 +249,7 @@ def build_validation_summary_from_rows(recent, cfg, model_epoch=None):
     print(f"[sf results] sf_elo {sf_elo}  model_elo {model_elo:.1f}  bumped {bumped}")
 
     # append to JSONL history (this will create the file if needed)
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     append_validation_summary(LineageLayout.from_config(cfg).root, summary)
     return summary
 

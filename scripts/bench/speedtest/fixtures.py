@@ -7,9 +7,9 @@ import random
 
 from pyfastchess import Board as fastboard
 
-from chessbot import SP_DIR
-from chessbot.config import Config
-from chessbot.game_utils import GameGenerator
+from xerces import SP_DIR
+from xerces.config import Config
+from xerces.game_utils import GameGenerator
 
 from . import paths
 

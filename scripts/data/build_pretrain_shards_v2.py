@@ -28,13 +28,13 @@ from collections import Counter, deque
 
 import numpy as np
 
-from chessbot import SF_LOC, SP_DIR
-from chessbot.pretrain_data import XC0BPA_WIDTH, new_shard_path, write_shard
-from chessbot.rescore import (
+from xerces import SF_LOC, SP_DIR
+from xerces.pretrain_data import XC0BPA_WIDTH, new_shard_path, write_shard
+from xerces.rescore import (
     SF_POLICY_W_OTHER, SF_POLICY_W_WON, blend_wdl_stm, blunder_cut_outcomes,
     deviation_outcomes, sf_move_target, stm_to_white_wdl,
 )
-from chessbot.utils import cp_to_value_tanh, expected_score_loss, scalar_to_wdl
+from xerces.utils import cp_to_value_tanh, expected_score_loss, scalar_to_wdl
 
 TD = r"D:\Data\chessbot_data\training_data"
 OUT_DIR = os.path.join(TD, "pretrain_shards")
@@ -757,7 +757,7 @@ def teacher_cache():
 def teacher_main(req_q, reply_q, stop_ev):
     """Batches worker requests (lc0 planes + legal indices) through bt4 and
     replies with (meta, idx, policy over the legal moves, WDL)."""
-    from chessbot.lc0_utils import make_lc0_infer, make_lc0_trt_session
+    from xerces.lc0_utils import make_lc0_infer, make_lc0_trt_session
     sess = make_lc0_trt_session(os.path.join(TEACHER_TRT_CACHE, f"{TEACHER_MODEL}.onnx"),
                                 TEACHER_MODEL, TEACHER_TRT_CACHE, TEACHER_BATCH, 512)
     infer = make_lc0_infer(sess)

@@ -17,23 +17,23 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 
 ## Project Identity
 - Engine name: **Xerces**
-- Python package: `chessbot` (src layout: `src/chessbot/`)
+- Python package: `xerces` (src layout: `src/xerces/`)
 - Entry point: `scripts/run_selfplay.py <run_tag>`
 - Run configs live at: `D:\Data\chessbot_data\selfplay_runs\<run_tag>\config.yaml`
 - Active run tag: check the current run dir under `selfplay_dir` — don't assume; this drifts
 
 ## Key Files
-- `src/chessbot/mcts_utils.py` — `MCTSTree` (wraps C++) and `ChessGame`
-- `src/chessbot/looper.py` — `GameLooper`, batched inference
-- `src/chessbot/rescore.py` — post-hoc SF analysis, training data prep, rescoring
-- `src/chessbot/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
-- `src/chessbot/config.py` — `Config` class (yaml/json/dict loadable)
-- `src/chessbot/model.py` — all model architectures
-- `src/chessbot/utils.py` — `GameGenerator`, scoring utils, SF helpers
+- `src/xerces/mcts_utils.py` — `MCTSTree` (wraps C++) and `ChessGame`
+- `src/xerces/looper.py` — `GameLooper`, batched inference
+- `src/xerces/rescore.py` — post-hoc SF analysis, training data prep, rescoring
+- `src/xerces/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
+- `src/xerces/config.py` — `Config` class (yaml/json/dict loadable)
+- `src/xerces/model.py` — all model architectures
+- `src/xerces/utils.py` — `GameGenerator`, scoring utils, SF helpers
 - `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
-- `src/chessbot/retrain_worker.py` — retrain process (spawned per cycle)
-- `src/chessbot/selfplay_runner.py` — worker fleet, retrain launch/poll
-- `src/chessbot/replay_buffer.py` — shard buffers and draw constants
+- `src/xerces/retrain_worker.py` — retrain process (spawned per cycle)
+- `src/xerces/selfplay_runner.py` — worker fleet, retrain launch/poll
+- `src/xerces/replay_buffer.py` — shard buffers and draw constants
 
 ## How It Works
 Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and

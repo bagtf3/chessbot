@@ -3,7 +3,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from chessbot import SP_DIR
+from xerces import SP_DIR
 
 CHESSBOT_DATA_DIR = Path(SP_DIR).resolve().parent
 SPEED_TESTING_DIR = CHESSBOT_DATA_DIR / "speed_testing"

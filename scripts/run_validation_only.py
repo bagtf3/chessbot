@@ -17,14 +17,14 @@ import queue
 import sys
 import time
 
-from chessbot.game_utils import GameGenerator
-from chessbot.rescore import Rescorer
-from chessbot.sf_server import SFServer
-from chessbot.review import RecordKeeper
-from chessbot.looper import child_looper
-from chessbot.selfplay_runner import drain_queue, parse_paths
-from chessbot.utils import make_jsonable
-from chessbot.validation import (
+from xerces.game_utils import GameGenerator
+from xerces.rescore import Rescorer
+from xerces.sf_server import SFServer
+from xerces.review import RecordKeeper
+from xerces.looper import child_looper
+from xerces.selfplay_runner import drain_queue, parse_paths
+from xerces.utils import make_jsonable
+from xerces.validation import (
     build_validation_summary_from_rows, create_validation_config,
     print_validation_info,
 )

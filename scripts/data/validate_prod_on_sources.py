@@ -20,9 +20,9 @@ import numpy as np
 import scipy.stats
 import torch
 
-from chessbot import SP_DIR
-from chessbot.replay_buffer import POLICY_DIM
-from chessbot.train_pytorch import load_pt_model
+from xerces import SP_DIR
+from xerces.replay_buffer import POLICY_DIM
+from xerces.train_pytorch import load_pt_model
 
 TD    = r"D:\Data\chessbot_data\training_data"
 BATCH = 256

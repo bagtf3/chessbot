@@ -25,8 +25,8 @@ import time
 
 import numpy as np
 
-from chessbot import SP_DIR
-from chessbot.replay_buffer import (
+from xerces import SP_DIR
+from xerces.replay_buffer import (
     SHARD_SIZE, new_shard_path, sparsify_policy, write_pkl_gz_shard,
 )
 
@@ -265,8 +265,8 @@ def worker(run_tag, lc0_mp_q, stats_q, review_rate, prior_clip_override,
     """Migrates all game logs for one run_tag. Writes lean pkl.gz to
     game_logs_tmp and forwards lc0 bundles to lc0_mp_q."""
     import pyfastchess as pf
-    from chessbot.game_utils import reconcile_game_boards, STARTPOS_FEN
-    from chessbot.rescore import blend_wdl, z_to_wdl
+    from xerces.game_utils import reconcile_game_boards, STARTPOS_FEN
+    from xerces.rescore import blend_wdl, z_to_wdl
 
     SL_IDX = np.nonzero(pf.build_sometimes_legal_mask().astype(bool))[0]
     N_1858 = len(SL_IDX)
@@ -413,7 +413,7 @@ def migrate_game_worker(log, is_review, sf_index, lc0_mp_q,
                         pf, reconcile_game_boards, blend_wdl, z_to_wdl,
                         N_1858):
     """Returns (record, n_lc0_enqueued)."""
-    from chessbot.game_utils import STARTPOS_FEN
+    from xerces.game_utils import STARTPOS_FEN
     n_lc0_enqueued = 0
     history_K = log.get('history_K', 6)
     moves = log.get('moves_played', [])
@@ -529,7 +529,7 @@ def migrate_game_worker(log, is_review, sf_index, lc0_mp_q,
             sf_disagree = sel == 'stockfish' and 'cpl' not in entry
             high_cpl = cpl is not None and cpl > lc0_distill_cpl
             if sf_disagree or high_cpl:
-                from chessbot.lc0_utils import lc0_table_index
+                from xerces.lc0_utils import lc0_table_index
                 from xerces_training.uci_to_idx import uci_to_idx as UCI_TO_IDX
                 lc0_feats  = board.lc0_features()
                 legal_ucis = board.legal_moves()
@@ -589,7 +589,7 @@ def main():
             raise RuntimeError(
                 "lc0 requires LC0_DISTILL_MODEL and LC0_DISTILL_TRT_CACHE env vars"
             )
-        from chessbot.lc0_utils import make_lc0_trt_session, make_lc0_infer
+        from xerces.lc0_utils import make_lc0_trt_session, make_lc0_infer
         lc0_onnx = os.path.join(lc0_cache, f'{lc0_model}.onnx')
         sess = make_lc0_trt_session(lc0_onnx, lc0_model, lc0_cache, args.batch, args.batch * 2)
         infer_fn = make_lc0_infer(sess)

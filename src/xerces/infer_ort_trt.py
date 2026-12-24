@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from chessbot.pretrain_data import XC0BPA_WIDTH
+from xerces.pretrain_data import XC0BPA_WIDTH
 
 
 ENC_DTYPE = "uint8"
@@ -94,7 +94,7 @@ def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs):
 
 def selfplay_trt_paths(cfg):
     """Derive (trt_dir, model_name, onnx_path) for the selfplay TRT cache."""
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     layout = LineageLayout.from_config(cfg)
     trt_dir = cfg.trt_cache or layout.trt_cache_dir
     model_name = cfg.trt_model_name or f'{cfg.run_tag}_selfplay'
@@ -105,7 +105,7 @@ def selfplay_trt_paths(cfg):
 def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch):
     """Export src_path to ONNX and compile its TRT engine. Deletes stale
     .engine files but preserves .profile and .timing for fast recompile."""
-    from chessbot.train_pytorch import export_ts_to_onnx
+    from xerces.train_pytorch import export_ts_to_onnx
 
     print(f'[trt] exporting {os.path.basename(src_path)} -> '
           f'{os.path.basename(onnx_path)}', flush=True)
@@ -154,7 +154,7 @@ def prepare_trt(cfg, trt_dir, model_name):
     """
     import multiprocessing as mp
 
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     src_model = LineageLayout.from_config(cfg).player_model
     os.makedirs(trt_dir, exist_ok=True)
     onnx_path = os.path.join(trt_dir, f'{model_name}.onnx')
@@ -188,8 +188,8 @@ def recompile_selfplay_trt(cfg):
     after training so workers pick up the new weights on unpause.
     Returns elapsed seconds.
     """
-    from chessbot.layout import LineageLayout
-    from chessbot.train_pytorch import export_ts_to_onnx
+    from xerces.layout import LineageLayout
+    from xerces.train_pytorch import export_ts_to_onnx
 
     trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
     os.makedirs(trt_dir, exist_ok=True)

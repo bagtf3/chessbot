@@ -34,11 +34,11 @@ import torch
 import torch.nn.functional as F
 from torch.amp import GradScaler, autocast
 
-from chessbot.model import PT_BUILDERS, VARIANTS
-from chessbot.config import MCH_K, MCH_P
-from chessbot.replay_buffer import SHARD_SIZE
-from chessbot.utils import compact_count
-from chessbot.pretrain_data import (
+from xerces.model import PT_BUILDERS, VARIANTS
+from xerces.config import MCH_K, MCH_P
+from xerces.replay_buffer import SHARD_SIZE
+from xerces.utils import compact_count
+from xerces.pretrain_data import (
     SHARD_SUFFIX, XC0BPA_WIDTH, mch_target, new_shard_path, read_shard,
     write_shard,
 )
@@ -371,7 +371,7 @@ def make_opt(model, lr):
 def make_muon_opts(model, lr, muon_lr_mult=1.0, ns_steps=5):
     """Hybrid optimizer: Fast batched Muon on hidden 2D/4D trunk matrices,
     fused AdamW on stem, positional embeddings, output heads, and 1D/0D params."""
-    from chessbot.muon import Muon, split_muon_params
+    from xerces.muon import Muon, split_muon_params
     muon_params, adam_decay, adam_no_decay = split_muon_params(model)
     adam_opt = torch.optim.AdamW(
         [{"params": adam_decay, "weight_decay": WEIGHT_DECAY},
@@ -845,7 +845,7 @@ def save_lineage_models(paths, swa_model, opt, name, trainer_model=None, muon_op
 def seed_selfplay_buffers(paths, val_pool, train_pool, val_budget):
     """historic_val (HISTORIC_VAL_SEED_SHARDS val), live (30 val = 75%),
     primary (remaining val + no-swap- train to 280), replay (288), last_chance (288)."""
-    from chessbot.replay_buffer import (
+    from xerces.replay_buffer import (
         HISTORIC_VAL_SEED_SHARDS, LAST_CHANCE_SEED_SHARDS, LIVE_BUFFER_SIZE,
         NO_SWAP_SHARD_PREFIX, PRIMARY_SEED_SHARDS, REPLAY_SEED_SHARDS,
     )
@@ -897,7 +897,7 @@ def main():
     faulthandler.enable()   # native crashes print every thread's stack
     from dotenv import load_dotenv
     load_dotenv()
-    from chessbot import SP_DIR
+    from xerces import SP_DIR
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--lineage", required=True,

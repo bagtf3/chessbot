@@ -5,9 +5,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from chessbot.layout import LineageLayout
-from chessbot.pretrain_data import XC0BPA_WIDTH
-from chessbot.replay_buffer import POLICY_DIM, stack_policies
+from xerces.layout import LineageLayout
+from xerces.pretrain_data import XC0BPA_WIDTH
+from xerces.replay_buffer import POLICY_DIM, stack_policies
 
 
 def enforce_pytorch_gpu_or_die(max_tries=5, sleep_s=1.0):
@@ -308,7 +308,7 @@ def load_pt_model(path, log_params=False):
         if os.path.exists(pt_path):
             meta = torch.load(pt_path, map_location="cpu")
             if isinstance(meta, dict) and "model" in meta:
-                from chessbot.model import PT_BUILDERS, VARIANTS
+                from xerces.model import PT_BUILDERS, VARIANTS
                 arch = meta.get("arch", FALLBACK_ARCH)
                 model = PT_BUILDERS[arch](VARIANTS[arch], log_params=log_params)
                 model.load_state_dict(meta["model"], strict=False)
@@ -316,7 +316,7 @@ def load_pt_model(path, log_params=False):
                 return model, arch
         # fallback: ScriptModule (inference only, no backprop)
         return torch.jit.load(path, map_location="cpu"), None
-    from chessbot.model import PT_BUILDERS, VARIANTS
+    from xerces.model import PT_BUILDERS, VARIANTS
     obj = torch.load(path, map_location="cpu")
     if isinstance(obj, dict) and "model" in obj:
         state_dict = obj["model"]
@@ -377,12 +377,12 @@ def save_pt_model(model, path, arch=None, opt=None, trace=True, quiet=False):
 
 
 def pt_opt_state_path(model_path: str, run_dir: str) -> str:
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     return LineageLayout(run_dir).player_opt
 
 
 def pt_scaler_state_path(model_path: str, run_dir: str) -> str:
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     return os.path.join(LineageLayout(run_dir).models_dir, "player_scaler.pt")
 
 
@@ -543,7 +543,7 @@ def write_csv_row(cfg, name, row):
     """Append row into <lineage>/csv/<name>; columns the file lacks are added
     to its header, older rows left blank in them."""
     import csv
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     csv_dir = LineageLayout.from_config(cfg).csv_dir
     os.makedirs(csv_dir, exist_ok=True)
     path = os.path.join(csv_dir, name)
@@ -583,7 +583,7 @@ def mch_targets_and_weights(wdl, md):
     """Mate-distance labels (fullmoves, STM-POV, 0 = none) + WDL ->
     (mch_t float32[N] in (-1, 1), mch_w float32[N] with mean 1.0), matching
     scripts/train/pretrain_v2.py exactly."""
-    from chessbot.pretrain_data import mch_target
+    from xerces.pretrain_data import mch_target
     md_arr = np.asarray(md, dtype=np.int8)
     mch_t = mch_target(md_arr).astype(np.float32)
     q = np.abs(np.asarray(wdl, dtype=np.float32)[:, 0]
@@ -956,7 +956,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     10-epoch macro-epoch (pos == 10), snaps trainer.pt <- swa_player so the
     next cycle launches from the validated floor."""
     import copy
-    from chessbot.layout import LineageLayout
+    from xerces.layout import LineageLayout
     if timings is None:
         timings = {}
     tag = f"[retrain{(' ' + label) if label else ''}]"
@@ -1025,7 +1025,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     ns_steps = int(getattr(cfg, "retrain_muon_ns_steps", 5))
     muon_opt = None
     if use_muon:
-        from chessbot.muon import Muon, split_muon_params
+        from xerces.muon import Muon, split_muon_params
         trunk_2d, adam_2d, adam_1d = split_muon_params(model)
         opt = torch.optim.AdamW(
             [{"params": adam_2d, "weight_decay": cur_wd},
@@ -1375,7 +1375,7 @@ def export_ts_to_onnx(ts_path, onnx_path):
     """
     import onnx
     from onnx import shape_inference as onnx_si
-    from chessbot.model import PT_BUILDERS, VARIANTS
+    from xerces.model import PT_BUILDERS, VARIANTS
 
     pt_path = companion_pt(ts_path)
     ckpt = torch.load(pt_path, map_location='cuda')

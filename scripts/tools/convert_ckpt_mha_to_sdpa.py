@@ -22,7 +22,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from chessbot.model import VARIANTS, PT_BUILDERS
+from xerces.model import VARIANTS, PT_BUILDERS
 
 PT_ADAM_BETA2   = 0.95
 PT_WEIGHT_DECAY = 0.008

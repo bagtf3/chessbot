@@ -3,7 +3,7 @@ to the trajectories of one or more collections (DEFAULT_COLLECTIONS when none
 are named). Val and test are drawn at startup from whole held-out shards;
 training streams the rest through an async shuffle pool.
 
-python -m chessbot.experimentation.train_controller [collection dir or name ...]
+python -m xerces.experimentation.train_controller [collection dir or name ...]
 """
 import argparse
 import atexit
@@ -23,11 +23,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from chessbot.experimentation.collector import (
+from xerces.experimentation.collector import (
     BOARD_FEATURE_NAMES, CHECK_IN_FEATURE_NAMES, COLLECTIONS_DIR, FEATURE_VERSION,
     NN_FEATURE_NAMES, SCHEMA_VERSION, iter_records, iter_shard, shard_paths)
-from chessbot.experimentation.runner import sf_value
-from chessbot.utils import compact_count
+from xerces.experimentation.runner import sf_value
+from xerces.utils import compact_count
 
 WIDTH = 128
 CONTEXT_DIM, CHECKIN_DIM = 48, 64

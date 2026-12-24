@@ -6,9 +6,9 @@ import pytest
 import pyfastchess
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 
-from chessbot.config import Config
-from chessbot.game_utils import GameSpec
-from chessbot.mcts_utils import ChessGame
+from xerces.config import Config
+from xerces.game_utils import GameSpec
+from xerces.mcts_utils import ChessGame
 
 MID = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5"
 # white's only legal move is Kxb2

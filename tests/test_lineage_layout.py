@@ -12,14 +12,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import chessbot.rescore as rescore_mod
-from chessbot.config import Config
-from chessbot.eval_metrics import last_total_samples, report_validation
-from chessbot.layout import LineageLayout, read_pkl_zst, run_for_epoch, write_pkl_zst
-from chessbot.rescore import Rescorer
-from chessbot.review import GameViewer, load_game_index
-from chessbot.utils import next_model_epoch
-from chessbot.validation import (
+import xerces.rescore as rescore_mod
+from xerces.config import Config
+from xerces.eval_metrics import last_total_samples, report_validation
+from xerces.layout import LineageLayout, read_pkl_zst, run_for_epoch, write_pkl_zst
+from xerces.rescore import Rescorer
+from xerces.review import GameViewer, load_game_index
+from xerces.utils import next_model_epoch
+from xerces.validation import (
     append_validation_summary,
     find_last_history_entry_for_run,
 )
@@ -342,7 +342,7 @@ def test_load_opt_state_pretrain_two_group_and_flat(tmp_path):
     """Both pretrain_v2's 2-group AdamW state_dict and retrain_pt's 1-group
     flat_opt_state load into a 2-group AdamW without clobbering hyperparams."""
     import torch
-    from chessbot.train_pytorch import decay_groups, flat_opt_state, load_opt_state
+    from xerces.train_pytorch import decay_groups, flat_opt_state, load_opt_state
 
     torch.manual_seed(0)
     src_model = torch.nn.Sequential(
@@ -401,8 +401,8 @@ def test_muon_and_adamw_opt_state_roundtrip_cpu():
     cleanly through load_opt_state and muon_opt.load_state_dict without clobbering
     lr, weight_decay, or ns_steps."""
     import torch
-    from chessbot.muon import Muon, split_muon_params
-    from chessbot.train_pytorch import load_opt_state
+    from xerces.muon import Muon, split_muon_params
+    from xerces.train_pytorch import load_opt_state
 
     class TinyTrunkModel(torch.nn.Module):
         def __init__(self):
@@ -462,9 +462,9 @@ def test_muon_and_adamw_opt_state_roundtrip_cpu():
 
 def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
     import pyfastchess
-    from chessbot.infer_ort_trt import ENC_DTYPE, enc_dummy
-    from chessbot.mcts_utils import MCTSTree
-    from chessbot.opening_counts import OpeningCounts
+    from xerces.infer_ort_trt import ENC_DTYPE, enc_dummy
+    from xerces.mcts_utils import MCTSTree
+    from xerces.opening_counts import OpeningCounts
 
     assert ENC_DTYPE == "uint8"
     dum = enc_dummy(32)
@@ -489,8 +489,8 @@ def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
 
 
 def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
-    from chessbot.pretrain_data import read_shard as read_raw_zst, write_shard as write_raw_zst
-    from chessbot.replay_buffer import (
+    from xerces.pretrain_data import read_shard as read_raw_zst, write_shard as write_raw_zst
+    from xerces.replay_buffer import (
         LiveBuffer,
         SEED_SOURCE,
         list_shard_files,
@@ -499,7 +499,7 @@ def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
         sparsify_policy,
         sync_live_buffer,
     )
-    from chessbot.rescore import ply_md
+    from xerces.rescore import ply_md
 
     # ply_md merges SF + xc0 mate distances (shorter proof wins, clamps to int8)
     assert ply_md({}) == 0
@@ -552,7 +552,7 @@ def test_v2_columnar_shards_live_buffer_and_ply_md(tmp_path):
 
 
 def test_holdout_primary_skips_no_swap_and_retrain_csv_dir(tmp_path):
-    from chessbot.replay_buffer import (
+    from xerces.replay_buffer import (
         NO_SWAP_SHARD_PREFIX,
         list_shard_files,
         new_shard_path,
@@ -560,7 +560,7 @@ def test_holdout_primary_skips_no_swap_and_retrain_csv_dir(tmp_path):
         sparsify_policy,
         write_v2_shard,
     )
-    from chessbot.train_pytorch import write_csv_row
+    from xerces.train_pytorch import write_csv_row
 
     cfg, layout = _make_cfg(tmp_path)
     x = np.zeros(1349, dtype=np.uint8)
@@ -589,9 +589,9 @@ def test_holdout_primary_skips_no_swap_and_retrain_csv_dir(tmp_path):
 
 def test_three_head_start_pass_and_eval_set_losses_cpu():
     import torch
-    from chessbot.replay_buffer import sparsify_policy
-    from chessbot.retrain_worker import records_to_arrays
-    from chessbot.train_pytorch import (
+    from xerces.replay_buffer import sparsify_policy
+    from xerces.retrain_worker import records_to_arrays
+    from xerces.train_pytorch import (
         eval_set_losses,
         prep_eval_set,
         start_pass,
@@ -642,7 +642,7 @@ def test_three_head_start_pass_and_eval_set_losses_cpu():
 
 
 def test_pretrain_val_files_reads_existing_only(tmp_path):
-    from chessbot.replay_buffer import (
+    from xerces.replay_buffer import (
         pretrain_val_files,
         sparsify_policy,
         write_v2_shard,
@@ -673,13 +673,13 @@ def test_pretrain_val_files_reads_existing_only(tmp_path):
 
 
 def test_flat_swa_and_three_buffer_rotation(tmp_path):
-    from chessbot.replay_buffer import (
+    from xerces.replay_buffer import (
         discard_files,
         list_shard_files,
         rotate_to_last_chance,
         rotate_to_replay,
     )
-    from chessbot.train_pytorch import RETRAIN_SWA_EVERY, RETRAIN_SWA_SPAN
+    from xerces.train_pytorch import RETRAIN_SWA_EVERY, RETRAIN_SWA_SPAN
 
     assert RETRAIN_SWA_EVERY == 40_960
     assert RETRAIN_SWA_SPAN == 50
@@ -704,8 +704,8 @@ def test_flat_swa_and_three_buffer_rotation(tmp_path):
 
 def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
     import torch
-    from chessbot.muon import Muon
-    from chessbot.train_pytorch import (
+    from xerces.muon import Muon
+    from xerces.train_pytorch import (
         load_wd_state,
         measure_trunk_act_max,
         save_wd_state,
@@ -766,8 +766,8 @@ def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
 
 
 def test_per_run_analysis_parquet_staging_and_loader(tmp_path):
-    from chessbot.rescore import combine_analysis_staging, save_analysis_chunk_simple
-    from chessbot.review import load_analysis_df
+    from xerces.rescore import combine_analysis_staging, save_analysis_chunk_simple
+    from xerces.review import load_analysis_df
 
     _, layout = _make_cfg(tmp_path)
     df0 = pd.DataFrame({

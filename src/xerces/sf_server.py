@@ -40,10 +40,10 @@ import traceback
 import chess
 import chess.engine
 
-from chessbot import SF_LOC
-from chessbot.ctrl_data import restricted_infos, sf_ctrl_evals
-from chessbot.experimentation.runner import sf_eval_from_score
-from chessbot.utils import (
+from xerces import SF_LOC
+from xerces.ctrl_data import restricted_infos, sf_ctrl_evals
+from xerces.experimentation.runner import sf_eval_from_score
+from xerces.utils import (
     cp_to_value_tanh, mate_after, mate_key, pov_mate, score_cp_stm_pov,
     score_cp_white_pov, score_to_value_stm_pov_tanh, sf_eval, stm_to_white_wdl)
 

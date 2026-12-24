@@ -15,33 +15,33 @@ import numpy as np
 
 from pyfastchess import Board
 
-from chessbot import CTRL_MODEL, console
-from chessbot.ctrl_data import (
+from xerces import CTRL_MODEL, console
+from xerces.ctrl_data import (
     CTRL_SHARD_SIZE, Output, ensure_buffer, select_kept, selfplay_record)
-from chessbot.utils import (
+from xerces.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
     scalar_to_wdl, cp_to_value_tanh, expected_score_loss, pov_mate, mate_key,
     mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, save_pickle_atomic, blend_to_uniform,
     QUALITY, ReportRow, report_row_name,
 )
-from chessbot.replay_buffer import (
+from xerces.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
     new_shard_path, write_v2_shard,
 )
-from chessbot.opening_counts import (
+from xerces.opening_counts import (
     COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
 )
 
-from chessbot.lc0_replay import (
+from xerces.lc0_replay import (
     lc0_replay_spec,
 )
 
-from chessbot.game_utils import reconcile_game_boards
+from xerces.game_utils import reconcile_game_boards
 
-from chessbot.move_scoring import make_scorer
+from xerces.move_scoring import make_scorer
 
-from chessbot.layout import LineageLayout, run_for_epoch, write_pkl_zst
-from chessbot.review import load_game_index, ANALYZE_PKL
+from xerces.layout import LineageLayout, run_for_epoch, write_pkl_zst
+from xerces.review import load_game_index, ANALYZE_PKL
 
 RS = "[rescore]"
 LC0_BRP_SHARD_DIR = os.environ.get("LC0_BRP_SHARD_PATH", "")
@@ -525,7 +525,7 @@ class Rescorer(object):
 
         # seen games from existing per-run parquets (or legacy fallback)
         self.games_seen = set()
-        from chessbot.review import load_analysis_df
+        from xerces.review import load_analysis_df
         df_ids = load_analysis_df(run_dir, columns=["game_id"])
         if df_ids is not None and not df_ids.empty and "game_id" in df_ids.columns:
             self.games_seen = set(df_ids["game_id"].astype(str).unique())

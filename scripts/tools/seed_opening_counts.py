@@ -28,8 +28,8 @@ import random
 import numpy as np
 import pyfastchess as pf
 
-from chessbot import SP_DIR
-from chessbot.opening_counts import (
+from xerces import SP_DIR
+from xerces.opening_counts import (
     COUNTS_FILE, MAX_TRACKED_PLY, OpeningCounts, absolute_ply, band_weights,
 )
 

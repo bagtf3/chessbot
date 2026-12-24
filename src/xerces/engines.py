@@ -2,7 +2,7 @@ import re
 import subprocess
 import chess, chess.engine
 
-from chessbot import LC0_LOC, LC0_WEIGHTS
+from xerces import LC0_LOC, LC0_WEIGHTS
 
 
 def parse_int_safe(s, default=None):

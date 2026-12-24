@@ -1,6 +1,10 @@
 # Rename to xerces and restructure
 
-Status: plan, nothing started. Written 2026-12-23.
+Status: step 1 done except the pip swap. Written 2026-12-23.
+
+Work happens on branch `pre-rename` in the worktree `repos\xerces`; selfplay stays on
+`dev` in `repos\chessbot`. The pip swap waits until the end. Deletions need the
+user's approval by name.
 
 ## Goals
 - `chessbot` becomes `xerces`: GitHub repo, local folder and Python package.

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from pyfastchess import Board
-from chessbot.review import load_game_index
+from xerces.review import load_game_index
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 SP_DIR = os.getenv("SP_DIR", "")

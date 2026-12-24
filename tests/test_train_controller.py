@@ -14,7 +14,7 @@ if (Path(__file__).parent / "train_controller.py").exists():
     T = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(T)
 else:
-    from chessbot.experimentation import train_controller as T
+    from xerces.experimentation import train_controller as T
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +99,7 @@ def test_buckets_use_every_trajectory_once():
 
 
 def test_fire_replay_against_xc0_move():
-    from chessbot.experimentation.runner import SfEval
+    from xerces.experimentation.runner import SfEval
     ev = lambda cp: SfEval(cp_stm=cp, mate_stm=None, depth=16, source="sf")
     a, b = item(4), item(3)
     a["checkpoint_move"] = ["a", "b", "c", "d"]

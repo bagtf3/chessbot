@@ -301,29 +301,29 @@ def load_pt_model(path, log_params=False):
     """Returns (model, arch_or_None).
     .ts path: loads ScriptModule directly (no architecture dependency).
               arch read from companion .pt metadata if present.
-    .pt path: loads state_dict checkpoint and rebuilds from VARIANTS.
+    .pt path: loads state_dict checkpoint and rebuilds the model from its arch name.
     """
     if path.endswith(".ts"):
         pt_path = companion_pt(path)
         if os.path.exists(pt_path):
             meta = torch.load(pt_path, map_location="cpu")
             if isinstance(meta, dict) and "model" in meta:
-                from xerces.model import PT_BUILDERS, VARIANTS
+                from xerces.models.registry import build_model
                 arch = meta.get("arch", FALLBACK_ARCH)
-                model = PT_BUILDERS[arch](VARIANTS[arch], log_params=log_params)
+                model = build_model(arch, log_params=log_params)
                 model.load_state_dict(meta["model"], strict=False)
                 log_policy_mask_status(model)
                 return model, arch
         # fallback: ScriptModule (inference only, no backprop)
         return torch.jit.load(path, map_location="cpu"), None
-    from xerces.model import PT_BUILDERS, VARIANTS
+    from xerces.models.registry import build_model
     obj = torch.load(path, map_location="cpu")
     if isinstance(obj, dict) and "model" in obj:
         state_dict = obj["model"]
         if isinstance(state_dict, torch.nn.Module):
             return state_dict, FALLBACK_ARCH
         arch = obj.get("arch", FALLBACK_ARCH)
-        model = PT_BUILDERS[arch](VARIANTS[arch], log_params=log_params)
+        model = build_model(arch, log_params=log_params)
         model.load_state_dict(state_dict, strict=False)
         log_policy_mask_status(model)
         return model, arch
@@ -1375,12 +1375,12 @@ def export_ts_to_onnx(ts_path, onnx_path):
     """
     import onnx
     from onnx import shape_inference as onnx_si
-    from xerces.model import PT_BUILDERS, VARIANTS
+    from xerces.models.registry import build_model
 
     pt_path = companion_pt(ts_path)
     ckpt = torch.load(pt_path, map_location='cuda')
     arch = ckpt.get('arch', FALLBACK_ARCH)
-    model = PT_BUILDERS[arch](VARIANTS[arch]).cuda().eval()
+    model = build_model(arch).cuda().eval()
     model.load_state_dict(ckpt['model'])
 
     dummy = torch.zeros(1, XC0BPA_WIDTH, dtype=torch.uint8, device='cuda')

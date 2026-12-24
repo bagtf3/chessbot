@@ -16,14 +16,14 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
   variant.
 
 ## Active Model Architecture
-`m137_4g10t_d256s`, built by `build_pt_m137_franken`:
+`m137_4g10t_d256s`, built by `build_model` (`models/registry.py`):
 - xc0-bpa stem -> gated expandy convs -> add pos -> SwiGLU tx blocks
 - Per-channel PReLU; every attention output gated by a sigmoid of its query
 - Policy: 1858 logits, unmasked, so training masks illegal moves in the loss
 - Value: WDL 3-class (STM-POV) and a tanh MCH head
 - PyTorch fp16 autocast
 - Inference: ORT+TRT fp16 via `infer_ort_trt.py`
-- Dims, block counts and init values live in the builder in `model.py` (a path
+- Dims, block counts and init values live in `models/m137_4g10t_d256s.py` (a path
   for when a task needs them, not an instruction to go look)
 
 ## MCTS

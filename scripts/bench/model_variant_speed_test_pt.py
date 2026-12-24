@@ -2,7 +2,7 @@
 """model_variant_speed_test_pt.py
 
 PT eager and ORT+TensorRT fp16 speed tests for the xc0-bpa policy+value models
-(model.VARIANTS names in MODEL_NAMES). Inputs are uint8 (B, 1349) rows:
+(CANDIDATES). Inputs are uint8 (B, 1349) rows:
 byte-packed piece bit planes, attack counts, meta.
 
 PT eager runs too but only ORT TRT goes in the summary table.
@@ -21,7 +21,8 @@ import argparse
 import numpy as np
 import torch
 
-from xerces.model import VARIANTS, PT_BUILDERS, HISTORY_K
+from xerces.models.helpers import HISTORY_K
+from xerces.models.registry import build_model
 from xerces.training.pretrain_data import XC0BPA_WIDTH
 
 ATTACK_WIDTH = 12 * 64
@@ -35,14 +36,12 @@ CSV_RESULTS  = os.path.join(TRT_CACHE, "speed_results.csv")
 
 DEFAULT_BATCH_SIZES = [16, 32, 64, 256]
 
-MODEL_NAMES = [
-    "m137s_8c8t_d256_smolgen",
-    "m137_4g10t_d256s",
-    "m137f_4g_8d256_2d512s",
-    "m12t_10d256_2d512s",
-]
-# (label, builder, cfg, onnx stem) -- all emit 1858/3 heads plus a 1-wide MCH
-CONV_MODELS = [(name, PT_BUILDERS[name], VARIANTS[name], name) for name in MODEL_NAMES]
+# label -> function building the model; all emit 1858/3 heads plus a 1-wide MCH.
+# Rig new candidates up here from models/helpers.py; only a winner gets its own
+# file under models/.
+CANDIDATES = {
+    "m137_4g10t_d256s": lambda: build_model("m137_4g10t_d256s"),
+}
 
 # rough targets from the design spec; reported alongside the real count
 EXPECTED_PARAMS = {}
@@ -411,20 +410,20 @@ def main():
         save_results_csv(lbl, params, result)
         return result
 
-    # everything in CONV_MODELS: same stem and heads, so one loop
+    # everything in CANDIDATES: same stem and heads, so one loop
     # covers them all
     if not args.skip_convpure:
-        for label, builder, cfg, stem in CONV_MODELS:
+        for label, build in CANDIDATES.items():
             print(f"\n{'='*60}")
             print(f"  {label}")
             # same seed for the eager and export builds, so the PT vs export
             # check compares identical weights
             torch.manual_seed(SEED)
-            model = builder(cfg)
+            model = build()
             params = sum(q.numel() for q in model.parameters())
             trainable = sum(q.numel() for q in model.parameters() if q.requires_grad)
             print(f"  params: {params:,}  (trainable {trainable:,})")
-            cleanup_stale_artifacts(label, stem, params, csv_data)
+            cleanup_stale_artifacts(label, label, params, csv_data)
             exp = EXPECTED_PARAMS.get(label)
             if exp:
                 print(f"  spec estimate: ~{exp:,}  "
@@ -454,11 +453,11 @@ def main():
                 continue
             try:
                 lbl = f"{label}  ORT TRT"
-                onnx_path = os.path.join(TRT_CACHE, f"{stem}_{params}.onnx")
+                onnx_path = os.path.join(TRT_CACHE, f"{label}_{params}.onnx")
                 if not os.path.exists(onnx_path):
                     dummy = torch.from_numpy(random_rows(1))
                     torch.manual_seed(SEED)
-                    export_to_onnx(builder(cfg), device, onnx_path, dummy=dummy)
+                    export_to_onnx(build(), device, onnx_path, dummy=dummy)
                 else:
                     print(f"  [TRT] ONNX cached: {onnx_path}")
                 trt_fn, trt_sess = make_trt_infer(onnx_path, TRT_CACHE, max(bs))

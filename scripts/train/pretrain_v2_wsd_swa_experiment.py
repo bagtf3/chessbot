@@ -33,7 +33,7 @@ import torch
 import torch.nn.functional as F
 from torch.amp import GradScaler, autocast
 
-from xerces.model import PT_BUILDERS, VARIANTS
+from xerces.models.registry import build_model
 from xerces.config import MCH_K, MCH_P
 from xerces.training.replay_buffer import SHARD_SIZE
 from xerces.utils import compact_count
@@ -983,7 +983,7 @@ def main():
     s.setdefault("best_trainer_ema", None)
     s.setdefault("best_swa_ema", None)
 
-    model = PT_BUILDERS[name](VARIANTS[name], log_params=True).to(device)
+    model = build_model(name, log_params=True).to(device)
     model.mch_logit = True
     muon_opt = None
     if args.muon:

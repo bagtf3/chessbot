@@ -28,7 +28,8 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 - `src/xerces/analysis/rescore.py` — post-hoc SF analysis, training data prep, rescoring
 - `src/xerces/analysis/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
 - `src/xerces/config.py` — `Config` class (yaml/json/dict loadable)
-- `src/xerces/model.py` — all model architectures
+- `src/xerces/models/` — one file per kept model, shared parts in `helpers.py`,
+  `registry.build_model(name)`
 - `src/xerces/utils.py` — `GameGenerator`, scoring utils, SF helpers
 - `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
 - `src/xerces/training/retrain_worker.py` — retrain process (spawned per cycle)
@@ -71,6 +72,9 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
 ## Working Rules
 - **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=-1`; an empty string does not hide the GPU on Windows).
 - Deletions need the user's approval, by name.
+- Bake-offs and speed tests: DO NOT create a per-model file until a winner is picked.
+  Rig candidates up with a temporary builder in the test script. Only the production
+  model and a few kept on purpose get a file under `models/`.
 
 ## Chat Response Format
 User is dyslexic. Keep responses terse and to the point, bulleted where it

@@ -22,7 +22,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from xerces.model import VARIANTS, PT_BUILDERS
+from xerces.models.registry import build_model
 
 PT_ADAM_BETA2   = 0.95
 PT_WEIGHT_DECAY = 0.008
@@ -130,14 +130,8 @@ def main():
 
     print(f"[load] {args.ckpt}", flush=True)
     ckpt = torch.load(args.ckpt, map_location="cpu")
-    base_cfg = dict(VARIANTS[args.variant])
-    builder  = PT_BUILDERS[args.variant]
-
-    old_cfg = dict(base_cfg); old_cfg["attn_impl"] = "mha"
-    new_cfg = dict(base_cfg); new_cfg["attn_impl"] = "sdpa"
-
-    old_model = builder(old_cfg).eval()
-    new_model = builder(new_cfg).eval()
+    old_model = build_model(args.variant).eval()
+    new_model = build_model(args.variant).eval()
     old_model.load_state_dict(ckpt["model"])
     prefixes = attn_prefixes(old_model)
     print(f"[attn] {len(prefixes)} attention modules: {prefixes}", flush=True)

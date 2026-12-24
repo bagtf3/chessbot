@@ -1,6 +1,8 @@
 """Per-ply log fields from ChessGame.collect_tree_search_data: visit counts
 are never negative and best_wdl is always a distribution, including a forced
 move on a fresh root. Fake NN, no GPU."""
+import random
+
 import numpy as np
 import pytest
 import pyfastchess
@@ -31,6 +33,8 @@ def fake_nn(forest):
 
 @pytest.fixture
 def cfg():
+    random.seed(0)
+    np.random.seed(0)
     pyfastchess.raw_cache_clear()
     pyfastchess.priors_cache_clear()
     c = Config()

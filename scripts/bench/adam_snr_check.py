@@ -61,9 +61,8 @@ def main():
     sd = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
     arch = args.arch or (ckpt.get("arch", "?") if isinstance(ckpt, dict) else "?")
 
-    from xerces.model import VARIANTS, PT_BUILDERS
-    cfg = VARIANTS[arch]
-    model = PT_BUILDERS[arch](cfg)
+    from xerces.models.registry import build_model
+    model = build_model(arch)
     model.load_state_dict(sd)
     param_names = [n for n, _ in model.named_parameters()]
 

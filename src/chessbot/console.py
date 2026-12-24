@@ -8,12 +8,24 @@ import threading
 lock = threading.RLock()
 held = False
 pending = []
+last = ""
 
 
 def out(*args, **kwargs):
+    global last
     kwargs.setdefault("flush", True)
     with lock:
         print(*args, **kwargs)
+        last = str(args[-1]) if args else ""
+
+
+def header(title, width):
+    """Centered title in a === rule, or bare when a === rule is right above."""
+    with lock:
+        if last and not last.strip("="):
+            out(title.center(len(last)).rstrip())
+        else:
+            out(f" {title} ".center(width, "="))
 
 
 def report(fn):

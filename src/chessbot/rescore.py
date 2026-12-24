@@ -1810,7 +1810,7 @@ class Rescorer(object):
                         f"{f'{extra:+.0f} sims':<13}changed {changed:.0%}")
 
         old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
-        console.out(" CONTROLLER ".center(62, "="))
+        console.header("CONTROLLER", 62)
         console.out(f"all {self.ctrl_games} games since start "
                     f"({n} ctrl{old_n} moves)")
         console.out(f"{'stop':<14}{'share':>10}{'sims':>9}{'TSL':>9}{'CPL':>9}"

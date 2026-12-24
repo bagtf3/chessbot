@@ -18,12 +18,11 @@ from pyfastchess import Board
 from chessbot import CTRL_MODEL, console
 from chessbot.ctrl_data import (
     CTRL_SHARD_SIZE, Output, ensure_buffer, select_kept, selfplay_record)
-from chessbot.config import XC0H_K
 from chessbot.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
     scalar_to_wdl, cp_to_value_tanh, expected_score_loss, pov_mate, mate_key,
     mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, save_pickle_atomic, blend_to_uniform,
-    QUALITY, ReportRow, report_row_name, cell,
+    QUALITY, ReportRow, report_row_name,
 )
 from chessbot.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
@@ -597,25 +596,12 @@ class Rescorer(object):
     def reset_writer(self):
         self.written_this_round = 0
     
-    def encode_board(self, board):
-        """Board -> model input, per cfg.encoding_type. lc0 planes are raw uint8
-        (rule50 unscaled); the /99 + float conversion happens at the model-input
-        boundary (retrain / infer). board must carry full move history for lc0."""
-        if self.config.encoding_type == "lc0":
-            return board.lc0_features()
-        if self.config.encoding_type == "xc0-bpa":
-            return board.encode("xc0-bpa")
-        if self.config.encoding_type == "xc0h":
-            return board.history_tokens(XC0H_K)
-        return board.encode_64_tokens()
-
     def ply_x(self, tr, board):
         """Encoded board for a ply record, preferring the cached encoding from
-        play time and falling back to encode_board(board)."""
-        key = "xc0bpa" if self.config.encoding_type == "xc0-bpa" else "xc0h"
-        if key in tr:
-            return tr[key]
-        return self.encode_board(board)
+        play time."""
+        if "xc0bpa" in tr:
+            return tr["xc0bpa"]
+        return board.encode("xc0-bpa")
 
     def track_accepted(self, cpl, tsl, klv, klp):
         a = 2.0 / (ACC_EMA_SPAN + 1.0)
@@ -665,7 +651,7 @@ class Rescorer(object):
         pi = blend_to_uniform(pi, 1e-6, self.config.prior_clip_max)
         for idx, p in zip(indices, pi):
             policy[idx] += p
-        x = self.encode_board(board)
+        x = board.encode("xc0-bpa")
         return x, policy
 
     def training_data_from_sf(self, board, mv, tr, sf_won):
@@ -1092,7 +1078,7 @@ class Rescorer(object):
         opening-table bump: these are not xerces-played positions.
         """
         # rebuilt from the path, not start_fen: a bare FEN has no history and
-        # the run's encoding may stack it
+        # lc0's input stacks it
         board = Board(meta['replay_fen'])
         for uci in meta['replay_moves']:
             board.push_uci(uci)
@@ -1211,7 +1197,7 @@ class Rescorer(object):
             policy[idx] += p
 
         Y = np.array(wdl, dtype=np.float32)
-        record = (self.encode_board(board), None, sparsify_policy(policy),
+        record = (board.encode("xc0-bpa"), None, sparsify_policy(policy),
                   Y, 1.0, 1.0, 'lc0', ply_md(tr))
         self.live_buffer.append(record, REWEIGHT_INELIGIBLE)
         return record
@@ -1562,9 +1548,10 @@ class Rescorer(object):
             self.ctrl_games += 1
             if self.ctrl_games % CTRL_WINDOW_GAMES == 0:
                 console.report(self.print_ctrl_stats)
-        if (self.games_processed % STATS_WINDOW_GAMES == 0
-                and self.games_processed % REPORT_EVERY != 0):
-            console.report(self.print_blunder_gap)
+        # blunder types report, silenced
+        # if (self.games_processed % STATS_WINDOW_GAMES == 0
+        #         and self.games_processed % REPORT_EVERY != 0):
+        #     console.report(self.print_blunder_gap)
         if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
             self.push_analyzed()
         if self.games_processed % REPORT_EVERY == 0:
@@ -1664,7 +1651,7 @@ class Rescorer(object):
                 'stm', 'move_played', 'z_wdl', 'wdl_target', 'policy',
                 'kl', 'kl_value')}
             for k in ('abs_ply', 'sel_method', 'xc0_move', 'stop_reason',
-                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'root_mch', 'xc0h', 'xc0bpa', 'raw_visits',
+                      'best_wdl', 'root_wdl_nn', 'root_mch_nn', 'root_mch', 'xc0bpa', 'raw_visits',
                       'pv_len', 'pv_played_len', 'sf_value', 'sf_wdl', 'mate_distance',
                       'played_mate_distance', 'mate_distance_source',
                       'xc0_move_mate_distance', 'xc0_mate_distance',
@@ -1800,10 +1787,11 @@ class Rescorer(object):
                 return
             pct = n / total_n if total_n else 0.0
             lc0 = acc[k]['lc0']
-            console.out(f"{RS}  {label:<24} n={n:>6}  {pct:>7.2%}  cpl={avg(k):>8.2f}"
-                  f"  lc0={lc0:>5} ({lc0 / n:>6.1%})")
+            console.out(f"  {label:<20}{n:>7}{pct:>9.2%}{avg(k):>9.2f}"
+                        f"{f'{lc0} ({lc0 / n:.1%})':>15}")
 
-        console.out(f"{RS} blunder types (last {STATS_WINDOW_GAMES}):")
+        title = f"blunder types (last {STATS_WINDOW_GAMES})"
+        console.out(f"{title:<24}{'n':>5}{'share':>9}{'cpl':>9}{'lc0':>15}")
         row("total", "total")
         row(f"ESL {cfg.rescore_esl_inaccuracy:.2f}"
             f"-{cfg.rescore_esl_blunder:.2f}", "inaccuracy")
@@ -1825,10 +1813,9 @@ class Rescorer(object):
 
         def line(label, g, share):
             k, sims, tsl, cpl, bl = g
-            if not k:
-                return f"{RS}  {label:<12}{'-':>7}{'-':>7}{'-':>7}{'-':>7}{'-':>8}"
-            return (f"{RS}  {label:<12}{share:7.1%}{sims / k:7.0f}{tsl / k:7.2f}"
-                    f"{cpl / k:7.2f}{bl / k:8.2%}")
+            if k:
+                console.out(f"  {label:<12}{share:>10.1%}{sims / k:>9.0f}"
+                            f"{tsl / k:>9.2f}{cpl / k:>9.2f}{bl / k:>11.2%}")
 
         def tsl_line(label, same, chg):
             sk, st = same
@@ -1836,40 +1823,51 @@ class Rescorer(object):
             same = st / sk if sk else 0.0
             chg = ct / ck if ck else 0.0
             rej = cr / ck if ck else 0.0
-            console.out(f"{RS}  {label:<12}same {same:.2f} | changed {chg:.2f} | "
-                        f"rejected {rej:.2f} | gain {rej - chg:+.2f} ({ck})")
+            console.out(f"  {label:<12}{same:>11.2f}{chg:>10.2f}{rej:>10.2f}"
+                        f"{f'{rej - chg:+.2f} ({ck})':>17}")
+
+        def count_line(label, k, extra, changed):
+            console.out(f"{label:<14}{f'{k} ({k / n:.1%})':<16}"
+                        f"{f'{extra:+.0f} sims':<13}changed {changed:.0%}")
 
         old_n = f" / {a.old[0]} old xc0" if a.old[0] else ""
-        console.out(f"{RS} controller, all {self.ctrl_games} games since start "
-              f"({n} ctrl{old_n} moves)")
-        console.out(f"{RS}  {'stop':<12}{'share':>7}{'sims':>7}{'TSL':>7}{'CPL':>7}{'blund':>8}")
+        console.out(" CONTROLLER ".center(62, "="))
+        console.out(f"all {self.ctrl_games} games since start "
+                    f"({n} ctrl{old_n} moves)")
+        console.out(f"{'stop':<14}{'share':>10}{'sims':>9}{'TSL':>9}{'CPL':>9}"
+                    f"{'blund':>11}")
         for g in CtrlStats.GROUPS[:-1]:
-            console.out(line(g, a.groups[g], a.groups[g][0] / n))
-        console.out(line("all", a.all, 1.0))
+            line(g, a.groups[g], a.groups[g][0] / n)
+        line("all", a.all, 1.0)
         if a.old[0]:
             # old rules: share is of all xc0 moves
-            console.out(line("old", a.old, a.old[0] / (n + a.old[0])))
+            line("old", a.old, a.old[0] / (n + a.old[0]))
 
         saved = 1 - a.sims / a.sched if a.sched else float("nan")
-        old_txt = (f"   old {a.old_sims / 1e6:.2f}M/{a.old_sched / 1e6:.2f}M "
-                   f"{1 - a.old_sims / a.old_sched:.1%}" if a.old_sched else "")
         n_ext = a.n_ext
         extra = a.ext_extra / n_ext if n_ext else 0.0
         changed = a.ext_changed / n_ext if n_ext else 0.0
         n_rb = a.n_rb
         rb_extra = a.rb_extra / n_rb if n_rb else 0.0
         rb_changed = a.rb_changed / n_rb if n_rb else 0.0
-        console.out(f"{RS}  {'sims':<12}{a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M "
-              f"saved {saved:.1%}{old_txt}")
-        console.out(f"{RS}  {'extend':<12}{n_ext} ({n_ext / n:.1%})   2+ {a.n_multi} "
-              f"({a.n_multi / n:.1%})   {extra:+.0f} sims   changed {changed:.0%}")
+        console.out(f"{'sims':<14}{a.sims / 1e6:.2f}M/{a.sched / 1e6:.2f}M   "
+                    f"saved {saved:.1%}")
+        if a.old_sched:
+            console.out(f"{'  old':<14}{a.old_sims / 1e6:.2f}M/"
+                        f"{a.old_sched / 1e6:.2f}M   "
+                        f"saved {1 - a.old_sims / a.old_sched:.1%}")
+        count_line("extend", n_ext, extra, changed)
+        console.out(f"{'  2+':<14}{a.n_multi} ({a.n_multi / n:.1%})")
+        count_line("rebuild", n_rb, rb_extra, rb_changed)
+        console.out(f"{'':<14}{'same':>11}{'changed':>10}{'rejected':>10}{'gain':>17}")
         tsl_line("ext TSL", a.ext_same, a.ext_chg)
-        console.out(f"{RS}  {'rebuild':<12}{n_rb} ({n_rb / n:.1%})   "
-              f"{rb_extra:+.0f} sims   changed {rb_changed:.0%}")
         tsl_line("rb TSL", a.rb_same, a.rb_chg)
-        console.out(f"{RS}  {'ctrl':<12}{a.ms / n:.1f} ms/mv   {a.checkins / n:.1f} ci/mv"
-              f"   stab {a.stab / n:.3f}   qual {a.qual / n:.3f}"
-              f"   ties {a.ties / max(1, a.checkins):.2%}")
+        console.out(f"{'ctrl':<14}{a.ms / n:.1f} ms/mv    {a.checkins / n:.1f} ci/mv")
+        console.out(f"{'':<14}stab {a.stab / n:.3f}   qual {a.qual / n:.3f}   "
+                    f"ties {a.ties / max(1, a.checkins):.2%}")
+        # the 100-game report's own header closes this block when it follows
+        if self.games_processed % REPORT_EVERY:
+            console.out("=" * 62)
 
     def push_analyzed(self):
         """Write analyzed games as one staging chunk; every 100 chunks,
@@ -1895,64 +1893,63 @@ class Rescorer(object):
                 self.combine_thread.start()
         self.analyzed_results = []
 
-    def print_report(self):
-        """Every REPORT_EVERY games: selfplay quality trends, throughput, SF
-        and training targets. The SF and recent-target windows reset here.
-        The per-scenario table is the epoch log's (it reads report_rows)."""
-        W = 78
+    def trend_lines(self):
+        """The quality trend table: a row per TREND_SPANS EMA that has seen
+        enough games, the KL quantiles, and acc."""
+        def cell(v, width, spec, unit=""):
+            text = "" if v is None else format(v, spec) + unit
+            return f"{text:>{width}}"
 
-        def out(s=""):
-            console.out(f"{RS} {s}")
+        def row(label, cpl=None, tsl=None, klv=None, klp=None, mistake=None,
+                blunder=None):
+            return (f"{label:<16}" + cell(cpl, 7, ".2f") + cell(tsl, 7, ".2f")
+                    + cell(klv, 7, ".3f") + cell(klp, 6, ".2f")
+                    + cell(None if mistake is None else 100 * mistake, 9, ".1f", "%")
+                    + cell(None if blunder is None else 100 * blunder, 10, ".1f", "%")
+                    ).rstrip()
 
-        def cols(label, cells, w=10):
-            return f"{label:<16}" + "".join(f"{c:>{w}}" for c in cells)
-
-        console.out()
-        out("-" * W)
-        out(f"{'trend (game EMA)':<16}{'CPL':>7}{'TSL':>7}{'KLv':>7}{'KLp':>6}"
-            f"{f'TSL>{TSL_MISTAKE}':>9}{f'TSL>{TSL_BLUNDER}':>9}")
-        t = self.trends
+        lines = [f"{'trend (game EMA)':<16}{'CPL':>7}{'TSL':>7}{'KLv':>7}{'KLp':>6}"
+                 f"{f'TSL>{TSL_MISTAKE}':>9}{f'TSL>{TSL_BLUNDER}':>10}"]
         for i, span in enumerate(TREND_SPANS):
-            if t['cpl'].value(i) is None:
-                continue
-            mistake = t['tsl_mistake'].value(i)
-            blunder = t['tsl_blunder'].value(i)
-            out(f"{f'ema {span}':<16}" + cell(t['cpl'].value(i), 7, ".2f")
-                + cell(t['tsl'].value(i), 7, ".2f") + cell(t['klv'].value(i), 7, ".3f")
-                + cell(t['klp'].value(i), 6, ".2f")
-                + cell(None if mistake is None else 100 * mistake, 8, ".1f") + "%"
-                + cell(None if blunder is None else 100 * blunder, 8, ".1f") + "%")
-        for label, klv, klp in (("p50", self.kl_value_q50, self.kl_q50),
-                                ("p80", self.kl_value_q80, self.kl_q80)):
-            out(f"{label:<16}" + cell(None, 7, "") + cell(None, 7, "")
-                + cell(klv, 7, ".3f") + cell(klp, 6, ".2f")
-                + cell(None, 9, "") + cell(None, 9, ""))
+            vals = {m: t.value(i) for m, t in self.trends.items()}
+            if vals['cpl'] is not None:
+                lines.append(row(f"ema {span}", vals['cpl'], vals['tsl'], vals['klv'],
+                                 vals['klp'], vals['tsl_mistake'], vals['tsl_blunder']))
+        lines.append(row("p50", klv=self.kl_value_q50, klp=self.kl_q50))
+        lines.append(row("p80", klv=self.kl_value_q80, klp=self.kl_q80))
         a = self.acc_ema
         if a:
-            out(f"{'acc':<16}" + cell(a['cpl'], 7, ".2f") + cell(a['tsl'], 7, ".2f")
-                + cell(a['klv'], 7, ".3f") + cell(a['klp'], 6, ".2f")
-                + cell(100 * a['tsl_mistake'], 8, ".1f") + "%"
-                + cell(100 * a['tsl_blunder'], 8, ".1f") + "%")
-        # the blunder table sits between the trends and throughput when both
-        # are due
-        if self.games_processed % STATS_WINDOW_GAMES == 0:
-            out("-" * W)
-            console.out()
-            self.print_blunder_stats()
-            console.out()
-        else:
-            console.out()
-        out("-" * W)
+            lines.append(row("acc", a['cpl'], a['tsl'], a['klv'], a['klp'],
+                             a['tsl_mistake'], a['tsl_blunder']))
+        return lines
+
+    def print_report(self):
+        """Every REPORT_EVERY games: quality trends, throughput, SF and
+        training targets. The SF and recent-target windows reset here. The
+        per-scenario table is the epoch log's (it reads report_rows)."""
+        def cols(label, cells, widths):
+            line = f"{label:<14}" + "".join(
+                f"{c:>{w}}" for c, w in zip(cells, widths))
+            console.out(line.rstrip())
+
+        console.out(" RESCORE ".center(62, "="))
+        for line in self.trend_lines():
+            console.out(line)
+        # blunder types report, silenced
+        # if self.games_processed % STATS_WINDOW_GAMES == 0:
+        #     console.out("")
+        #     self.print_blunder_stats()
+        console.out(" THROUGHPUT ".center(62, "="))
 
         if self.start_time is not None:
             elapsed = time.time() - self.start_time
             avg_depth = (self.sf_depth_sum / self.sf_depth_count
                          if self.sf_depth_count else 0.0)
-            out(cols("throughput", ["games", "games/hr", "moves/s", "depth"]))
-            out(cols("", [self.games_processed,
-                          f"{self.games_processed / elapsed * 3600:.1f}",
-                          f"{self.total_plies / elapsed:.2f}",
-                          f"{avg_depth:.1f}"]))
+            cols("throughput", ["games", "games/hr", "moves/s", "depth"], [12] * 4)
+            cols("", [self.games_processed,
+                      f"{self.games_processed / elapsed * 3600:.1f}",
+                      f"{self.total_plies / elapsed:.2f}",
+                      f"{avg_depth:.1f}"], [12] * 4)
 
         ms_pos = (1000 * self.sf_compute_time / self.sf_call_count
                   if self.sf_call_count else 0.0)
@@ -1962,18 +1959,21 @@ class Rescorer(object):
         # second pass was skipped
         first_run = (100 * (self.sf_compute_count - self.sf_rerun_count)
                      / self.sf_compute_count if self.sf_compute_count else 0.0)
-        out(cols("SF", ["positions", "ms/pos", "ms/ply", "1st run", "backlog"]))
-        out(cols("", [self.n_sf_submitted, f"{ms_pos:.0f}ms", f"{ms_ply:.0f}ms",
-                      f"{first_run:.1f}%", len(self.intake) + len(self.pending)]))
+        sf_widths = (11, 10, 10, 9, 8)
+        cols("SF", ["positions", "ms/pos", "ms/ply", "1st run", "backlog"], sf_widths)
+        cols("", [self.n_sf_submitted, f"{ms_pos:.0f}ms", f"{ms_ply:.0f}ms",
+                  f"{first_run:.1f}%", len(self.intake) + len(self.pending)],
+             sf_widths)
 
         def share(n, d):
             return f"{n} ({n / d:.1%})" if d else f"{n}"
         # positions skipped along a PV, of all positions rescored
-        out(f"{'PV skips':<16}last {REPORT_EVERY} "
-            f"{share(self.pv_skips_window, self.sf_positions_window)}   "
-            f"total {share(self.pv_skips, self.sf_positions)}")
+        window = (f"last {REPORT_EVERY} "
+                  f"{share(self.pv_skips_window, self.sf_positions_window)}")
+        console.out(f"{'PV skips':<14}{window:<27}"
+                    f"total {share(self.pv_skips, self.sf_positions)}")
         self.pv_skips_window = self.sf_positions_window = 0
-        out()
+        console.out("")
 
         def kept(sc, kind):
             off = sc[f'{kind}offered']
@@ -1991,16 +1991,17 @@ class Rescorer(object):
             pct = f"{sc['lc0_samples'] / total * 100:.1f}%" if total else "-"
             return [sc['lc0_queued'], sc['lc0_samples'], pct]
 
-        out(cols("admitted", ["xc0", "xc0-%", "sf", "sf-%", "lc0", "lc0-%"]))
-        out(cols(f"last {REPORT_EVERY}", admitted_cells(self.sample_counts_window)))
-        out(cols("total", admitted_cells(self.sample_counts)))
-        out(cols("corrections", ["sent", "back", "share"]))
-        out(cols(f"last {REPORT_EVERY}", correction_cells(self.sample_counts_window)))
-        out(cols("total", correction_cells(self.sample_counts)))
-        out("-" * W)
-        out(f"training samples this round: {self.written_this_round} | "
-            f"total: {self.written_total}")
-        console.out()
+        six, three = [8] * 6, [8] * 3
+        cols("admitted", ["xc0", "xc0-%", "sf", "sf-%", "lc0", "lc0-%"], six)
+        cols(f"  last {REPORT_EVERY}", admitted_cells(self.sample_counts_window), six)
+        cols("  total", admitted_cells(self.sample_counts), six)
+        cols("corrections", ["sent", "back", "share"], three)
+        cols(f"  last {REPORT_EVERY}", correction_cells(self.sample_counts_window),
+             three)
+        cols("  total", correction_cells(self.sample_counts), three)
+        console.out(f"training samples this round: {self.written_this_round} | "
+                    f"total: {self.written_total}")
+        console.out("=" * 62)
 
         self.sf_compute_time = 0.0
         self.sf_compute_count = 0

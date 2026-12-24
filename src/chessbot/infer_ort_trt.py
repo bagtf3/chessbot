@@ -5,9 +5,10 @@ import time
 
 import numpy as np
 
+from chessbot.pretrain_data import XC0BPA_WIDTH
 
-ENC_SHAPE = {"xc0": "64", "lc0": "112x8x8", "xc0h": "393", "xc0-bpa": "1349"}
-ENC_DTYPE = {"xc0": "int64", "lc0": "float16", "xc0h": "int64", "xc0-bpa": "uint8"}
+
+ENC_DTYPE = "uint8"
 
 
 def remove_stale_engines(trt_dir, model_name, tag):
@@ -20,19 +21,12 @@ def remove_stale_engines(trt_dir, model_name, tag):
             print(f'[{tag}] removed stale engine: {f}', flush=True)
 
 
-def enc_dummy(max_bs, encoding_type):
+def enc_dummy(max_bs):
     """Dummy enc_in batch for TRT warmup/compile, matching the ONNX input dtype."""
-    bs = min(max_bs, 256)
-    if encoding_type == "lc0":
-        return np.zeros((bs, 112, 8, 8), dtype=np.float16)
-    if encoding_type == "xc0-bpa":
-        return np.zeros((bs, 1349), dtype=np.uint8)
-    if encoding_type == "xc0h":
-        return np.zeros((bs, 393), dtype=np.int64)
-    return np.zeros((bs, 64), dtype=np.int64)
+    return np.zeros((min(max_bs, 256), XC0BPA_WIDTH), dtype=np.uint8)
 
 
-def make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc0"):
+def make_trt_session(onnx_path, model_name, trt_cache, max_bs):
     """Create an ORT TRT session. Pre-compiled engines are reused via content-hash prefix."""
     import hashlib
     import tensorrt  # registers TRT DLLs with Windows before ORT loads its TRT provider
@@ -59,9 +53,9 @@ def make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc
         'trt_fp16_enable':          True,
         'trt_force_timing_cache':   True,
         'trt_max_workspace_size':   4 * 1024 * 1024 * 1024,
-        'trt_profile_min_shapes':   f'enc_in:1x{ENC_SHAPE[encoding_type]}',
-        'trt_profile_opt_shapes':   f'enc_in:{max_bs}x{ENC_SHAPE[encoding_type]}',
-        'trt_profile_max_shapes':   f'enc_in:{max_bs}x{ENC_SHAPE[encoding_type]}',
+        'trt_profile_min_shapes':   f'enc_in:1x{XC0BPA_WIDTH}',
+        'trt_profile_opt_shapes':   f'enc_in:{max_bs}x{XC0BPA_WIDTH}',
+        'trt_profile_max_shapes':   f'enc_in:{max_bs}x{XC0BPA_WIDTH}',
         'trt_timing_cache_enable':  True,
         'trt_timing_cache_path':    trt_cache,
     }
@@ -79,24 +73,14 @@ def make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc
     return sess
 
 
-def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs, encoding_type="xc0"):
-    sess = make_trt_session(onnx_path, model_name, trt_cache, max_bs, encoding_type)
-    is_lc0 = encoding_type == "lc0"
-    is_bpa = encoding_type == "xc0-bpa"
+def make_ort_trt_infer(onnx_path, model_name, trt_cache, max_bs):
+    sess = make_trt_session(onnx_path, model_name, trt_cache, max_bs)
     out_names = [o.name for o in sess.get_outputs()]
     has_mch = 'mch_out' in out_names
     run_names = ['policy_logits', 'value_out', 'mch_out'] if has_mch else ['policy_logits', 'value_out']
 
     def infer(pair):
-        if is_lc0:
-            # drained lc0 planes are raw uint8 (rule50 unscaled); convert at boundary
-            enc_np = np.asarray(pair[0], dtype=np.float32)
-            enc_np[:, 109] /= 99.0
-            enc_np = enc_np.astype(np.float16)
-        elif is_bpa:
-            enc_np = np.asarray(pair[0], dtype=np.uint8)
-        else:
-            enc_np = np.asarray(pair[0], dtype=np.int64)
+        enc_np = np.asarray(pair[0], dtype=np.uint8)
         outs = sess.run(run_names, {'enc_in': enc_np})
         logits = outs[0].astype(np.float32)
         wdl_raw = outs[1].astype(np.float32)
@@ -118,23 +102,21 @@ def selfplay_trt_paths(cfg):
     return trt_dir, model_name, onnx_path
 
 
-def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch,
-              encoding_type):
+def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch):
     """Export src_path to ONNX and compile its TRT engine. Deletes stale
     .engine files but preserves .profile and .timing for fast recompile."""
     from chessbot.train_pytorch import export_ts_to_onnx
 
     print(f'[trt] exporting {os.path.basename(src_path)} -> '
           f'{os.path.basename(onnx_path)}', flush=True)
-    export_ts_to_onnx(src_path, onnx_path, encoding_type=encoding_type)
+    export_ts_to_onnx(src_path, onnx_path)
 
     remove_stale_engines(trt_dir, model_name, 'trt')
 
     print('[trt] compiling TRT engine...', flush=True)
     t0 = time.time()
-    sess = make_trt_session(onnx_path, model_name, trt_dir, macro_batch,
-                            encoding_type)
-    dummy = enc_dummy(macro_batch, encoding_type)
+    sess = make_trt_session(onnx_path, model_name, trt_dir, macro_batch)
+    dummy = enc_dummy(macro_batch)
     sess.run([o.name for o in sess.get_outputs()], {'enc_in': dummy})
     del sess
     gc.collect()
@@ -180,8 +162,7 @@ def prepare_trt(cfg, trt_dir, model_name):
     for attempt in range(TRT_BUILD_ATTEMPTS):
         p = mp.get_context("spawn").Process(
             target=build_trt,
-            args=(src_model, onnx_path, trt_dir, model_name, cfg.macro_batch,
-                  cfg.encoding_type),
+            args=(src_model, onnx_path, trt_dir, model_name, cfg.macro_batch),
         )
         p.start()
         p.join()
@@ -215,15 +196,13 @@ def recompile_selfplay_trt(cfg):
 
     t0 = time.time()
     print('[retrain] exporting ONNX for TRT recompile...')
-    export_ts_to_onnx(LineageLayout.from_config(cfg).player_model, onnx_path,
-                      encoding_type=cfg.encoding_type)
+    export_ts_to_onnx(LineageLayout.from_config(cfg).player_model, onnx_path)
 
     remove_stale_engines(trt_dir, model_name, 'retrain')
 
     print('[retrain] compiling TRT engine...')
-    sess = make_trt_session(onnx_path, model_name, trt_dir, cfg.macro_batch,
-                            cfg.encoding_type)
-    dummy = enc_dummy(cfg.macro_batch, cfg.encoding_type)
+    sess = make_trt_session(onnx_path, model_name, trt_dir, cfg.macro_batch)
+    dummy = enc_dummy(cfg.macro_batch)
     sess.run([o.name for o in sess.get_outputs()], {'enc_in': dummy})
     del sess
     gc.collect()

@@ -40,7 +40,7 @@ def create_lc0_replay_config(cfg, yaml_file=None):
     """
     Config for lc0 teacher searches; the yaml's vs_leela section is left out.
 
-    Unlike the xc0 probe, encoding and backend are pinned to lc0 rather than
+    Unlike the xc0 probe, the backend is pinned to lc0 rather than
     inherited: this worker exists to run the teacher net, not the model under
     test.
     """
@@ -49,7 +49,6 @@ def create_lc0_replay_config(cfg, yaml_file=None):
     data.pop(VS_LEELA_SECTION, None)
     pcfg.update(data)
 
-    pcfg.encoding_type = "lc0"
     pcfg.inference_backend = "lc0_trt"
     pcfg.lc0_distill_model_name = (
         pcfg.lc0_distill_model_name or os.environ.get("LC0_DISTILL_MODEL", "")
@@ -131,8 +130,8 @@ def lc0_replay_spec(cfg, game_data, ply_i, sfen, meta_extra=None):
         "stockfish_is_white": False,
         "sfen": sfen,
         "ply_i": ply_i,
-        # the result carries only the position, but the run's encoding may
-        # need history planes, so the path travels with it
+        # the result carries only the position and lc0's input stacks history,
+        # so the path travels with it
         "replay_fen": fen,
         "replay_moves": moves,
     }

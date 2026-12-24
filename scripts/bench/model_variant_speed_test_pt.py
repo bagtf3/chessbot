@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
 """model_variant_speed_test_pt.py
 
-PT eager and ORT+TensorRT fp16 speed tests for xc0h policy+value models.
+PT eager and ORT+TensorRT fp16 speed tests for the xc0-bpa policy+value models
+(model.VARIANTS names in MODEL_NAMES). Inputs are uint8 (B, 1349) rows:
+byte-packed piece bit planes, attack counts, meta.
 
-Models (CONV_MODELS): model.VARIANTS names, each on its cfg "encoding".
-  m13-7-8c8t-d256          -- prod, xc0h
-  m137f_*, m137s_*         -- build_pt_m137_franken: 64 tokens, smolgen
-                              tx blocks, split from / to policy, gated
-                              spatial WDL + tanh MCH, no smartgate; m137s
-                              stays at 256 (head_proj)
 PT eager runs too but only ORT TRT goes in the summary table.
-Encodings, fed in their smallest working dtype:
-  xc0h     -- int32 (B, 393): history tokens, rep, castling, stm, hmc
-  xc0ha    -- uint8 (B, 1161): the xc0h row then 12x64 attack counts
-  xc0-bpa  -- uint8 (B, 1349): byte-packed piece bit planes, attack counts, meta
-
 Flags:
   --dry-run              Build models, print param counts + shape checks, skip speed test
   --skip-trt             Skip ORT+TensorRT
@@ -29,15 +20,11 @@ import argparse
 
 import numpy as np
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
-import math
-from chessbot.model import VARIANTS, PT_BUILDERS, ATTACK_WIDTH, encoding_width
+from chessbot.model import VARIANTS, PT_BUILDERS, HISTORY_K
+from chessbot.pretrain_data import XC0BPA_WIDTH
 
-SEQ_LEN    = 64
-ENC_VOCAB  = 21
-POLICY_DIM = 4288
+ATTACK_WIDTH = 12 * 64
 
 N_WARMUP = 50
 N_ITERS  = 100
@@ -49,24 +36,13 @@ CSV_RESULTS  = os.path.join(TRT_CACHE, "speed_results.csv")
 DEFAULT_BATCH_SIZES = [16, 32, 64, 256]
 
 MODEL_NAMES = [
-    "m13-7-8c8t-d256",
     "m137s_8c8t_d256_smolgen",
     "m137_4g10t_d256s",
     "m137f_4g_8d256_2d512s",
     "m12t_10d256_2d512s",
 ]
-# pyfastchess leaf rows are uint8; xc0h tokens go in as int32
-ENC_DTYPES = {"xc0h": np.int32, "xc0ha": np.uint8, "xc0-bpa": np.uint8}
-
-# (label, builder, cfg, onnx stem, input dtype) -- all emit 1858/3 heads
-# (m137f adds a 1-wide MCH), so one loop covers them.
-CONV_MODELS = []
-for name in MODEL_NAMES:
-    enc = VARIANTS[name].get("encoding", "xc0h")
-    dt = ENC_DTYPES[enc]
-    tag = f"{enc}-{np.dtype(dt).name}"
-    CONV_MODELS.append((f"{name} {tag}", PT_BUILDERS[name], VARIANTS[name],
-                        f"{name}_{tag}", dt))
+# (label, builder, cfg, onnx stem) -- all emit 1858/3 heads plus a 1-wide MCH
+CONV_MODELS = [(name, PT_BUILDERS[name], VARIANTS[name], name) for name in MODEL_NAMES]
 
 # rough targets from the design spec; reported alongside the real count
 EXPECTED_PARAMS = {}
@@ -91,60 +67,18 @@ def parse_args():
 # Helpers
 # ---------------------------------------------------------------------------
 
-def random_tokens(batch_size, vocab=ENC_VOCAB):
-    return np.random.randint(0, vocab, (batch_size, SEQ_LEN), dtype=np.int32)
-
-
-def random_lc0_features(batch_size):
-    """(B, 112, 8, 8) uint8, matching board_to_lc0_features's raw output (rule50
-    unscaled). Preprocessing (float cast + rule50/99) happens at the model boundary,
-    same as production (see make_pt_infer's is_lc0 branch)."""
-    return np.random.randint(0, 2, (batch_size, 112, 8, 8), dtype=np.uint8)
-
-
-def lc0_trt_preprocess(enc_np):
-    """Raw uint8 lc0 planes -> float32, rule50 (plane 109) /99, cast to float16 --
-    the ONNX graph's input is already-preprocessed float16, matching
-    train_pytorch.export_ts_to_onnx's lc0 dummy convention."""
-    x = enc_np.astype(np.float32)
-    x[:, 109] /= 99.0
-    return x.astype(np.float16)
-
-
-def random_xc0h_tokens(batch_size, K):
-    """(B, K*64+K+3) int32, matching board.history_tokens(K)'s flat layout:
-    K frames of 64 slim tokens (vocab 0..14) + K repetition flags (0/1)
-    + castling (0..15) + stm (0/1) + hmc (0..99ish)."""
-    n = K * 64 + K + 3
-    out = np.zeros((batch_size, n), dtype=np.int32)
-    out[:, :K * 64]          = np.random.randint(0, 15, (batch_size, K * 64))
-    out[:, K * 64:K * 64 + K] = np.random.randint(0, 2, (batch_size, K))
-    out[:, K * 64 + K]        = np.random.randint(0, 16, batch_size)
-    out[:, K * 64 + K + 1]    = np.random.randint(0, 2, batch_size)
-    out[:, K * 64 + K + 2]    = np.random.randint(0, 100, batch_size)
-    return out
-
-
-def random_xc0ha_row(batch_size, K):
-    """(B, K*65+3+768): the xc0h row then attack counts."""
-    atk = np.random.randint(0, 4, (batch_size, ATTACK_WIDTH))
-    return np.concatenate([random_xc0h_tokens(batch_size, K), atk], axis=1)
-
-
-def random_xc0bpa_row(batch_size, K):
-    """(B, K*96+768+5), pyfastchess xc0-bpa layout: packed bit planes, attack
-    counts, hmc, ep square (64 = none), rep/stm bits, castling, frames present."""
+def random_rows(batch_size):
+    """(B, 1349) uint8 in the pyfastchess xc0-bpa layout: packed bit planes,
+    attack counts, hmc, ep square (64 = none), rep/stm bits, castling, frames
+    present."""
+    K = HISTORY_K
     P = K * 96
-    out = np.zeros((batch_size, P + ATTACK_WIDTH + 5), dtype=np.uint8)
+    out = np.zeros((batch_size, XC0BPA_WIDTH), dtype=np.uint8)
     out[:, :P] = np.random.randint(0, 256, (batch_size, P))
     out[:, P:P + ATTACK_WIDTH] = np.random.randint(0, 4, (batch_size, ATTACK_WIDTH))
     for i, hi in enumerate((100, 65, 1 << (K + 1), 16, 1 << (K - 1))):
         out[:, P + ATTACK_WIDTH + i] = np.random.randint(0, hi, batch_size)
     return out
-
-
-INPUT_FNS = {"xc0h": random_xc0h_tokens, "xc0ha": random_xc0ha_row,
-             "xc0-bpa": random_xc0bpa_row}
 
 
 def load_results_csv():
@@ -252,19 +186,12 @@ def display_cached_result(label, cached, batch_sizes):
 # Inference wrappers
 # ---------------------------------------------------------------------------
 
-def make_pt_eager_infer(model, device, is_lc0=False):
+def make_pt_eager_infer(model, device):
     model = model.half().to(device).eval()
 
     def infer(enc_np):
         with torch.no_grad():
-            if is_lc0:
-                # raw uint8 lc0 planes -> float, rule50 (plane 109) /99 at the
-                # model-input boundary, matching train_pytorch.make_pt_infer
-                x = torch.from_numpy(enc_np).float().to(device)
-                x[:, 109] /= 99.0
-                x = x.half()
-            else:
-                x = torch.from_numpy(enc_np).to(device)
+            x = torch.from_numpy(enc_np).to(device)
             return tuple(o.float().cpu().numpy() for o in model(x))
 
     return infer
@@ -275,14 +202,13 @@ OUTPUT_NAMES = ["policy_logits", "value_out", "mch_out"]
 OUTPUT_WIDTHS = [POLICY_1858, 3, 1]
 
 
-def verify_outputs(model, device, label, batch=4, input_fn=None):
+def verify_outputs(model, device, label, batch=4):
     """Forward a small batch and check the head shapes.
 
     Returns (ok, outs_np, enc_np) so the caller can reuse the same inputs for
     the PT-vs-export comparison.
     """
-    input_fn = input_fn or random_tokens
-    enc_np = input_fn(batch)
+    enc_np = random_rows(batch)
     m = model.half().to(device).eval()
     with torch.no_grad():
         outs = m(torch.from_numpy(enc_np).to(device))
@@ -317,16 +243,13 @@ def compare_pt_vs_export(pt_outs, infer_fn, enc_np, label):
     return out
 
 
-def export_to_onnx(model, device, onnx_path, dummy=None):
+def export_to_onnx(model, device, onnx_path, dummy):
     import warnings
     import onnx
     from onnx import shape_inference as onnx_si
     print(f"  Exporting to ONNX (opset 18) ...")
     model = model.half().to(device).eval()
-    if dummy is None:
-        dummy = torch.zeros(1, SEQ_LEN, dtype=torch.long, device=device)
-    else:
-        dummy = dummy.to(device)
+    dummy = dummy.to(device)
     with torch.no_grad():
         names = OUTPUT_NAMES[:len(model(dummy))]
     with warnings.catch_warnings():
@@ -346,17 +269,10 @@ def export_to_onnx(model, device, onnx_path, dummy=None):
     print(f"  ONNX export done ({sz_mb:.1f} MB)")
 
 
-def make_trt_infer(onnx_path, cache_dir, max_bs=512, input_shape="64", preprocess_fn=None):
-    """input_shape: profile shape suffix after the batch dim, e.g. "64",
-    "112x8x8", or "393" (xc0h-K6's flat width). preprocess_fn(enc_np) -> np.ndarray
-    ready for session.run; defaults to a plain int64 cast (xc0/xc0h token inputs).
-    lc0 needs float32->rule50/99->float16, matching train_pytorch.make_pt_infer."""
+def make_trt_infer(onnx_path, cache_dir, max_bs=512):
     import hashlib
     import tensorrt
     import onnxruntime as ort
-
-    if preprocess_fn is None:
-        preprocess_fn = lambda x: x.astype(np.int64)
 
     h = hashlib.sha256()
     with open(onnx_path, "rb") as fh:
@@ -379,9 +295,9 @@ def make_trt_infer(onnx_path, cache_dir, max_bs=512, input_shape="64", preproces
         "trt_fp16_enable":          True,
         "trt_force_timing_cache":   True,
         "trt_max_workspace_size":   4 * 1024 * 1024 * 1024,
-        "trt_profile_min_shapes":   f"enc_in:1x{input_shape}",
-        "trt_profile_opt_shapes":   f"enc_in:{max_bs}x{input_shape}",
-        "trt_profile_max_shapes":   f"enc_in:{max_bs}x{input_shape}",
+        "trt_profile_min_shapes":   f"enc_in:1x{XC0BPA_WIDTH}",
+        "trt_profile_opt_shapes":   f"enc_in:{max_bs}x{XC0BPA_WIDTH}",
+        "trt_profile_max_shapes":   f"enc_in:{max_bs}x{XC0BPA_WIDTH}",
         "trt_timing_cache_enable":  True,
         "trt_timing_cache_path":    cache_dir,
     }
@@ -400,7 +316,7 @@ def make_trt_infer(onnx_path, cache_dir, max_bs=512, input_shape="64", preproces
     print(f"  [trt] ready in {elapsed:.1f}s")
 
     def infer(enc_np):
-        return session.run(None, {"enc_in": preprocess_fn(enc_np)})
+        return session.run(None, {"enc_in": enc_np})
 
     return infer, session
 
@@ -409,7 +325,7 @@ def make_trt_infer(onnx_path, cache_dir, max_bs=512, input_shape="64", preproces
 # Speed test
 # ---------------------------------------------------------------------------
 
-def speed_test(label, infer_fn, batch_sizes, input_fn=random_tokens):
+def speed_test(label, infer_fn, batch_sizes):
     print(f"\n  {'-'*56}")
     print(f"  {label}")
     print(f"  warmup={N_WARMUP}  iters={N_ITERS}")
@@ -417,7 +333,7 @@ def speed_test(label, infer_fn, batch_sizes, input_fn=random_tokens):
     print(f"  {'-'*7} {'-'*12} {'-'*13}")
     results = {}
     for b in batch_sizes:
-        inp = input_fn(b)
+        inp = random_rows(b)
         for _ in range(N_WARMUP):
             infer_fn(inp)
         t0 = time.perf_counter()
@@ -487,18 +403,18 @@ def main():
     csv_data    = load_results_csv()
     all_results = {}
 
-    def run_or_cached(lbl, infer_fn, params, input_fn=random_tokens):
+    def run_or_cached(lbl, infer_fn, params):
         hit = csv_data.get((lbl, params))
         if hit and all(b in hit for b in bs):
             return display_cached_result(lbl + " [fp16]", hit, bs)
-        result = speed_test(lbl + " [fp16]", infer_fn, bs, input_fn=input_fn)
+        result = speed_test(lbl + " [fp16]", infer_fn, bs)
         save_results_csv(lbl, params, result)
         return result
 
-    # everything in CONV_MODELS: same xc0h stem, same 1858/3 heads (plus MCH
-    # on m137f), so one loop covers them all
+    # everything in CONV_MODELS: same stem and heads, so one loop
+    # covers them all
     if not args.skip_convpure:
-        for label, builder, cfg, stem, in_dtype in CONV_MODELS:
+        for label, builder, cfg, stem in CONV_MODELS:
             print(f"\n{'='*60}")
             print(f"  {label}")
             # same seed for the eager and export builds, so the PT vs export
@@ -514,11 +430,7 @@ def main():
                 print(f"  spec estimate: ~{exp:,}  "
                       f"(delta {params - exp:+,}, {100.0 * (params - exp) / exp:+.2f}%)")
 
-            gen = INPUT_FNS[cfg.get("encoding", "xc0h")]
-            conv_input_fn = lambda b: gen(b, cfg["xc0h_K"]).astype(in_dtype)
-            width = encoding_width(cfg)
-            ok, pt_outs, enc_np = verify_outputs(
-                model, device, label, input_fn=conv_input_fn)
+            ok, pt_outs, enc_np = verify_outputs(model, device, label)
             if not ok:
                 print(f"  [SKIP] {label}: output verification failed")
                 del model; gc.collect(); torch.cuda.empty_cache()
@@ -532,8 +444,7 @@ def main():
                 print(f"\n  Building {label} PT eager ...")
                 eager = make_pt_eager_infer(model, device)
                 lbl = f"{label}  PT eager"
-                all_results[lbl] = run_or_cached(
-                    lbl, eager, params, input_fn=conv_input_fn)
+                all_results[lbl] = run_or_cached(lbl, eager, params)
                 del eager
             except Exception as e:
                 print(f"  [ERROR] {label} PT eager: {e}")
@@ -545,17 +456,14 @@ def main():
                 lbl = f"{label}  ORT TRT"
                 onnx_path = os.path.join(TRT_CACHE, f"{stem}_{params}.onnx")
                 if not os.path.exists(onnx_path):
-                    dummy = torch.from_numpy(conv_input_fn(1))
+                    dummy = torch.from_numpy(random_rows(1))
                     torch.manual_seed(SEED)
                     export_to_onnx(builder(cfg), device, onnx_path, dummy=dummy)
                 else:
                     print(f"  [TRT] ONNX cached: {onnx_path}")
-                trt_fn, trt_sess = make_trt_infer(
-                    onnx_path, TRT_CACHE, max_bs=max(bs),
-                    input_shape=str(width), preprocess_fn=lambda x: x)
+                trt_fn, trt_sess = make_trt_infer(onnx_path, TRT_CACHE, max(bs))
                 compare_pt_vs_export(pt_outs, trt_fn, enc_np, label)
-                all_results[lbl] = run_or_cached(
-                    lbl, trt_fn, params, input_fn=conv_input_fn)
+                all_results[lbl] = run_or_cached(lbl, trt_fn, params)
                 del trt_sess; gc.collect()
             except Exception as e:
                 print(f"  [ERROR] {label} TRT: {e}")

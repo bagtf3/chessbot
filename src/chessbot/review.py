@@ -4,11 +4,8 @@ import pickle
 # the retained list would otherwise grow for the life of the process; the
 # counters carry the whole-run view, this is only for the last-50 line
 RECENT_GAMES_CAP = 20000
-# lc0 log smoothing: EMA span and max window, in lc0 logs, and the vs_leela
-# move-time EMAs' starting values (s), looper side and lc0 server side
+# lc0 log smoothing: EMA span and max window, in lc0 logs
 LC0_LOG_SPAN = 5
-LC0_MOVE_EMA_SEED = 1.5
-LC0_SRV_EMA_SEED = 1.0
 # scout log smoothing over prints: span and starting values for mates found
 # and calls per print, and us per call
 SCOUT_LOG_SPAN = 8
@@ -1703,8 +1700,6 @@ class RecordKeeper(object):
         # per lc0 log: vs_leela move times (looper, server) and mean age as
         # EMAs over LC0_LOG_SPAN logs, max age as the max over the last
         # LC0_LOG_SPAN
-        self.lc0_move_ema = LC0_MOVE_EMA_SEED
-        self.lc0_srv_ema = LC0_SRV_EMA_SEED
         self.lc0_age_ema = None
         self.lc0_age_maxes = deque(maxlen=LC0_LOG_SPAN)
         self.scout_found_ema = SCOUT_FOUND_EMA_SEED
@@ -1715,6 +1710,7 @@ class RecordKeeper(object):
         self.scout_nodes_ema = None
         self.scout_max_ply = 0
         self.lc0_held = 0
+        self.lc0_paused = False
         self.lc0_probes_done = 0
         # set by the runner from the rescorer's own audit state each pass
         self.lc0_audit_ema = {}
@@ -1867,7 +1863,7 @@ class RecordKeeper(object):
         if not self.games_finished:
             console.out("(no games to break down)")
             console.out("~" * LOG_WIDTH)
-            self.log_lc0_stats()
+            self.log_lc0_stats(summed.get("n_groups", 0) > 0)
             self.log_loop_stats(summed, avged)
             return
 
@@ -1882,16 +1878,19 @@ class RecordKeeper(object):
             f"retrain number: {self.n_retrains}\n"
         )
         # chain log_loop_stats here as well
-        self.log_lc0_stats()
+        self.log_lc0_stats(summed.get("n_groups", 0) > 0)
         self.log_loop_stats(summed, avged)
         return
 
-    def log_lc0_stats(self):
+    def log_lc0_stats(self, search_follows=False):
         """Throughput of the lc0 server, kept out of [speed stats] so the
         selfplay numbers stay comparable across runs that do and do not have
         one. REQUESTS splits the router's two lanes, vs_leela moves and blunder
         checks, counted in positions; the audit scores lc0 and xc0 on the same
         positions."""
+        if self.lc0_paused:
+            console.out(" LC0 (paused) ".center(62, "="))
+            return
         fresh = [i for i in self.lc0_telemetry.values()
                  if i.get("ts", 0) >= time.time() - 180]
         if not fresh:
@@ -1909,16 +1908,6 @@ class RecordKeeper(object):
 
         (v_out, v_done), (c_out, c_done) = self.lc0_lanes[True], self.lc0_lanes[False]
         a = 2.0 / (LC0_LOG_SPAN + 1)
-        # request out to move played, and the server's search time, over the
-        # xc0 workers' last windows
-        xc0 = [i for i in self.telemetry.values()
-               if i.get("ts", 0) >= time.time() - 180]
-        for key, attr in (("lc0_move", "lc0_move_ema"), ("lc0_srv", "lc0_srv_ema")):
-            n = sum(i.get(f"{key}_n", 0) for i in xc0)
-            if n:
-                mv = sum(i[f"{key}_s"] * i[f"{key}_n"] for i in xc0
-                         if i.get(f"{key}_n")) / n
-                setattr(self, attr, getattr(self, attr) + a * (mv - getattr(self, attr)))
         age_max, age_mean = self.lc0_ages
         self.lc0_age_maxes.append(age_max)
         self.lc0_age_ema = (age_mean if self.lc0_age_ema is None
@@ -1930,12 +1919,11 @@ class RecordKeeper(object):
         def pair(label, value):
             return f"{label:<16}{value:<10}"
 
-        def lane(label, vs, checks):
-            return f"  {label:<28}{vs:>10}{checks:>18}"
+        def lane(label, vs, checks, per_check=""):
+            return f"  {label:<22}{vs:>10}{checks:>18}{per_check:>10}"
 
         lines = [
             " LC0 ".center(62, "="),
-            "SERVER",
             "  " + pair("moves/sec", f"{mps:.2f}")
             + pair("moves/hour", f"{mps * 3600:.0f}")
             + pair("active games", f"{active}"),
@@ -1943,33 +1931,31 @@ class RecordKeeper(object):
             + pair("net evals/sec", f"{pps:.0f}")
             + pair("cache hits", hit),
             "  " + pair("sims/move", f"{spm:.0f}") + pair("batch size", f"{batch:.0f}"),
-            "",
-            f"{'REQUESTS':<30}{'vs_leela':>10}{'blunder checks':>18}",
-            lane("answered", compact_count(v_done), compact_count(c_done)),
-            lane("waiting now", v_out, c_out),
-            lane("positions per check", "", avg),
+            f"{'REQUESTS':<24}{'vs_leela':>10}{'blunder checks':>18}{'pos/check':>10}",
+            lane("done / wait", f"{compact_count(v_done)} / {v_out}",
+                 f"{compact_count(c_done)} / {c_out}", avg),
             "  " + pair("held by runner", f"{self.lc0_held}")
             + pair("resends", f"{self.lc0_resends}"),
             "  " + pair("oldest wait", f"{max(self.lc0_age_maxes):.0f}s")
             + pair("average wait", f"{self.lc0_age_ema:.0f}s"),
-            f"  vs_leela move takes {self.lc0_move_ema:.2f}s, "
-            f"{self.lc0_srv_ema:.2f}s of it searching",
         ]
 
         E = self.lc0_audit_ema
         if 'lc0' in E:
-            lines += ["", f"{'AUDIT (lower is better)':<30}{'lc0':>10}{'xc0':>10}"
-                          f"{'lc0 ahead by':>16}"]
+            lines.append(f"{'AUDIT (lower is better)':<30}{'lc0':>10}{'xc0':>10}"
+                         f"{'uplift':>16}")
             for name, lk, xk in (("CPL", 'lc0', 'xc0'), ("TSL", 'lc0_tsl', 'xc0_tsl')):
                 if lk in E:
                     lines.append(f"  {name:<28}{E[lk]:>10.1f}{E[xk]:>10.1f}"
                                  f"{E[xk] - E[lk]:>16.1f}")
-            lines.append(f"  positions audited: {self.lc0_audit_n} (ema 2k)")
+            line = f"  {compact_count(self.lc0_audit_n)} audited (ema 2k)"
             if self.lc0_confirm_n:
                 pct = 100.0 * self.lc0_confirm_ok / self.lc0_confirm_n
-                lines.append(f"  lc0 had a good move on {self.lc0_confirm_ok} of "
-                             f"{self.lc0_confirm_n} xc0 blunders ({pct:.1f}%)")
-        lines.append("=" * 62)
+                line += (f", lc0 better on {compact_count(self.lc0_confirm_ok)}/"
+                         f"{compact_count(self.lc0_confirm_n)} blunders ({pct:.1f}%)")
+            lines.append(line)
+        if not search_follows:
+            lines.append("=" * 62)
         for line in lines:
             console.out(line.rstrip())
 
@@ -1983,7 +1969,6 @@ class RecordKeeper(object):
         s_cached = summed.get("s_cached", 0)
         s_cached_clean = summed.get("s_cached_clean", 0)
         s_leaves_clean = summed.get("s_leaves_clean", 0)
-        s_fast_stops = summed.get("s_fast_stops", 0)
         s_short = summed.get("s_short", 0)
         s_blocked = summed.get("s_blocked", 0)
         s_puct = summed.get("s_puct", 0)
@@ -2010,7 +1995,6 @@ class RecordKeeper(object):
             pct_cached_overall = 100.0 * s_cached / max(1, total_overall)
         pct_term_overall = 100.0 * s_terminals / max(1, total_overall)
 
-        fp_pct = 100.0 * s_fast_stops / n_groups
         short_pct = 100.0 * s_short / n_groups
         mbs_pct = [100.0 * summed.get(k, 0) / n_groups
                    for k in ("s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16")]
@@ -2053,25 +2037,6 @@ class RecordKeeper(object):
         durations = [g.get("duration", 0.0) for g in last50]
         runtime = compact_span(np.mean(durations)) if sum(durations) > 0 else ""
 
-        def row(tag, left, right=()):
-            # (label, value) pairs; label/value widths per slot, left then right
-            cells = [f"{k:<{kw}}{v:<{vw}}" for (k, v), kw, vw
-                     in zip(left, (8, 12), (8, 8))]
-            cells += [f"{k:<11}{v:<7}" for k, v in right]
-            line = f"[{tag:<5}]  " + "".join(cells[:2]) + "| " + "".join(cells[2:])
-            console.out(line.rstrip())
-
-        console.out("-" * LOG_WIDTH)
-        row("total", [("puct", compact_count(s_puct)),
-                      ("leaves", compact_count(total_overall))],
-            [("new leaves", compact_count(s_collected)),
-             ("new/move", f"{new_per_move:.0f} ({new_per_sim:.2f})")])
-        row("loop", [("calls/s", f"{summed.get('calls_per_s', 0.0):.0f}"),
-                     ("games/pass", f"{games_per_pass:.1f}")],
-            [("got/req", f"{avg_new:.2f} / {avged['mbs']:.2f}")])
-        # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
-        row("stops", [("short", f"{short_pct:.1f}%"), ("fp", f"{fp_pct:.2f}%")],
-            [("2/4/8/16", "/".join(f"{x:.0f}" for x in mbs_pct))])
         self.scout_found_ema = ema_step(self.scout_found_ema, s_scout_found,
                                         SCOUT_LOG_SPAN)
         self.scout_calls_ema = ema_step(self.scout_calls_ema, s_scout, SCOUT_LOG_SPAN)
@@ -2090,29 +2055,50 @@ class RecordKeeper(object):
                                       else ema_step(self.scout_hit_ply_ema, hp_val, SCOUT_LOG_SPAN))
         found_ema, calls_ema = self.scout_found_ema, self.scout_calls_ema
         found_pct = 100.0 * found_ema / calls_ema if calls_ema else 0.0
-        row("cache", [("cached", f"{pct_cached_overall:.1f}%"),
-                      ("terminal", f"{pct_term_overall:.1f}%")],
-            # EMAs over prints: mates found/scout calls, found %, us per call
-            [("scout", f"{compact_count(found_ema)}/{compact_count(calls_ema)} "
-                       f"{found_pct:.1f}% {self.scout_us_ema:.0f}us")])
-        if s_scout or self.scout_max_ply:
-            d_str = f"{self.scout_depth_ema:.1f}" if self.scout_depth_ema is not None else "-"
-            hp_str = f"{self.scout_hit_ply_ema:.1f}" if self.scout_hit_ply_ema is not None else "-"
-            nd_str = f"{self.scout_nodes_ema:.0f}" if self.scout_nodes_ema is not None else "-"
-            row("scout", [("depth", d_str), ("hit_ply", hp_str)],
-                [("max_ply", f"{self.scout_max_ply}"), ("nodes/c", nd_str)])
-        row("pred", [("fill", f"{apl:.1f}"), ("duty", f"{duty_cycle * 100:.1f}%")],
-            [("preds/s",
-              f"{realized_preds_per_sec:.0f} / {preds_per_sec:.0f}")])
-        row("pred", [("gap", f"{infer_gap:.3f}s"), ("wait", f"{pred_wait:.3f}s")])
-        row("skip", [("avoid", f"{avoided_r:.2f}"),
-                     ("skip:prune", f"{skip_to_prune:.0f}")],
-            [("must_visit", f"{must_pct:.1f}%"),
-             ("avoid/leaf", f"{avoid_per_leaf:.0f}")])
-        row("puct", [("depth", f"{avg_depth:.1f}"),
-                     ("evals/leaf", f"{puct_per_leaf:.0f}")],
-            [("blocked", f"{blocked_pct:.1f}%"), ("sharp", f"{sharp_pct:.1f}%")])
-        row("games", [("active", f"{n_active:.0f}"), ("avg_ply", f"{avg_ply:.1f}")],
-            [("sims/move", f"{sims_per_move:.0f}")]
-            + ([("last50", runtime)] if runtime else []))
-        console.out("-" * LOG_WIDTH)
+        d, hp, nodes = (
+            "-" if v is None else f"{v:{f}}" for v, f in (
+                (self.scout_depth_ema, ".1f"), (self.scout_hit_ply_ema, ".1f"),
+                (self.scout_nodes_ema, ".0f")))
+
+        def row(*cells):
+            # (label, value) in up to three fixed columns
+            line = ""
+            for (label, value), lw, width in zip(cells, (15, 12, 12), (22, 21, 0)):
+                line += f"{f'{label:<{lw}}{value}':<{width - 1}} " if width else (
+                    f"{label:<{lw}}{value}")
+            console.out(line.rstrip())
+
+        console.out(" SEARCH ".center(62, "="))
+        row(("active", f"{n_active:.0f}"), ("avg_ply", f"{avg_ply:.1f}"),
+            ("last50", runtime or "-"))
+        row(("sims/move", f"{sims_per_move:.0f}"),
+            ("new/move", f"{new_per_move:.0f} ({new_per_sim:.2f})"))
+        row(("preds/s", f"{realized_preds_per_sec:.0f}"),
+            ("ideal", f"{preds_per_sec:.0f}"), ("duty", f"{duty_cycle * 100:.1f}%"))
+        row(("fill", f"{apl:.1f}"), ("wait", f"{pred_wait:.3f}s"),
+            ("gap", f"{infer_gap:.3f}s"))
+        console.out("")
+        row(("puct evals", compact_count(s_puct)),
+            ("evals/leaf", f"{puct_per_leaf:.0f}"), ("depth", f"{avg_depth:.1f}"))
+        row(("leaves", compact_count(total_overall)),
+            ("new leaves", compact_count(s_collected)),
+            ("cached", f"{pct_cached_overall:.1f}%"))
+        console.out(f"{'calls/s':<15}{summed.get('calls_per_s', 0.0):<7.0f}"
+                    f"{'games/pass':<12}{games_per_pass:<9.1f}"
+                    f"got/req {avg_new:.2f}/{avged['mbs']:.2f}")
+        row(("short", f"{short_pct:.1f}%"), ("blocked", f"{blocked_pct:.1f}%"),
+            ("terminal", f"{pct_term_overall:.1f}%"))
+        # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
+        steps = "/".join(f"{x:.0f}" for x in mbs_pct)
+        console.out(f"{'mbs':<15}{'2/4/8/16':<12}{steps}")
+        console.out("")
+        row(("avoid", f"{avoided_r:.2f}"), ("avoid/leaf", f"{avoid_per_leaf:.0f}"),
+            ("skip/prune", f"{skip_to_prune:.0f}"))
+        row(("must_visit", f"{must_pct:.1f}%"), ("sharp boost", f"{sharp_pct:.1f}%"))
+        # EMAs over prints: mates found/scout calls, found %, us per call
+        found = (f"{compact_count(found_ema)}/{compact_count(calls_ema)} "
+                 f"{found_pct:.1f}%  {self.scout_us_ema:.0f}us")
+        console.out(f"{'scout':<15}{found:<28}{'nodes/c':<12}{nodes}")
+        row(("scout depth", d), ("hit_ply", hp),
+            ("max_ply", f"{self.scout_max_ply}"))
+        console.out("=" * 62)

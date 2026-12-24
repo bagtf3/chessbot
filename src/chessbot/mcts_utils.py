@@ -16,7 +16,6 @@ from pyfastchess import CTRL_CHECK_EVERY, LEAF_XC0BPA, terminal_value_white_pov
 from pyfastchess import SearchParams
 
 from chessbot import ENDGAME_LOC, EFFORT_SCALE_TABLE
-from chessbot.config import XC0H_K
 from chessbot.utils import rnd, proven_mate, blend_to_uniform
 
 # C++ search param names; the trailing-underscore entries are derived flags
@@ -178,7 +177,7 @@ class MCTSTree(fasttree):
         params.update(scout_params(cfg))
         params.update(self.move_params())
         super().__init__(board, params)
-        if cfg.encoding_type == "xc0-bpa":
+        if cfg.inference_backend != "lc0_trt":
             self.set_leaf_encoding(LEAF_XC0BPA)
 
         # sim_stop_reason stays Python-owned: apply_expert_result writes the
@@ -499,7 +498,6 @@ class ChessGame(object):
             "start_ply": len(self.preopen_moves_uci),
             "preopen_moves_uci": self.preopen_moves_uci,
             "history_uci": self.board.history_uci(),
-            "encoding": cfg.encoding_type,
             "c_puct": cfg.c_puct,
             "sims_ceiling": cfg.sims_ceiling,
             "sims_schedule": cfg.sims_schedule,
@@ -667,10 +665,7 @@ class ChessGame(object):
                         "policy": sparse_pol,
                         "candidate_moves": [],
                     }
-                    if cfg.encoding_type == "xc0-bpa":
-                        rec["xc0bpa"] = self.board.encode("xc0-bpa")
-                    elif cfg.encoding_type == "xc0h":
-                        rec["xc0h"] = self.board.history_tokens(XC0H_K)
+                    rec["xc0bpa"] = self.board.encode("xc0-bpa")
                     self.tree_data[self.plies] = rec
                     self.board.push_uci(mv)
                     if self.python_chess_board is not None:
@@ -800,10 +795,7 @@ class ChessGame(object):
             "children_visited": visited_children,
             "total_children": total_children,
         }
-        if self.config.encoding_type == "xc0-bpa":
-            data["xc0bpa"] = np.asarray(self.board.encode("xc0-bpa"), dtype=np.uint8)
-        else:
-            data["xc0h"] = np.asarray(self.board.history_tokens(XC0H_K), dtype=np.int16)
+        data["xc0bpa"] = np.asarray(self.board.encode("xc0-bpa"), dtype=np.uint8)
         # xc0's proven mates, pov_mate convention
         played = next((cd for cd in details if cd.uci == mv), None)
         data["xc0_mate_distance"] = proven_mate(root.lo, root.hi, root.end_plies, turn)
@@ -908,7 +900,7 @@ class ChessGame(object):
 
     def play_lc0_reply(self, lc0, method, xc0_move):
         """lc0's search becomes the ply's record. The NN fields (P_raw, P,
-        root_wdl_nn, xc0h) stay xc0's, read from its own search of the same
+        root_wdl_nn, xc0bpa) stay xc0's, read from its own search of the same
         position, so rescore scores lc0's target against xc0's net with the
         code it runs on every xc0 ply."""
         mv = lc0["move_played"]
@@ -925,7 +917,7 @@ class ChessGame(object):
                          else rnd(_now() - start, 3) if start is not None else None),
                    expert_move_time=lc0.get("time"))
         if own is not None:
-            for k in ("root_wdl_nn", "root_mch_nn", "root_mch", "xc0h", "xc0bpa"):
+            for k in ("root_wdl_nn", "root_mch_nn", "root_mch", "xc0bpa"):
                 if k in own:
                     rec[k] = own[k]
             priors = {c["uci"]: (c["P_raw"], c["P"]) for c in own["candidate_moves"]}

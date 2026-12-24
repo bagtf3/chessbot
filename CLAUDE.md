@@ -38,7 +38,7 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 ## How It Works
 Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and
 validation: `XERCES.md`. Read it when a task needs it.
-- History planes (`xc0h`) beat no-history head-to-head. Do not resurrect the
+- History planes beat no-history head-to-head. Do not resurrect the
   no-history variant as a default.
 
 ## Repo docs

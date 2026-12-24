@@ -462,17 +462,15 @@ def test_muon_and_adamw_opt_state_roundtrip_cpu():
 
 def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
     import pyfastchess
-    from chessbot.infer_ort_trt import ENC_DTYPE, ENC_SHAPE, enc_dummy
+    from chessbot.infer_ort_trt import ENC_DTYPE, enc_dummy
     from chessbot.mcts_utils import MCTSTree
     from chessbot.opening_counts import OpeningCounts
 
-    assert ENC_SHAPE["xc0-bpa"] == "1349"
-    assert ENC_DTYPE["xc0-bpa"] == "uint8"
-    dum = enc_dummy(32, "xc0-bpa")
+    assert ENC_DTYPE == "uint8"
+    dum = enc_dummy(32)
     assert dum.shape == (32, 1349) and dum.dtype == np.uint8
 
     cfg = Config()
-    cfg.encoding_type = "xc0-bpa"
     b = pyfastchess.Board()
     tree = MCTSTree(b, cfg)
     assert tree.leaf_encoding == pyfastchess.LEAF_XC0BPA
@@ -628,7 +626,7 @@ def test_three_head_start_pass_and_eval_set_losses_cpu():
     X, P, Y, vw, pw, md = records_to_arrays(recs)
     assert X.dtype == np.uint8 and md.tolist() == [2, 0, -3]
 
-    sp = start_pass(m, X, P, Y, batch_size=2, encoding_type="xc0-bpa",
+    sp = start_pass(m, X, P, Y, batch_size=2, 
                     keep=[0, 2], md=md, device="cpu")
     assert sp["lp"].shape == (3,) and sp["lv"].shape == (3,) and sp["lm"].shape == (3,)
     assert np.isfinite(sp["lm"]).all()
@@ -637,7 +635,7 @@ def test_three_head_start_pass_and_eval_set_losses_cpu():
     m.mch_logit = True
     prepped = prep_eval_set((X, P, Y, vw, pw, md))
     vec, lp_m, lv_m = eval_set_losses(m, prepped, batch_size=2, policy_lw=1.0,
-                                      value_lw=1.0, encoding_type="xc0-bpa",
+                                      value_lw=1.0, 
                                       mch_lw=0.5, device="cpu")
     assert vec.shape == (3,) and np.isfinite(vec).all()
     assert vec.mean() > lp_m + lv_m  # MCH contribution is strictly positive

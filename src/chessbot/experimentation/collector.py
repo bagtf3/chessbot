@@ -58,7 +58,7 @@ COLLECTIONS_DIR = r"D:\Data\chessbot_data\experiments\collections"
 SEARCH_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "ctrl_search.yaml")
 # collection yaml keys outside DEFAULTS; model is a dir holding model.json
-# (onnx file name and encoding_type) beside the onnx and its TRT engine cache
+# (onnx file name) beside the onnx and its TRT engine cache
 RUN_KEYS = ("name", "model", "corpus", "resume")
 # deepest SF eval per (full FEN, move) across every collection
 SF_CACHE = os.path.join(COLLECTIONS_DIR, "sf_cache.pkl")
@@ -599,15 +599,7 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
     out = Output(out_dir, coll["shard_size"], f"w{wid}")
     macro = cfg.macro_batch
     forest = MCTSForest()
-    enc = cfg.encoding_type
-    if enc == "xc0-bpa":
-        batch_encoder = forest.get_all_leaf_rows
-    elif enc == "xc0h":
-        batch_encoder = forest.get_all_history_tokens
-    elif enc == "lc0":
-        batch_encoder = forest.get_all_lc0_features
-    else:
-        batch_encoder = forest.get_all_encoded
+    batch_encoder = forest.get_all_leaf_rows
     teacher = Teacher(cfg.sf_config, coll["sf_engines"], seed=load_sf_cache(),
                       log_path=os.path.join(out_dir, f"sf_evals_w{wid}.pkl"),
                       hash_mb=coll["sf_hash"])
@@ -841,13 +833,12 @@ def load_net(model_dir):
     return net
 
 
-def load_search(net):
-    """SEARCH_CONFIG over Config defaults, with the network's encoding.
+def load_search():
+    """SEARCH_CONFIG over Config defaults.
     Returns (cfg, the search config's own keys)."""
     with open(SEARCH_CONFIG) as f:
         search = yaml.safe_load(f)
     cfg = Config.from_dict(search)
-    cfg.update({"encoding_type": net["encoding_type"]})
     if cfg.dirichlet_eps or cfg.sampleable:
         raise ValueError(f"[collect] {SEARCH_CONFIG}: no root noise or sampleables")
     if cfg.ctrl_enable:
@@ -888,7 +879,7 @@ def run_collection(path):
     if coll["max_trees"] is None:
         coll["max_trees"] = 2 * coll["max_live"]
     net = load_net(raw["model"])
-    cfg, search = load_search(net)
+    cfg, search = load_search()
 
     if raw.get("resume"):
         out_dir = os.path.join(COLLECTIONS_DIR, raw["resume"])

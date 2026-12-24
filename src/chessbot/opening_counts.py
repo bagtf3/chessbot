@@ -10,7 +10,7 @@ scaled by its position's band weight, so often-seen openings are thinned out of
 the buffer rather than reweighted inside it.
 
 Counts live in one flat float32 table indexed by a hash of the encoded board's
-current-position frame, x[:64]: a single-row count-min sketch. At 1 << 25 slots
+current-position frame, x[:96]: a single-row count-min sketch. At 1 << 25 slots
 (128 MiB) and ~315k distinct openings per run, occupancy stays under 1%; roughly
 0.5% of positions share a slot with another, almost always two singletons
 colliding into a 0.95 weight. Not worth mitigating.
@@ -39,7 +39,6 @@ so tune aggression by editing the table, not the decay.
 """
 import os
 import zlib
-from collections import Counter
 
 import numpy as np
 
@@ -55,8 +54,8 @@ KEY_MASK = TABLE_SIZE - 1
 # keeps the weights it arrived with.
 REWEIGHT_INELIGIBLE = -1
 
-# Length of the current-position frame at the head of every token encoding.
-POS_FRAME = 64
+# the current frame of an xc0-bpa row: 12 piece bitboards of 8 bytes
+FRAME_BYTES = 96
 
 COUNTS_DECAY_FACTOR = 0.995
 # the table is saved to disk every COUNTS_SAVE_EVERY decays (shard writes)
@@ -90,14 +89,9 @@ def absolute_ply(board):
 
 
 def slot_from_x(x):
-    """Table slot from an encoded board's current-position frame.
-
-    xc0-bpa stores frame 0 across 96 packed bitplane bytes (12 planes * 8 bytes);
-    token encodings store frame 0 in the first POS_FRAME (64) entries.
-    """
-    arr = np.asarray(x)
-    n = 96 if (arr.ndim == 1 and arr.dtype == np.uint8 and len(arr) == 1349) else POS_FRAME
-    return zlib.crc32(arr[:n].tobytes()) & KEY_MASK
+    """Table slot from an encoded board's current-position frame."""
+    frame = np.asarray(x)[:FRAME_BYTES]
+    return zlib.crc32(frame.tobytes()) & KEY_MASK
 
 
 def band_weights(counts):
@@ -257,39 +251,3 @@ def apply_repeat_weights(chunk, keys, counts):
     """
     w, elig = counts.weights(keys, chunk)
     return reweight_and_rectify(chunk, w, elig)
-
-
-# Historic shards never pass through LiveBuffer, so they arrive at a flat
-# 1.0 while selfplay openings have been suppressed -- which would leave historic
-# carrying more startpos mass than primary despite being the smaller source.
-# The historic build already thins repeats by dropping them, so what is
-# left needs only a light touch: measured on a real 8-shard draw, 99.67% of
-# records sit at 1.00 and total mass shed is 0.12%.
-HISTORIC_DUP_BOUNDS = np.array([2, 4, 10])
-HISTORIC_DUP_WEIGHTS = np.array([1.00, 0.85, 0.66, 0.33], dtype=np.float32)
-
-
-def historic_dup_weights(records):
-    """Weight each record by how often its position repeats in this batch.
-
-    Keyed on x[:64], the current-position frame of the xc0h encoding, which is
-    the only position handle a historic record carries -- there is no board and no
-    ply counter to reach for, so this cannot share the zobrist counter above.
-    Counting within the loaded batch rather than globally keeps it self-
-    contained and makes the rectification exact over the same set.
-    """
-    keys = [r[0][:64].tobytes() for r in records]
-    counts = Counter(keys)
-    n = np.array([counts[k] for k in keys])
-    return HISTORIC_DUP_WEIGHTS[
-        np.searchsorted(HISTORIC_DUP_BOUNDS, n, side='left')]
-
-
-def apply_historic_dup_weights(records):
-    """Light repeat-suppression for the historic draw, mass-preserving.
-
-    Historic only. Replay is left alone deliberately: it mixes historic seeds with
-    aged primary shards that already carry opening weights, so reweighting it
-    would compound them, and its historic share ages out on its own.
-    """
-    return reweight_and_rectify(records, historic_dup_weights(records))

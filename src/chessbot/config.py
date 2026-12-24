@@ -3,8 +3,10 @@ from copy import deepcopy
 import os
 import yaml, json
 
-# xc0h history frame count; fixed, never modulated.
-XC0H_K = 6
+# MCH target: signed Hill function of the mate distance; MCH_K is the
+# half-strength distance, MCH_P the Hill coefficient
+MCH_K = 6.0
+MCH_P = 3.0
 
 class Config(object):
     """
@@ -206,11 +208,9 @@ class Config(object):
     # LC0 distillation enrichment
     lc0_distill_model_name = ''   # e.g. 't1-large'; trt cache path via LC0_DISTILL_TRT_CACHE env
 
-    # board encoding fed to the model; selfplay and retrain must agree.
-    encoding_type            = "xc0"        # "xc0" | "xc0h" | "xc0-bpa" | "lc0"
-
     # inference backend; retrain is always pt_eager, not a config knob.
-    inference_backend        = "ort_trt"  # "ort_trt" | "lc0_trt"
+    # "ort_trt" feeds the model xc0-bpa rows; "lc0_trt" is the lc0 workers'
+    inference_backend        = "ort_trt"
     trt_model_name           = ""          # ort_trt: cache prefix (e.g. "xc0_precond")
     trt_cache                = ""          # ort_trt: path to TRT engine cache dir
     onnx_path                = ""          # runtime: active exported ONNX path

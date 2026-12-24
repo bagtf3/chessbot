@@ -172,7 +172,7 @@ class FakeTeacher:
 
 def fake_nn(forest):
     """Deterministic per position: the same leaf always gets the same output."""
-    keys, _ = forest.get_all_history_tokens()
+    keys, _ = forest.get_all_leaf_rows()
     if not len(keys):
         return
     wdl = np.zeros((len(keys), 3), np.float32)

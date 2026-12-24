@@ -36,14 +36,6 @@ from chessbot.opening_counts import (
 SKIP_SCENARIOS = {"UHO"}
 
 
-def encode_board(board, encoding_type, history_K):
-    if encoding_type == "lc0":
-        return board.lc0_features()
-    if encoding_type == "xc0h":
-        return board.history_tokens(history_K)
-    return np.array(board.encode_64_tokens(), dtype=np.int16)
-
-
 def load_log(path):
     if path.endswith(".gz"):
         with gzip.open(path, "rb") as f:
@@ -65,7 +57,6 @@ def seed(run_dir, n_games, pool_mult=6, seed_val=0):
 
     counts = OpeningCounts(os.path.join(run_dir, COUNTS_FILE))
     used = skipped_uho = skipped_val = 0
-    enc_seen = set()
 
     for path in pool:
         if used >= n_games:
@@ -78,20 +69,16 @@ def seed(run_dir, n_games, pool_mult=6, seed_val=0):
             skipped_val += 1
             continue
 
-        enc = g.get("encoding_type", "xc0h")
-        hk = g.get("history_K", 6)
-        enc_seen.add((enc, hk))
-
         board = pf.Board(g["start_fen"])
         for mv in g["moves_played"]:
             if absolute_ply(board) > MAX_TRACKED_PLY:
                 break
-            x = encode_board(board, enc, hk)
+            x = board.encode("xc0-bpa")
             counts.bump(counts.key(board, x))
             board.push_uci(mv)
         used += 1
 
-    return counts, used, skipped_uho, skipped_val, enc_seen
+    return counts, used, skipped_uho, skipped_val
 
 
 def main():
@@ -101,10 +88,9 @@ def main():
     args = ap.parse_args()
 
     run_dir = os.path.join(SP_DIR, args.run_tag)
-    counts, used, s_uho, s_val, enc_seen = seed(run_dir, args.games)
+    counts, used, s_uho, s_val = seed(run_dir, args.games)
 
     print(f"games used {used}  (skipped {s_uho} UHO, {s_val} validation)")
-    print(f"encodings seen: {sorted(enc_seen)}")
     print(f"bumps {counts.n_bumps}  distinct slots {counts.occupancy()}")
 
     nz = np.flatnonzero(counts.counts)

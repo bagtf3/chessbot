@@ -29,7 +29,7 @@ import torch
 NS_A, NS_B, NS_C = 3.4445, -4.7750, 2.0315
 
 
-def newton_schulz_batched(G: torch.Tensor, steps: int = 5, eps: float = 1e-7) -> torch.Tensor:
+def newton_schulz_batched(G: torch.Tensor, steps: int = 5, eps: float = 1e-7):
     """Batched 5-step quintic Newton-Schulz on ``[B, R, C]`` with ``R <= C``.
 
     Normalizes in fp32 so Frobenius norm never underflows/overflows, then runs

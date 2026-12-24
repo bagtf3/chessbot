@@ -3,40 +3,26 @@
 Reference for the pipeline, model and search. Rules and preferences for
 agents live in `CLAUDE.md`.
 
-## Board Encoding (the sauce)
-64 integer tokens, one per square, always in STM-as-white orientation (flip via `sq ^ 56`).
+## Board Encoding
+xc0-bpa: one uint8 row per position, always STM-as-white. The model has no other
+input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
+`backend.hpp`.
 
-| Token | Meaning |
-|---|---|
-| 0 | Empty |
-| 1-5 | STM pawn, knight, bishop, rook, queen |
-| 6 | STM king, no castling rights |
-| 7 | STM king, kingside only |
-| 8 | STM king, queenside only |
-| 9 | STM king, both sides (BASE=9) |
-| 10-18 | OPP pieces (same structure, +9 offset) |
-| 19 | En passant square |
-
-- Castling rights encoded into the king token — no separate planes needed
-- EP encoded as a token ON the ep square — model gets spatial/file context for free
-- History planes ARE used: `encoding_type=xc0h` with `history_K` past-ply boards stacked
-  into the position embedding. The "AZ history planes are cargo cult" hypothesis was
-  tested head-to-head against a no-history encoding and rejected decisively — history
-  helps. Do not resurrect the no-history variant as a default.
-- vocab_size=21 in all models
+- `HISTORY_K` frames of 12 piece bitboards (current position first)
+- attack counts per square for both sides
+- halfmove clock, en passant square, repetition flags, side to move, castling,
+  and which history frames are present
+- History planes beat no-history head-to-head. Do not resurrect the no-history
+  variant.
 
 ## Active Model Architecture
-m137_8c8t: `build_pt_expandy_swiglu` (registry key `m13-7-8c8t-d256`):
-- xc0h stem -> plain + gated expandy convs -> add pos -> FF + SwiGLU tx blocks,
-  LayerNorm throughout
-- Gated expandy: grouped 3x3 + 1x1 pointwise, sigmoid gate per square/channel
-- Per-channel PReLU; tanh-gated attention on SwiGLU blocks
-- Global accumulator tokens for W/D/L, SmartGate and from/to policy
-- SmartGate: policy - scale * sigmoid(gate_raw), suppress-only, legality BCE gate loss
+`m137_4g10t_d256s`, built by `build_pt_m137_franken`:
+- xc0-bpa stem -> gated expandy convs -> add pos -> SwiGLU tx blocks
+- Per-channel PReLU; every attention output gated by a sigmoid of its query
+- Policy: 1858 logits, unmasked, so training masks illegal moves in the loss
+- Value: WDL 3-class (STM-POV) and a tanh MCH head
 - PyTorch fp16 autocast
-- Policy: 1858 legal logits scattered to 4288 flat
-- Value: WDL 3-class softmax, STM-POV
-- Inference: ORT+TRT fp16 via `infer_ort_trt.py` / `prepare_trt`
+- Inference: ORT+TRT fp16 via `infer_ort_trt.py`
 - Dims, block counts and init values live in the builder in `model.py` (a path
   for when a task needs them, not an instruction to go look)
 

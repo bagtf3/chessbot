@@ -16,11 +16,9 @@ import uuid
 import numpy as np
 import zstandard
 
+from chessbot.config import MCH_K, MCH_P
+
 XC0BPA_WIDTH = 1349
-# MCH target: signed Hill function of the mate distance; MCH_K is the
-# half-strength distance, MCH_P the Hill coefficient
-MCH_K = 5.0
-MCH_P = 3.0
 PLANES_WIDTH = 6 * 12 * 8
 META = PLANES_WIDTH + 12 * 64
 SHARD_SUFFIX = ".pkl.zst"

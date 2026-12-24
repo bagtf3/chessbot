@@ -34,10 +34,11 @@ import torch.nn.functional as F
 from torch.amp import GradScaler, autocast
 
 from chessbot.model import PT_BUILDERS, VARIANTS
+from chessbot.config import MCH_K, MCH_P
 from chessbot.replay_buffer import SHARD_SIZE
 from chessbot.utils import compact_count
 from chessbot.pretrain_data import (
-    MCH_K, MCH_P, SHARD_SUFFIX, XC0BPA_WIDTH, mch_target, new_shard_path, read_shard,
+    SHARD_SUFFIX, XC0BPA_WIDTH, mch_target, new_shard_path, read_shard,
     write_shard,
 )
 

@@ -747,6 +747,7 @@ class SelfPlayRunner:
         self.recorder.lc0_ages = self.lc0_router.ages()
         self.recorder.lc0_resends = self.lc0_router.resends
         self.recorder.lc0_held = len(self.lc0_hold)
+        self.recorder.lc0_paused = "lc0" in self.paused_kinds
         return sent
 
     def ingest_lc0_chains(self):
@@ -965,8 +966,7 @@ class SelfPlayRunner:
         ctrl_r, ctrl_w = self.ctx.Pipe(duplex=False)
         ready_q = self.ctx.Queue()
         ready_ev, release_ev = self.ctx.Event(), self.ctx.Event()
-        spec = {"max_bs": cfg.macro_batch, "encoding": cfg.encoding_type,
-                "n_threads": cfg.infer_server_threads}
+        spec = {"max_bs": cfg.macro_batch, "n_threads": cfg.infer_server_threads}
         p = self.ctx.Process(
             target=server_main,
             args=(spec, self.server_load_cmd(), [r for r, _ in reqs],

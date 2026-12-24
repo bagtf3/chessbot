@@ -27,7 +27,8 @@ from multiprocessing.connection import wait
 
 import numpy as np
 
-from chessbot.infer_ort_trt import ENC_DTYPE, ENC_SHAPE, enc_dummy, make_trt_session
+from chessbot.infer_ort_trt import ENC_DTYPE, enc_dummy, make_trt_session
+from chessbot.pretrain_data import XC0BPA_WIDTH
 
 OUT_NAMES = ["policy_logits", "value_out"]
 ORT_DTYPES = {"tensor(float16)": "float16", "tensor(float)": "float32"}
@@ -42,9 +43,9 @@ def _out_names(sess):
 
 def load_sessions(cmd, spec):
     sessions = [make_trt_session(cmd["onnx"], cmd["model_name"], cmd["trt_dir"],
-                                 spec["max_bs"], spec["encoding"])
+                                 spec["max_bs"])
                 for _ in range(spec["n_threads"])]
-    dummy = enc_dummy(spec["max_bs"], spec["encoding"])
+    dummy = enc_dummy(spec["max_bs"])
     for sess in sessions:
         sess.run(_out_names(sess), {"enc_in": dummy})
     return sessions
@@ -55,7 +56,7 @@ def make_slots(n_slots, spec, sess):
     outs = {o.name: o for o in sess.get_outputs()}
     max_bs = spec["max_bs"]
     shapes = {
-        "enc": ((max_bs, int(ENC_SHAPE[spec["encoding"]])), ENC_DTYPE[spec["encoding"]]),
+        "enc": ((max_bs, XC0BPA_WIDTH), ENC_DTYPE),
         "pol": ((max_bs, outs["policy_logits"].shape[1]),
                 ORT_DTYPES[outs["policy_logits"].type]),
         "wdl": ((max_bs, 3), ORT_DTYPES[outs["value_out"].type]),
@@ -78,7 +79,7 @@ def make_slots(n_slots, spec, sess):
 
 def server_main(spec, first_load, reqs, reps, ctrl, ready_q, ready_ev,
                 release_ev):
-    """spec: max_bs, encoding, n_threads. first_load: the initial load cmd."""
+    """spec: max_bs, n_threads. first_load: the initial load cmd."""
     jobs = queue.Queue()
     sessions, threads = [], []
     blocks, slots = [], []

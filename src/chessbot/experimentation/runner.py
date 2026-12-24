@@ -74,7 +74,7 @@ def sf_eval_from_score(score, depth):
 
 
 def position_boards(pos):
-    """The position as a pyfastchess board (history for xc0h) and a
+    """The position as a pyfastchess board (with history) and a
     python-chess board (repetitions for SF)."""
     fb = fastboard(pos["init_fen"])
     cb = chess.Board(pos["init_fen"])
@@ -98,8 +98,7 @@ def start_server(ctx, onnx_path, cfg, n_slots, n_threads):
     ctrl_r, ctrl_w = ctx.Pipe(duplex=False)
     ready_q = ctx.Queue()
     ready_ev, release_ev = ctx.Event(), ctx.Event()
-    spec = {"max_bs": cfg.macro_batch, "encoding": cfg.encoding_type,
-            "n_threads": n_threads}
+    spec = {"max_bs": cfg.macro_batch, "n_threads": n_threads}
     p = ctx.Process(target=server_main,
                     args=(spec, load, [r for r, _ in reqs], [w for _, w in reps],
                           ctrl_r, ready_q, ready_ev, release_ev),

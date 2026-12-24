@@ -5,8 +5,8 @@ Usage:
 
 Example:
     python scripts/convert_pretrain_ckpt.py \
-        D:/Data/chessbot_data/selfplay_runs/val_test_multi/16m-precond-smartgate_pt_ckpt2999.pt \
-        16m_precond_run0
+        D:/Data/chessbot_data/selfplay_runs/val_test_multi/m137_pt_ckpt.pt \
+        val_test
 """
 import sys
 import os

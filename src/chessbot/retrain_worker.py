@@ -156,7 +156,7 @@ def predictor(slots, cfg, model_path):
                 waits["server"] += time.monotonic() - t0
                 bs, has_mch = slots[0]["shapes"]["enc"][0][0], "mch" in slots[0]["shapes"]
                 return start_pass(ServedModel(outputs, has_mch), X, P, Y, bs,
-                                  cfg.encoding_type, keep, md=md)
+                                  keep, md=md)
             except (EOFError, OSError) as e:
                 print(f"[retrain] inference server failed ({e!r}), using pytorch",
                       flush=True)
@@ -164,7 +164,7 @@ def predictor(slots, cfg, model_path):
         if local is None:
             local = load_pt_model(model_path)[0]
         return start_pass(local, X, P, Y, cfg.retrain_batch_size,
-                          cfg.encoding_type, keep, md=md)
+                          keep, md=md)
 
     return predict, backend, waits
 
@@ -432,8 +432,6 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     }
 
     slots = remote if isinstance(remote, list) else [remote] if remote else []
-    if cfg.encoding_type == "lc0":
-        slots = []
     predict, backend, waits = predictor(slots, cfg, layout.player_model)
     t_pred0 = time.monotonic()
 

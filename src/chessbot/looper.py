@@ -185,19 +185,9 @@ class GameLooper(object):
 
     def load_policy_value_model(self):
         cfg = self.config
-        encoding = cfg.encoding_type
-        if encoding not in ("xc0", "lc0", "xc0h", "xc0-bpa"):
-            raise RuntimeError(f"unknown encoding_type {encoding!r}")
-
-        # the encoder is chosen SOLELY by encoding_type -- never by the backend.
-        if encoding == "lc0":
-            self.batch_encoder = self.forest.get_all_lc0_features
-        elif encoding == "xc0-bpa":
-            self.batch_encoder = self.forest.get_all_leaf_rows
-        elif encoding == "xc0h":
-            self.batch_encoder = self.forest.get_all_history_tokens
-        else:
-            self.batch_encoder = self.forest.get_all_encoded
+        lc0 = cfg.inference_backend == "lc0_trt"
+        self.batch_encoder = (self.forest.get_all_lc0_features if lc0
+                              else self.forest.get_all_leaf_rows)
 
         if self.remote is not None:
             from chessbot.infer_server import make_remote_infer
@@ -209,15 +199,9 @@ class GameLooper(object):
                 cfg.trt_model_name,
                 cfg.trt_cache,
                 cfg.macro_batch,
-                encoding_type=encoding,
             )
 
-        elif cfg.inference_backend == "lc0_trt":
-            if encoding != "lc0":
-                raise RuntimeError(
-                    "lc0_trt inference requires encoding_type='lc0' (real Leela "
-                    "reads 112x8x8 planes); got encoding_type=%r" % encoding)
-            
+        elif lc0:
             from chessbot.lc0_utils import make_lc0_trt_session, make_lc0_infer
             lc0_model = cfg.lc0_distill_model_name or os.getenv('LC0_DISTILL_MODEL', '')
             lc0_cache = os.getenv('LC0_DISTILL_TRT_CACHE', '')
@@ -641,9 +625,9 @@ class GameLooper(object):
     def format_and_predict(self, keys_np, boards_np):
         """
         keys_np: uint64[B] zobrist keys
-        boards_np: encoded boards from batch_encoder -- xc0 tokens (B, 64) int16
-        or lc0 planes (B, 112, 8, 8) uint8, per cfg.encoding_type. self.infer owns
-        the dtype/rule50 conversion for the active encoding.
+        boards_np: encoded boards from batch_encoder -- xc0-bpa rows (B, 1349),
+        or lc0 planes (B, 112, 8, 8), both uint8. self.infer owns the dtype
+        and rule50 conversion.
 
         Runs inference and writes into the raw policy cache as (zobrist, value, probs).
         Masking/softmax is applied in C++ build_priors.

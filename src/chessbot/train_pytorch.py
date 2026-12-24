@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 
 from chessbot.layout import LineageLayout
+from chessbot.pretrain_data import XC0BPA_WIDTH
 from chessbot.replay_buffer import POLICY_DIM, stack_policies
 
 
@@ -19,7 +20,7 @@ def enforce_pytorch_gpu_or_die(max_tries=5, sleep_s=1.0):
     raise RuntimeError("PyTorch sees no CUDA GPU. Refusing to run on CPU.")
 
 
-FALLBACK_ARCH = "13m-precond-conformer"
+FALLBACK_ARCH = "m137_4g10t_d256s"
 
 # TEMPORARY cap on how many records retrain_pt puts on the GPU at once.
 # Remove once retrain moves to a streaming loader.
@@ -118,7 +119,7 @@ class TrunkActProbe:
 
 
 @torch.no_grad()
-def measure_trunk_act_max(model, X_np, encoding_type, batch_size=256, max_samples=4096, device="cuda"):
+def measure_trunk_act_max(model, X_np, batch_size=256, max_samples=4096, device="cuda"):
     """Measure eval-mode max |trunk activation| on up to max_samples positions."""
     if X_np is None or len(X_np) == 0:
         return None
@@ -129,7 +130,7 @@ def measure_trunk_act_max(model, X_np, encoding_type, batch_size=256, max_sample
     use_amp = (torch.device(device).type == "cuda")
     try:
         for i in range(0, n, batch_size):
-            xb = x_to_device(X_np[i:i + batch_size], encoding_type, device)
+            xb = x_to_device(X_np[i:i + batch_size], device)
             if use_amp:
                 with torch.amp.autocast("cuda"):
                     model(xb)
@@ -355,16 +356,8 @@ def save_pt_model(model, path, arch=None, opt=None, trace=True, quiet=False):
         if isinstance(trace_model, torch.jit.ScriptModule):
             torch.jit.save(trace_model, path)
         else:
-            from chessbot.model import VARIANTS
-            cfg = VARIANTS.get(arch, {})
-            if cfg.get("lc0_input", False):
-                dtype = torch.float16 if use_fp16 else torch.float32
-                dummy = torch.zeros(1, 112, 8, 8, dtype=dtype, device=trace_device)
-            elif cfg.get("xc0h_K") is not None:
-                K = cfg["xc0h_K"]
-                dummy = torch.zeros(1, K * 64 + K + 3, dtype=torch.long, device=trace_device)
-            else:
-                dummy = torch.zeros(1, 64, dtype=torch.long, device=trace_device)
+            dummy = torch.zeros(1, XC0BPA_WIDTH, dtype=torch.uint8,
+                                device=trace_device)
             with torch.no_grad():
                 traced = torch.jit.trace(trace_model, dummy)
             torch.jit.save(traced, path)
@@ -664,17 +657,11 @@ def prep_eval_set(arrays):
             mch_t, mch_w)
 
 
-def x_to_device(arr, encoding_type, device):
-    if encoding_type == "lc0":
-        x = torch.from_numpy(arr).float().to(device)
-        x[:, 109] /= 99.0
-        return x
-    if encoding_type == "xc0-bpa":
-        return torch.from_numpy(arr).to(device)
-    return torch.from_numpy(arr).long().to(device)
+def x_to_device(arr, device):
+    return torch.from_numpy(arr).to(device)
 
 
-def start_pass(model, X, P, Y, batch_size, encoding_type, keep=(), md=None, device=None):
+def start_pass(model, X, P, Y, batch_size, keep=(), md=None, device=None):
     """One no-grad pass over a training set with the start weights. Returns
     per-record policy, value, and (when 3-head + md) MCH CE ("lp", "lv", "lm")
     and policy/value target entropies ("hp", "hv"); for the sorted record
@@ -695,7 +682,7 @@ def start_pass(model, X, P, Y, batch_size, encoding_type, keep=(), md=None, devi
     with torch.no_grad(), autocast("cuda", enabled=use_amp):
         for i in range(0, n, batch_size):
             j = min(i + batch_size, n)
-            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], encoding_type, device)))
+            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], device)))
             pol, val = pol.float(), val.float()
             # fp16 targets, as prep_eval_set stores them for the check-ins
             pb = torch.from_numpy(stack_policies(P[i:j], index=None)
@@ -727,11 +714,11 @@ def start_pass(model, X, P, Y, batch_size, encoding_type, keep=(), md=None, devi
     return out
 
 
-def eval_set_losses(model, s, batch_size, policy_lw, value_lw, encoding_type,
+def eval_set_losses(model, s, batch_size, policy_lw, value_lw,
                     mch_lw=MCH_W, device=None):
     """Per-position weighted training loss on a prepped set, and the mean
     record-weighted policy and value CE. Leaves the model in eval mode."""
-    lp, lv, lm = eval_set_ce(model, s, batch_size, encoding_type, device=device)
+    lp, lv, lm = eval_set_ce(model, s, batch_size, device=device)
     lp *= s[4]
     lv *= s[3]
     total = policy_lw * lp + value_lw * lv
@@ -740,7 +727,7 @@ def eval_set_losses(model, s, batch_size, policy_lw, value_lw, encoding_type,
     return total, lp.mean(), lv.mean()
 
 
-def eval_set_ce(model, s, batch_size, encoding_type, device=None):
+def eval_set_ce(model, s, batch_size, device=None):
     """Per-position unweighted policy, value, and optional MCH CE on a prepped
     set. Leaves the model in eval mode."""
     from torch.amp import autocast
@@ -755,7 +742,7 @@ def eval_set_ce(model, s, batch_size, encoding_type, device=None):
     with torch.no_grad(), autocast("cuda", enabled=use_amp):
         for i in range(0, len(X), batch_size):
             j = min(i + batch_size, len(X))
-            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], encoding_type, device)))
+            pol, val, z = unpack_model_out(model(x_to_device(X[i:j], device)))
             pb = torch.from_numpy(P[i:j]).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
             lp[i:j] = (-(pb * legal_log_softmax(pol, pb)).sum(dim=-1)
@@ -846,7 +833,7 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
                 lg_chunk = np.zeros((j - i, POLICY_DIM), dtype=np.float32)
                 for a in range(i, j, batch_size):
                     b = min(a + batch_size, j)
-                    xb = x_to_device(X_arr[a:b], cfg.encoding_type, dev)
+                    xb = x_to_device(X_arr[a:b], dev)
                     if use_amp:
                         with autocast("cuda"):
                             p, v, m = unpack_model_out(model(xb))
@@ -1194,7 +1181,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
             else:
                 next_fut = None
 
-            X_t    = x_to_device(c_X, cfg.encoding_type, device)
+            X_t    = x_to_device(c_X, device)
             P_t    = torch.from_numpy(c_P).to(device, non_blocking=True)
             Y_t    = torch.from_numpy(c_Y).float().to(device, non_blocking=True)
             vwht_t = torch.from_numpy(c_vw).float().to(device, non_blocking=True)
@@ -1311,7 +1298,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     wd_probe_X = post_eval.get("wd_probe_X") if post_eval else None
     probe_X = wd_probe_X if (wd_probe_X is not None and len(wd_probe_X)) else X[:10240]
     act_trunk_max = measure_trunk_act_max(
-        model, probe_X, cfg.encoding_type, batch_size=args.batch_size, device=device
+        model, probe_X, batch_size=args.batch_size, device=device
     )
     wd_banner = update_retrain_wd(
         wd_state, opt, act_trunk_max, epoch_grad_stats[-1]['gn_mean'],
@@ -1397,65 +1384,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     return out_stats
 
 
-def make_pt_infer(model, max_bs, encoding_type="xc0"):
-    """
-    Returns (model, fwd) where fwd(enc_np) -> (logits_np, wdl_np).
-    logits_np: (B, 1858) raw policy logits
-    wdl_np:    (B, 3) softmax WDL probabilities
-    Softmax on policy, uniform_eps, prior_clip_max applied in C++ build_priors.
-    """
-    device = torch.device("cuda")
-    model = model.to(device).half().eval()
-    model = torch.jit.optimize_for_inference(model)
-    is_lc0 = encoding_type == "lc0"
-    is_bpa = encoding_type == "xc0-bpa"
-
-    def base_fwd(pair):
-        enc_np = pair[0]
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
-            if is_lc0:
-                # drained lc0 planes are raw uint8 (rule50 unscaled)
-                enc_t = torch.from_numpy(enc_np).float().to(device)
-                enc_t[:, 109] /= 99.0
-                enc_t = enc_t.half()
-            elif is_bpa:
-                enc_t = torch.from_numpy(enc_np).to(device)
-            else:
-                enc_t = torch.from_numpy(enc_np).long().to(device)
-            out = model(enc_t)
-            if len(out) == 3:
-                logits, value, mch = out
-                mch_np = mch.float().reshape(-1).cpu().numpy()
-            else:
-                logits, value = out
-                mch_np = np.zeros(enc_t.shape[0], dtype=np.float32)
-        logits = logits.float()
-        wdl = F.softmax(value.float(), dim=-1)
-        return logits.cpu().numpy(), wdl.cpu().numpy(), mch_np
-
-    if max_bs is None:
-        return model, base_fwd
-
-    def fwd(pair):
-        enc_np = pair[0]
-        B = int(enc_np.shape[0])
-        if B <= max_bs:
-            return base_fwd(pair)
-        logits_parts, wdl_parts, mch_parts = [], [], []
-        for i in range(0, B, max_bs):
-            j = min(i + max_bs, B)
-            lg, w, m = base_fwd((enc_np[i:j],))
-            logits_parts.append(lg)
-            wdl_parts.append(w)
-            mch_parts.append(m)
-        return (np.concatenate(logits_parts, axis=0),
-                np.concatenate(wdl_parts, axis=0),
-                np.concatenate(mch_parts, axis=0))
-
-    return model, fwd
-
-
-def export_ts_to_onnx(ts_path, onnx_path, encoding_type="xc0"):
+def export_ts_to_onnx(ts_path, onnx_path):
     """
     Export model to ONNX with dynamic batch axis.
     Loads from companion .pt as an eager fp32 model — TorchScript export fails
@@ -1474,14 +1403,7 @@ def export_ts_to_onnx(ts_path, onnx_path, encoding_type="xc0"):
     model = PT_BUILDERS[arch](VARIANTS[arch]).cuda().eval()
     model.load_state_dict(ckpt['model'])
 
-    if encoding_type == "lc0":
-        dummy = torch.zeros(1, 112, 8, 8, dtype=torch.float32, device='cuda')
-    elif encoding_type == "xc0-bpa":
-        dummy = torch.zeros(1, 1349, dtype=torch.uint8, device='cuda')
-    elif encoding_type == "xc0h":
-        dummy = torch.zeros(1, 393, dtype=torch.long, device='cuda')
-    else:
-        dummy = torch.zeros(1, 64, dtype=torch.long, device='cuda')
+    dummy = torch.zeros(1, XC0BPA_WIDTH, dtype=torch.uint8, device='cuda')
     with torch.no_grad():
         sample_out = model(dummy)  # verify forward pass before export
     has_mch = len(sample_out) == 3

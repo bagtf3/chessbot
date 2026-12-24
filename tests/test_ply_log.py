@@ -17,7 +17,7 @@ META = {"vs_stockfish": False, "stockfish_is_white": False, "scenario": "test"}
 
 
 def fake_nn(forest):
-    keys, _ = forest.get_all_history_tokens()
+    keys, _ = forest.get_all_leaf_rows()
     if not len(keys):
         return
     wdl = np.zeros((len(keys), 3), dtype=np.float32)

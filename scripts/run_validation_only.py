@@ -68,7 +68,6 @@ def rescore_outstanding(rescorer):
 
 def main(run_tag, model, n_workers, n_selfplay):
     cfg, _, val_yaml_path = parse_paths(run_tag)
-    cfg.encoding_type = "lc0"
     cfg.inference_backend = "lc0_trt"
     cfg.lc0_distill_model_name = model
 

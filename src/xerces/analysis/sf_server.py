@@ -41,7 +41,7 @@ import chess
 import chess.engine
 
 from xerces import SF_LOC
-from xerces.ctrl_data import restricted_infos, sf_ctrl_evals
+from xerces.selfplay.ctrl_data import restricted_infos, sf_ctrl_evals
 from xerces.experimentation.runner import sf_eval_from_score
 from xerces.utils import (
     cp_to_value_tanh, mate_after, mate_key, pov_mate, score_cp_stm_pov,

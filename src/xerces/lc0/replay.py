@@ -9,7 +9,7 @@ import yaml
 
 from pyfastchess import Board as fastboard
 
-from xerces.game_utils import STARTPOS_FEN, GameSpec, short_fen
+from xerces.selfplay.game_utils import STARTPOS_FEN, GameSpec, short_fen
 
 LC0 = "[lc0_brp]"
 

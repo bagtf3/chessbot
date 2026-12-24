@@ -13,7 +13,7 @@ from pyfastchess import (
     BOARD_FEATURE_NAMES, CHECK_IN_FEATURE_NAMES, CTRL_FEATURE_VERSION,
     NN_FEATURE_NAMES)
 
-from xerces.effort_scale import bin_key
+from xerces.selfplay.effort_scale import bin_key
 from xerces.experimentation.runner import (
     Unpickler, is_equiv, sf_eval_from_score)
 

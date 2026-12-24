@@ -16,7 +16,7 @@ import numpy as np
 from pyfastchess import Board
 
 from xerces import CTRL_MODEL, console
-from xerces.ctrl_data import (
+from xerces.selfplay.ctrl_data import (
     CTRL_SHARD_SIZE, Output, ensure_buffer, select_kept, selfplay_record)
 from xerces.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
@@ -36,7 +36,7 @@ from xerces.lc0.replay import (
     lc0_replay_spec,
 )
 
-from xerces.game_utils import reconcile_game_boards
+from xerces.selfplay.game_utils import reconcile_game_boards
 
 from xerces.analysis.move_scoring import make_scorer
 

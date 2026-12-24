@@ -265,7 +265,7 @@ def worker(run_tag, lc0_mp_q, stats_q, review_rate, prior_clip_override,
     """Migrates all game logs for one run_tag. Writes lean pkl.gz to
     game_logs_tmp and forwards lc0 bundles to lc0_mp_q."""
     import pyfastchess as pf
-    from xerces.game_utils import reconcile_game_boards, STARTPOS_FEN
+    from xerces.selfplay.game_utils import reconcile_game_boards, STARTPOS_FEN
     from xerces.analysis.rescore import blend_wdl, z_to_wdl
 
     SL_IDX = np.nonzero(pf.build_sometimes_legal_mask().astype(bool))[0]
@@ -413,7 +413,7 @@ def migrate_game_worker(log, is_review, sf_index, lc0_mp_q,
                         pf, reconcile_game_boards, blend_wdl, z_to_wdl,
                         N_1858):
     """Returns (record, n_lc0_enqueued)."""
-    from xerces.game_utils import STARTPOS_FEN
+    from xerces.selfplay.game_utils import STARTPOS_FEN
     n_lc0_enqueued = 0
     history_K = log.get('history_K', 6)
     moves = log.get('moves_played', [])

@@ -39,16 +39,16 @@ from pyfastchess import (
 
 from xerces import CTRL_MODEL, SF_LOC
 from xerces.config import Config
-from xerces.ctrl_data import (
+from xerces.selfplay.ctrl_data import (
     EXPERT_RULE, SCHEMA_VERSION, XC0_EQUIV_RULE, Output, build_targets,
     expert_set, iter_shard, read_shard_ids, restricted_infos, shard_paths,
     xc0_equiv_set)
-from xerces.effort_scale import bin_key
+from xerces.selfplay.effort_scale import bin_key
 from xerces.experimentation.corpus import CORPUS_DIR
 from xerces.experimentation.runner import (
     SfEval, Unpickler, is_equiv, position_boards, sf_eval_from_score,
     start_server)
-from xerces.mcts_utils import PROVEN_STOPS, MCTSTree, micro_batch_for
+from xerces.selfplay.mcts_utils import PROVEN_STOPS, MCTSTree, micro_batch_for
 from xerces.utils import compact_count, compact_span
 
 FEATURE_VERSION = CTRL_FEATURE_VERSION

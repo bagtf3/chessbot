@@ -22,9 +22,9 @@ from pyfastchess import priors_cache_clear, raw_cache_clear
 
 from xerces import CTRL_MODEL
 from xerces.config import Config
-from xerces.mcts_utils import ChessGame, MCTSTree, micro_batch_for
+from xerces.selfplay.mcts_utils import ChessGame, MCTSTree, micro_batch_for
 
-from xerces.game_utils import GameSpec
+from xerces.selfplay.game_utils import GameSpec
 
 from . import paths
 from .fixtures import load_fixture_set

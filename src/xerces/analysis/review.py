@@ -39,7 +39,7 @@ import numpy as np
 
 from xerces import SF_LOC, console
 from xerces.analysis.engines import lc0_analyze
-from xerces.game_utils import reconcile_game_boards
+from xerces.selfplay.game_utils import reconcile_game_boards
 from xerces.layout import LineageLayout, read_pkl_zst
 from xerces.utils import (
     print_summary_from_stats, accumulate_game_stats,

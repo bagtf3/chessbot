@@ -7,8 +7,8 @@ import pyfastchess
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 
 from xerces.config import Config
-from xerces.game_utils import GameSpec
-from xerces.mcts_utils import ChessGame
+from xerces.selfplay.game_utils import GameSpec
+from xerces.selfplay.mcts_utils import ChessGame
 
 MID = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5"
 # white's only legal move is Kxb2

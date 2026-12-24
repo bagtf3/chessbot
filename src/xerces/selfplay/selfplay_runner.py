@@ -24,15 +24,15 @@ from collections import deque
 from xerces import PX_DIR, SP_DIR, console
 from xerces.config import Config
 from xerces.inference.infer_ort_trt import prepare_trt, selfplay_trt_paths
-from xerces.game_utils import GameGenerator
+from xerces.selfplay.game_utils import GameGenerator
 from xerces.inference.infer_server import server_main
 from xerces.layout import LineageLayout
-from xerces.looper import child_looper
+from xerces.selfplay.looper import child_looper
 
 from xerces.lc0.confirm import Lc0Confirmer
 from xerces.lc0.replay import create_lc0_replay_config
 from xerces.lc0.server import lc0_mode_configs, lc0_server_main
-from xerces.request_router import RequestRouter
+from xerces.selfplay.request_router import RequestRouter
 
 from xerces.analysis.rescore import Rescorer
 from xerces.training.retrain_worker import RETRAIN_SLOTS, run_retrain_worker

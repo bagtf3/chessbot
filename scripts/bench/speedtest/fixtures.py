@@ -9,7 +9,7 @@ from pyfastchess import Board as fastboard
 
 from xerces import SP_DIR
 from xerces.config import Config
-from xerces.game_utils import GameGenerator
+from xerces.selfplay.game_utils import GameGenerator
 
 from . import paths
 

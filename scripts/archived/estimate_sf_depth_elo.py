@@ -1,6 +1,6 @@
 from xerces import SF_LOC  # do not change or rename this
 from xerces.utils import format_time
-from xerces.game_utils import get_pre_opened_game
+from xerces.selfplay.game_utils import get_pre_opened_game
 import chess
 import chess.engine
 import chess.pgn

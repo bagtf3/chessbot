@@ -15,7 +15,7 @@ from xerces import CTRL_MODEL
 
 from xerces.inference.infer_ort_trt import make_ort_trt_infer
 
-from xerces.mcts_utils import ChessGame, micro_batch_for
+from xerces.selfplay.mcts_utils import ChessGame, micro_batch_for
 from xerces.utils import RateMeter, ema_step, next_model_epoch
 
 # telemetry smoothing, counted in pushes rather than seconds. sims/move is

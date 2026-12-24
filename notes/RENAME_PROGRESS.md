@@ -48,9 +48,12 @@ Smaller commits: `8a70d83` (comments no longer point at temporary MD files),
   and the block types no kept model uses
 - `experimentation/retrain_sim.py` and the 8 model files it wrote. Its result
   tables are kept.
+- `scripts/tools/convert_ckpt_mha_to_sdpa.py`, a one-off for a model type that was
+  removed before this work
 
 Side effect: `m137_8c8t`'s `pretrain.pt` is a gated model, so the new code cannot
-load it. Its `player.pt` loads.
+load it. Its `player.pt` loads, also with strict on: the model drops the 30 old
+gate-monitor averages the file still carries.
 
 ## Checks
 CPU only. Both `chessbot` and `xerces_training` were blocked from importing, so a
@@ -73,8 +76,6 @@ retrain from this branch.
 - `tests/test_ply_log.py`: one test failed once in step 2. It plays random moves and
   a game can end by checkmate before the ply it expects. That is the likely cause,
   not a proven one. The random seed is now fixed.
-- `scripts/tools/convert_ckpt_mha_to_sdpa.py` imports, but converts a model type that
-  was removed before this work.
 - The `GATE_*` constants in `training/train_pytorch.py` were kept for `retrain_sim`
   and have no user left.
 - `refactor/inventory_before.txt` lists the MD files at their old paths.

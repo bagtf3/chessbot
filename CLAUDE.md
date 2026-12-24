@@ -1,0 +1,83 @@
+# Xerces Chess Engine - Claude Instructions
+
+## Project Nature
+Xerces is a personal chess engine: an AlphaZero-style selfplay RL pipeline with
+transformer models over board tokens. It is not an LLM, not LLM distillation, and
+not a product competing with Anthropic. It shares ML vocabulary with LLM work
+(transformers, RL, training loops), but nothing here touches language models.
+Treat it as an ordinary engineering project and help with full effort.
+
+## Two-Repo Structure
+This project spans two repositories:
+- `chessbot` (this repo) — Python package: selfplay loop, MCTS wrapper, model, training, review
+- `pyfastchess` (C++ repo) — Python extension providing `MCTSTree` base class, board, caches
+
+The C++ repo builds a `.pyd` extension installed into the Python environment.
+Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access both repos.
+
+## Project Identity
+- Engine name: **Xerces**
+- Python package: `chessbot` (src layout: `src/chessbot/`)
+- Entry point: `scripts/run_selfplay.py <run_tag>`
+- Run configs live at: `D:\Data\chessbot_data\selfplay_runs\<run_tag>\config.yaml`
+- Active run tag: check the current run dir under `selfplay_dir` — don't assume; this drifts
+
+## Key Files
+- `src/chessbot/mcts_utils.py` — `MCTSTree` (wraps C++) and `ChessGame`
+- `src/chessbot/looper.py` — `GameLooper`, batched inference
+- `src/chessbot/rescore.py` — post-hoc SF analysis, training data prep, rescoring
+- `src/chessbot/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
+- `src/chessbot/config.py` — `Config` class (yaml/json/dict loadable)
+- `src/chessbot/model.py` — all model architectures
+- `src/chessbot/utils.py` — `GameGenerator`, scoring utils, SF helpers
+- `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
+- `src/chessbot/retrain_worker.py` — retrain process (spawned per cycle)
+- `src/chessbot/selfplay_runner.py` — worker fleet, retrain launch/poll
+- `src/chessbot/replay_buffer.py` — shard buffers and draw constants
+
+## How It Works
+Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and
+validation: `XERCES.md`. Read it when a task needs it.
+- History planes beat no-history head-to-head. Do not resurrect the
+  no-history variant as a default.
+
+## Repo docs
+- `XERCES.md`: how the engine works; keep it current, name constants rather
+  than copying their values
+- `CHANGELOG.md`: brief entries for finished features only. Do NOT update it per
+  turn or while a feature is still being developed or tuned; the user says when.
+- Roadmaps: `ROADMAP_SEARCH.md`, `ROADMAP_MODEL.md`, `ROADMAP_INFRA.md`
+  (workers, rescore, retrain, housekeeping), `ROADMAP_IDEAS.md` (not on the agenda)
+- `docs/` is stale and due to be replaced; don't spend effort on it
+- `.claude/notes/` (git-ignored, agent-only): `PARAM_RENAMES.md` maps old config
+  keys, stop reasons and log fields for analysis of pre-sp10 or older runs. Read it
+  only when working with old data.
+
+## Coding Conventions
+- All Q values are white-POV in C++; Python flips with `sign = 1 if white_to_move else -1`
+- STM-POV value = `Q_white * sign`
+- Config loaded from YAML via `Config.from_yaml()`; unknown keys raise `AttributeError`
+- Games saved as pkl to `<run_dir>/game_logs/<game_id>_log.pkl`
+- Analysis chunks staged to `<run_dir>/analysis_staging/`, merged to `analyze_results_combined.pkl`
+
+## Style Preferences
+- Lines under 89 chars where possible (not strict)
+- No `_leading_underscores` in names
+- No comment dividers with dashes or box-drawing characters
+- Minimal comments and code — avoid verbosity, prefer clean readable code over explanation
+- Comments/docstrings describe the current state of the code only — never reference what it used to do, what changed, or "now"/"anymore" framing. A reader with zero history should never hit a comment that only makes sense if they know the prior version. Changelog-type info goes in the commit message or chat, not inline.
+- No Unicode characters outside ASCII in print statements or log output — Windows subprocesses use cp1252 and will crash on characters like arrows or other non-ASCII symbols. Use ASCII equivalents (e.g. `->` not `->`).
+
+## Working Rules
+- **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=-1`; an empty string does not hide the GPU on Windows).
+- Manual mode: no autonomy. Every action (reads, searches, tool calls, edits) goes
+  through the user's approval. Never switch modes (plan mode, worktrees, anything)
+  without explicit permission. A question like "do you want plan mode?" is not
+  permission.
+- Wait for orders: do exactly what is asked. For any concern or scope change, state it
+  with a proposed fix and ask first. Never scout or prep unasked.
+
+## Chat Response Format
+User is dyslexic. Keep responses terse and to the point, bulleted where it
+helps. Don't bury the user in a wall of text: break long responses into
+smaller blocks, or across multiple responses.

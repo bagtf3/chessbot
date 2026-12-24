@@ -1,35 +1,27 @@
 import os
+import csv
+import json
 import numpy as np
-import pandas as pd
-pd.set_option('display.width', None)
-pd.set_option('display.max_columns', None)
 
 import math, random, time, pickle
 from pathlib import Path
 from time import time as _now
-from pathlib import Path
 
-import matplotlib.pyplot as plt
 import chess
 import chess.engine
-import chess.svg
-import chess.pgn
-from IPython.display import SVG, display, clear_output
 
 from pyfastchess import Board as fastboard
 
 from chessbot import SF_LOC
-from chessbot import features as ft
 
 from collections import deque, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import re
-import io
-
 
 MATE_CP = 2500
 CLIP_MAX = 1200
+# cp at which cp_to_value_tanh gives 0.5
+TANH_MID_CP = 150.0
 EPS = 1e-12
 
 def cp_to_value(cp):
@@ -41,12 +33,25 @@ def cp_to_value(cp):
         return np.clip(cp.score() / 1000, -0.95, 0.95)
 
 
-def cp_to_value_tanh(cp, mid_cp=200.0):
+def cp_to_value_tanh(cp, mid_cp=TANH_MID_CP):
     # scale so tanh(k * mid_cp) == 0.5  ->  k = atanh(0.5) / mid_cp
     k = math.atanh(0.5) / mid_cp
 
     # clip so checkmates still look much better
     return np.clip(math.tanh(k * cp), -0.97, 0.97)
+
+
+def expected_score_loss(best_cp, played_cp):
+    """STM-POV cp pair -> expected game points given up, 0..1. Expected score
+    is (1 + Q) / 2 under any W/D/L split, so this is half the drop in Q."""
+    return 0.5 * max(0.0, float(cp_to_value_tanh(best_cp)
+                                - cp_to_value_tanh(played_cp)))
+
+
+def scalar_to_wdl(z):
+    """Continuous -1..1 -> WDL, unlike a one-hot game-outcome mapping."""
+    z = float(z)
+    return np.array([max(z, 0.0), 1.0 - abs(z), max(-z, 0.0)], dtype=np.float32)
 
 
 def score_to_value_white(board_score):
@@ -56,85 +61,130 @@ def score_to_value_white(board_score):
 
 
 def score_to_value_stm_pov(board_score):
-    # always look from whites perspective
     rel_score = board_score.relative
     return cp_to_value(rel_score)
+
+
+def score_to_value_stm_pov_tanh(board_score, mid_cp=TANH_MID_CP):
+    # tanh scale: +mid_cp -> 0.5 win probability
+    rel_score = board_score.relative
+    raw = rel_score.score()
+    if raw is None:
+        raw = rel_score.score(mate_score=MATE_CP)
+    return cp_to_value_tanh(raw, mid_cp=mid_cp)
+
+def pov_mate(pov_score):
+    """Mate distance in moves, STM-POV: +N the side to move mates in N, -N it
+    is mated in N, 0 no mate in the search."""
+    return pov_score.relative.mate() or 0
+
+
+def proven_mate(lo, hi, plies, white):
+    """pov_mate distance of a proven result: bounds lo == hi (white-POV),
+    plies to the end, white the side to move; 0 when not a proven mate."""
+    v = lo if white else -lo
+    if lo != hi or v == 0:
+        return 0
+    return (plies + 1) // 2 if v > 0 else -(plies // 2)
+
+
+def mate_key(m):
+    """Sort key for STM-POV mate distances, best for the side to move last:
+    being mated (sooner is worse), then no mate, then mating (sooner is
+    better)."""
+    return (0, -m) if m < 0 else (1, 0) if m == 0 else (2, -m)
+
+
+def mate_before(m):
+    """Mate distance one ply earlier along the line that reached a position
+    of mate distance m: a mated side's -N came from the mating side's N+1, a
+    mating side's +N from the mated side's -N, and no mate from no mate."""
+    return 1 - m if m < 0 else -m
+
 
 # another method of converting scores
 def score_clipped(x, clip_max=CLIP_MAX):
     return np.clip(x.score(mate_score=MATE_CP), -clip_max, clip_max)
 
 
-def score_cp_white_pov(pov_score, clipped=True, mate_cp=MATE_CP):
-    scr = pov_score.white()
-    return score_clipped(scr) if clipped else scr.score(mate_score=mate_cp)
+def score_cp_white_pov(pov_score):
+    return score_clipped(pov_score.white())
 
 
-def score_cp_stm_pov(pov_score, clipped=True, mate_cp=MATE_CP):
-    scr = pov_score.relative
-    return score_clipped(scr) if clipped else scr.score(mate_score=mate_cp)
+def score_cp_stm_pov(pov_score):
+    return score_clipped(pov_score.relative)
 
 
-def sf_eval(b, score_fn=score_to_value_stm_pov, depth=12, time_lim=None, engine=None):
+def sf_eval(b, score_fn=score_to_value_stm_pov, depth=12, engine=None):
+    """SF at depth: (value, best move, STM WDL or None, mate distance)."""
     if not isinstance(b, chess.Board):
         b = chess.Board(b.fen())
-        
-    if engine is None:
-        new_eng = True
+
+    new_eng = engine is None
+    if new_eng:
         engine = chess.engine.SimpleEngine.popen_uci(SF_LOC)
         engine.configure({"Threads": 1, "Hash": 128})
-    else:
-        new_eng = False
-
-    # dynamic limit for depth, time limit or both
-    if depth is None:
-        limit = chess.engine.Limit(time=time_lim)
-    
-    elif time_lim is None:
-        limit = chess.engine.Limit(depth=depth)
-
-    else:
-        limit = chess.engine.Limit(depth=depth, time=time_lim)
-
     try:
-        info = engine.analyse(b, limit=limit, info=chess.engine.INFO_ALL)
-
-        val = score_fn(info['score'])
-        best_move = info.get("pv", [""])[0]
-        search_depth = info['depth']
-    except Exception as e:
-        print(e)
-
+        info = engine.analyse(b, limit=chess.engine.Limit(depth=depth),
+                              info=chess.engine.INFO_ALL)
     finally:
         if new_eng:
             engine.quit()
-    
-    # if time given, return search depth
-    if time_lim is None:
-        return val, str(best_move)
-    else:
-        return val, str(best_move), search_depth
+
+    wdl_info = info.get('wdl')
+    wdl = ((wdl_info.relative.wins / 1000.0,
+            wdl_info.relative.draws / 1000.0,
+            wdl_info.relative.losses / 1000.0)
+           if wdl_info is not None else None)
+    best_move = info.get("pv", [""])[0]
+    return score_fn(info['score']), str(best_move), wdl, pov_mate(info['score'])
 
 
-uci_path_path =  r"C:/Users/Bryan/Data/chessbot_data/pre_opened_uci_paths_over2.pkl"
-with open(uci_path_path, "rb") as f:
-    PATHS = pickle.load(f)
-    
 
-uci_path_path_mini =  r"C:/Users/Bryan/Data/chessbot_data/pre_opened_uci_paths_upto2.pkl"
-with open(uci_path_path_mini, "rb") as f:
-    MINI_PATHS = pickle.load(f)
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read().strip()
 
-pgn_path = "C:/Users/Bryan/Data/chessbot_data/opening_books/UHO_XXL_2022_+100_+129.pgn"
-with open(pgn_path, "r", encoding="utf-8", errors="replace") as f:
-    PGN_TEXT = f.read()
+    # First, try regular JSON
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # Fallback: parse line-by-line (JSONL / concatenated objects)
+        items = []
+        for line in text.splitlines():
+            line = line.strip().strip("\x00")
+            if line:
+                items.append(json.loads(line))
+        return items
+
+
+def save_pickle_atomic(obj, path, tries=0):
+    try:
+        tmp = str(path) + ".tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, str(path))
+    except Exception as e:
+        if tries <= 5:
+            time.sleep(0.5)
+            save_pickle_atomic(obj, path, tries=tries+1)
+        else:
+            raise e
 
 
 def rnd(x, n):
-    return np.round(x, n)
+    return round(x, n)
+
+
+def maybe_random_from_list(item):
+    if isinstance(item, (list, set)):
+        return np.random.choice(item)
+    return item
 
 
 def show_board(board, flipped=False, sleep=0.1):
+    import chess.svg
+    from IPython.display import SVG, display, clear_output
     clear_output(wait=True)
     display(SVG(chess.svg.board(board=board, flipped=flipped)))
     time.sleep(sleep)
@@ -165,15 +215,6 @@ def make_random_move(board):
         return board    
 
 
-def get_all_board_features(board):
-    all_feats = ft.all_king_exposure_features(board)
-    all_feats.update(ft.all_piece_features(board))
-    
-    wt, blk = ft.get_piece_value_sum(board)
-    all_feats['material'] = [wt, blk]
-    
-    return all_feats
-
 
 def softmax(x):
     x = np.asarray(x, dtype=np.float32)
@@ -183,7 +224,7 @@ def softmax(x):
     return y / s if s > 0 else np.full_like(y, 1.0 / len(y))
 
 
-def calc_entropy(visits):
+def calc_entropy(visits, normed_only=False):
     # visits: sequence or ndarray of nonneg weights/probs
     if isinstance(visits, list):
         a = np.array(visits, dtype=float, copy=False)
@@ -191,14 +232,14 @@ def calc_entropy(visits):
         a = visits
 
     if a.size == 0:
-        return 0.0, 0.0
+        return 0.0 if normed_only else (0.0, 0.0)
 
     # force negatives to zero (defensive)
     a = np.where(a > 0.0, a, 0.0)
 
     total = a.sum()
     if total <= 0.0:
-        return 0.0, 0.0
+        return 0.0 if normed_only else (0.0, 0.0)
 
     p = a / total
     mask = p > 0.0
@@ -210,7 +251,7 @@ def calc_entropy(visits):
     n = p.size
     norm = ent / np.log2(n) if n > 1 else 0.0
 
-    return ent, norm
+    return norm if normed_only else (ent, norm)
 
 
 def kl_divergence(p_list, q_list):
@@ -221,6 +262,36 @@ def kl_divergence(p_list, q_list):
     p = p / p.sum()
     q = q / q.sum()
     return np.sum(p * np.log(p / q))
+
+
+def blend_to_uniform(p, uniform_eps, prior_clip_max):
+    """Single-pass blend of a distribution toward uniform.
+
+    eps is the larger of uniform_eps and the amount needed to pull the max mass
+    down to prior_clip_max (only when len(p) >= 5). Sum is preserved.
+    """
+    n = len(p)
+    if n == 0:
+        return p
+    u = 1.0 / n
+    eps = uniform_eps
+    if prior_clip_max is not None and prior_clip_max < 1.0 and n >= 5:
+        top = float(p.max())
+        if top > prior_clip_max and top > u:
+            eps = max(eps, (top - prior_clip_max) / (top - u))
+    if eps <= 0.0:
+        return p
+    return (1.0 - eps) * p + eps * u
+
+
+def cross_entropy(p_list, q_list):
+    # same p/q convention as kl_divergence: CE(p, q) = -sum(p * log(q))
+    eps = 1e-12
+    p = np.asarray(p_list, dtype=float) + eps
+    q = np.asarray(q_list, dtype=float) + eps
+    p = p / p.sum()
+    q = q / q.sum()
+    return -np.sum(p * np.log(q))
 
 
 def kl_divergence_bits(p, q, eps=1e-12):
@@ -241,6 +312,7 @@ def kl_divergence_bits(p, q, eps=1e-12):
 
 
 def ensure_df(df_or_dicts):
+    import pandas as pd
     if isinstance(df_or_dicts, pd.DataFrame):
         return df_or_dicts.copy()
     return pd.DataFrame(df_or_dicts).copy()
@@ -264,6 +336,7 @@ def plot_sf_simple(df):
     black_draws  = df.get("black_draws",  0).fillna(0).astype(int).values
     avg_ply      = df.get("avg_ply",    np.nan).values / 5
 
+    import matplotlib.pyplot as plt
     fig, ax1 = plt.subplots(figsize=(10,4))
 
     # counts (left axis)
@@ -294,125 +367,197 @@ def stable_softmax(logits):
     return e / (s + 1e-9)
 
 
-def batch_policy_metrics(logits, labels, mask):
+def batch_policy_metrics_from_priors(samples, uniform_eps=0.05, clip_max=0.8):
+    """
+    Compute policy metrics from per-position prior dicts and visit lists.
+    samples: list of (nn_priors_dict, visit_list) where
+      nn_priors_dict: {uci: prob}  — raw NN distribution over legal moves
+      visit_list:     [(uci, count)] — post-redistribution MCTS visits
+    Returns same keys as batch_policy_metrics (excluding mass_on_legal).
+    """
+    eps_ll = 1e-12
+    keys = [
+        'policy_ce', 'uniform_ce', 'ce_gain',
+        'exp_prob_model', 'exp_prob_uniform',
+        'top1_exact', 'avg_top_prob',
+        'top1_mass', 'top3_mass', 'top5_mass', 'prob_on_others',
+    ]
+    acc = {k: 0.0 for k in keys}
+    n_valid = 0
+
+    for nn_priors, visits in samples:
+        if not nn_priors or not visits:
+            continue
+        all_ucis = sorted(set(nn_priors.keys()) | {u for u, _ in visits})
+        n = len(all_ucis)
+        if n == 0:
+            continue
+
+        p = np.array([nn_priors.get(u, 0.0) for u in all_ucis], dtype=np.float64)
+        p_sum = p.sum()
+        if p_sum <= 0:
+            continue
+        p /= p_sum
+
+        visit_map = {u: float(c) for u, c in visits}
+        v = np.array([visit_map.get(u, 0.0) for u in all_ucis], dtype=np.float64)
+        v_sum = v.sum()
+        if v_sum <= 0:
+            continue
+        v /= v_sum
+
+        uniform = np.ones(n, dtype=np.float64) / n
+        labels = uniform_eps * uniform + (1.0 - uniform_eps) * v
+        labels = np.clip(labels, 0.0, clip_max)
+        labels /= labels.sum()
+
+        policy_ce  = -np.sum(labels * np.log(p + eps_ll))
+        uniform_ce = -np.sum(labels * np.log(uniform + eps_ll))
+
+        label_top1 = int(np.argmax(labels))
+        model_top1 = int(np.argmax(p))
+
+        k3 = min(3, n)
+        k5 = min(5, n)
+        top3_idx = np.argpartition(-labels, k3 - 1)[:k3]
+        top5_idx = np.argpartition(-labels, k5 - 1)[:k5]
+
+        support = labels > 0
+        support[label_top1] = False
+
+        acc['policy_ce']        += policy_ce
+        acc['uniform_ce']       += uniform_ce
+        acc['ce_gain']          += uniform_ce - policy_ce
+        acc['exp_prob_model']   += float(np.sum(labels * p))
+        acc['exp_prob_uniform'] += float(np.sum(labels * uniform))
+        acc['top1_exact']       += float(label_top1 == model_top1)
+        acc['avg_top_prob']     += float(p[model_top1])
+        acc['top1_mass']        += float(p[label_top1])
+        acc['top3_mass']        += float(p[top3_idx].sum())
+        acc['top5_mass']        += float(p[top5_idx].sum())
+        acc['prob_on_others']   += float((p * support).sum())
+        n_valid += 1
+
+    if n_valid == 0:
+        return {k: float('nan') for k in keys}
+    return {k: v / n_valid for k, v in acc.items()}
+
+
+def next_model_epoch(progress_csv_path):
+    """Next model_epoch to write. Row count is wrong when the csv has gaps or
+    duplicate epochs (cloned runs, pretrain rows every Nth epoch, partial rows),
+    so continue past the max."""
+    if not os.path.exists(progress_csv_path):
+        return 0
+
+    with open(progress_csv_path, newline="") as f:
+        epochs = [float(r["model_epoch"]) for r in csv.DictReader(f)
+                  if r.get("model_epoch") not in (None, "")]
+    return int(max(epochs)) + 1 if epochs else 0
+
+
+def policy_metric_rows(logits, labels, mask):
+    """Per-row policy metrics, each a (B,) array; batch_policy_metrics is
+    their means. mask marks the legal (target-support) moves."""
     eps = 1e-12
-    big_neg = -1e6
+    mask = mask > 0.5
+    rows = np.arange(labels.shape[0])
 
-    # mask logits, compute stable softmax
-    masked_logits = np.where(mask > 0.5, logits, big_neg)
-    probs = stable_softmax(masked_logits)
+    probs = stable_softmax(np.where(mask, logits, -1e6))
+    uniform = mask / (mask.sum(axis=1, keepdims=True).astype(np.float32) + eps)
 
-    # CE vs labels and vs uniform on legal set
-    per_ce = -np.sum(labels * np.log(probs + eps), axis=1)
-    policy_ce = per_ce.mean()
-
-    legal_counts = mask.sum(axis=1, keepdims=True)
-    uniform = mask / (legal_counts + eps)
-    per_ce_uniform = -np.sum(labels * np.log(uniform + eps), axis=1)
-    uniform_ce = per_ce_uniform.mean()
-
-    exp_prob_model = np.sum(labels * probs, axis=1).mean()
-    exp_prob_uniform = np.sum(labels * uniform, axis=1).mean()
-
-    # best indices
     true_best = labels.argmax(axis=1)
     model_best = probs.argmax(axis=1)
 
-    # top1 exact (model picks same argmax as labels)
-    top1_exact = (model_best == true_best).mean()
-
-    # avg prob of model's chosen best (keeps backward compat)
-    top_probs = probs[np.arange(probs.shape[0]), model_best]
-    avg_top_prob = top_probs.mean()
-
-    # mass on label-defined top-1 / top-3 / top-5 (per-sample then batch mean)
-    top1_per = probs[np.arange(probs.shape[0]), true_best]
-
-    # get top-k indices by label (unsorted within the k)
+    # top-3 indices by label (unsorted within the 3)
     top3_idx = np.argpartition(-labels, 3 - 1, axis=1)[:, :3]
-    top5_idx = np.argpartition(-labels, 5 - 1, axis=1)[:, :5]
-
-    top3_per = np.take_along_axis(probs, top3_idx, axis=1).sum(axis=1)
-    top5_per = np.take_along_axis(probs, top5_idx, axis=1).sum(axis=1)
-
-    top1_mass = top1_per.mean()
-    top3_mass = top3_per.mean()
-    top5_mass = top5_per.mean()
-
-    # other support / distribution metrics
-    support_mask = labels > 0
-    support_mask[np.arange(support_mask.shape[0]), true_best] = False
-    prob_on_others_per = (probs * support_mask).sum(axis=1)
-    prob_on_others = prob_on_others_per.mean()
-
-    # fraction of raw (unmasked) softmax mass that lie on legal moves
-    raw_probs = stable_softmax(logits)       # do not apply mask here
-    mass_on_legal_per = np.sum(raw_probs * mask, axis=1)
-    mass_on_legal = mass_on_legal_per.mean()
 
     return {
-        "policy_ce": policy_ce,
-        "uniform_ce": uniform_ce,
-        "ce_gain": (uniform_ce - policy_ce),
-        "exp_prob_model": exp_prob_model,
-        "exp_prob_uniform": exp_prob_uniform,
-        "top1_exact": top1_exact,
-        "avg_top_prob": avg_top_prob,
-        "top1_mass": top1_mass,
-        "top3_mass": top3_mass,
-        "top5_mass": top5_mass,
-        "prob_on_others": prob_on_others,
-        "mass_on_legal": mass_on_legal
+        "policy_ce": -np.sum(labels * np.log(probs + eps), axis=1),
+        "uniform_ce": -np.sum(labels * np.log(uniform + eps), axis=1),
+        # entropy of the target: the floor policy_ce can't go below
+        "policy_target_ent": -np.sum(labels * np.log(labels + eps), axis=1),
+        "top1_exact": (model_best == true_best).astype(np.float32),
+        "avg_top_prob": probs[rows, model_best],
+        # mass on label-defined top-1 / top-3
+        "top1_mass": probs[rows, true_best],
+        "top3_mass": np.take_along_axis(probs, top3_idx, axis=1).sum(axis=1),
+        # mass the target puts on its own top-3 -- the ceiling top3_mass can't
+        # meaningfully exceed, since labels are blended with uniform_eps/clipped
+        "top3_mass_target":
+            np.take_along_axis(labels, top3_idx, axis=1).sum(axis=1),
+        # raw (unmasked) softmax mass on legal moves
+        "mass_on_legal": (stable_softmax(logits) * mask).sum(axis=1),
     }
 
 
-def print_validation(epoch, stats):
-    eps = 1e-12
+def policy_metric_means(rows):
+    """Means of policy_metric_rows plus the derived columns. policy_kl is
+    policy_ce less the target-entropy floor; ce_gain_frac is ce_gain as a
+    share of the most it can be for these targets (0 = uniform, 1 = exact)."""
+    m = {k: float(np.mean(v)) for k, v in rows.items()}
+    ent = m["policy_target_ent"]
+    m["ce_gain"] = m["uniform_ce"] - m["policy_ce"]
+    m["policy_kl"] = m["policy_ce"] - ent
+    m["ce_gain_frac"] = m["ce_gain"] / max(m["uniform_ce"] - ent, 1e-9)
+    return m
 
+
+def batch_policy_metrics(logits, labels, mask):
+    return policy_metric_means(policy_metric_rows(logits, labels, mask))
+
+
+def print_validation(epoch, stats, mass_on_legal=None, mol_coverage=None):
+    # name_w derived from actual display labels so columns align
     keys = [
-        "val_mse", "val_corr",
-        "policy_ce", "uniform_ce", "ce_gain",
-        "top1_exact", "avg_top_prob",
-        "top1_mass", "prob_on_others"
+        "value_ce", "policy_ce", "chess_loss",
+        "value_mse", "value_corr", "ce_gain",
+        "top1_exact", "avg_top",
+        "top1_mass", "top3_mass", "top3_mass (target)",
     ]
     name_w = max(len(k) for k in keys)
-    num_w = 8
-    fmt_num = f"{{value:{num_w}.4f}}"
+    num_w = 7
+    fmt_num = f"{{value:{num_w}.3f}}"
     def pair(k, v):
         return f"{k:<{name_w}}: {fmt_num.format(value=v)}"
-    ratio = stats.get("top1_mass", 0.0) / (stats.get("prob_on_others", 0.0) + eps)
+    pfx = f"[epoch {epoch:4d}] [validation]"
 
-    print(f"[epoch {epoch:4d}] [validation] {pair('value_mse', stats['value_mse'])}  "
-          f"{pair('value_corr', stats['value_corr'])}")
-    print(f"[epoch {epoch:4d}] [validation] {pair('policy_ce', stats['policy_ce'])}  "
-          f"{pair('uniform_ce', stats['uniform_ce'])}  ce_gain: {stats['ce_gain']:.4f}")
-    print(f"[epoch {epoch:4d}] [validation] {pair('top1_exact', stats['top1_exact'])}  "
-          f"{pair('avg_top_prob', stats['avg_top_prob'])}")
-    print(f"[epoch {epoch:4d}] [validation] {pair('top1_mass', stats['top1_mass'])}  "
-          f"{pair('true ratio', ratio)}")
+    value_ce = stats.get("value_ce", float("nan"))
+    chess_loss = stats["policy_ce"] + 4.0 * value_ce
+    print(f"{pfx} {pair('value_ce', value_ce)}  "
+          f"{pair('policy_ce', stats['policy_ce'])}  "
+          f"{pair('chess_loss', chess_loss)}")
+    print(f"{pfx} {pair('value_mse', stats['value_mse'])}  "
+          f"{pair('value_corr', stats['value_corr'])}  {pair('ce_gain', stats['ce_gain'])}")
+    print(f"{pfx} {pair('top1_exact', stats['top1_exact'])}  "
+          f"{pair('avg_top', stats['avg_top_prob'])}")
+    print(f"{pfx} {pair('top1_mass', stats['top1_mass'])}  "
+          f"{pair('top3_mass', stats['top3_mass'])}  "
+          f"{pair('top3_mass (target)', stats['top3_mass_target'])}")
+    if mass_on_legal is not None:
+        cov_str = f" ({mol_coverage:.0%} coverage)" if mol_coverage is not None else ""
+        print(f"{pfx} mass_on_legal (est): {mass_on_legal:.4f}{cov_str}")
 
 
-def score_game_data(model, X, M, Y, epoch, save_path=None):
+def score_game_data(model, X, M, Y, epoch, save_path=None, preds=None):
     """ Run model.predict -> plot -> metrics -> return a single-row """
-    preds = model.predict(X, verbose=0, batch_size=128)
-    value_preds = preds[1].ravel()
+    import pandas as pd
+    if preds is None:
+        preds = model.predict(X, verbose=0, batch_size=128)
+    value_preds = preds[1].ravel()  # (B,) numpy from model.predict
 
-    value_preds = preds[1].ravel()  # (B,)
-    targets = Y['value_out'].ravel()
-    value_mse = np.mean((value_preds - targets) ** 2)
+    y_value = Y['value_out']
+    targets = y_value.ravel()
+
+    value_mse  = np.mean((value_preds - targets) ** 2)
     value_corr = np.corrcoef(value_preds, targets)[0, 1]
-    
-    plt.scatter(targets, value_preds, s=6)
-    plt.plot([-1, 1], [-1, 1], linestyle="--", color="red", alpha=0.6)
-    plt.xlim(-1, 1); plt.ylim(-1, 1); plt.gca()
-    plt.xlabel("target"); plt.ylabel("pred"); plt.title("pred vs target")
-    plt.tight_layout()
+
     if save_path is not None:
-        plt.savefig(save_path)
-    plt.close()
+        pd.DataFrame({"target": targets, "pred": value_preds}).to_csv(
+            save_path, index=False)
 
     policy_logits = preds[0]  # (B,4096)
-    policy_true = Y['policy_logits']
+    policy_true   = Y['policy_logits']
     policy_stats = batch_policy_metrics(policy_logits, policy_true, M)
 
     # build print dict and call the printer
@@ -429,261 +574,11 @@ def score_game_data(model, X, M, Y, epoch, save_path=None):
 
 
 def moving_average_pd(arr, window=15):
+    import pandas as pd
     s = pd.Series(arr)
     return s.rolling(window, center=True, min_periods=1).mean().values
 
 
-def plot_training_progress(metrics_history, epoch=None, save_path=None):
-    """
-    metrics_history: pd.DataFrame or dict-like with columns used below.
-    If epoch is None, try to infer from metrics_history['model_epoch'].max(),
-    otherwise use number of rows.
-    Produces two figures and either shows them or writes:
-      save_path           -> primary (2x2)
-      save_path + "_extra"-> extra (1x3)
-    """
-
-    df = metrics_history.copy()
-
-    # helper to safely extract column arrays (or empty list)
-    def col_vals(name):
-        if name in df.columns:
-            return df[name].tolist()
-        return []
-
-    # infer epoch if needed
-    if epoch is None:
-        if "model_epoch" in df.columns and len(df):
-            epoch = int(max(df["model_epoch"]))
-        else:
-            epoch = len(df)
-
-    hide_first = 10
-    if epoch < 12:
-        return
-
-    ma_window = min(30, max(3, int(epoch * 0.2)))
-    if ma_window % 2 == 0:
-        ma_window += 1
-
-    # prepare x-axis baseline
-    N = len(df)
-    x_full = np.arange(N)
-    start = hide_first
-    xs = x_full[start:]
-
-    # first figure (2x2)
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-
-    # policy CE
-    ax = axes[0, 0]
-    raw = np.array(col_vals("policy_ce") or [])
-    ma = moving_average_pd(raw, window=ma_window)[start:] if raw.size else np.array([])
-    raw_seg = raw[start:] if raw.size else np.array([])
-    if raw_seg.size:
-        ax.plot(xs, raw_seg, label="policy_ce", alpha=0.6, lw=1)
-    if ma.size:
-        ax.plot(xs, ma, label=f"MA{ma_window}", lw=2)
-    ax.set_title("policy CE (nats)")
-    ax.legend()
-
-    # CE gain vs uniform
-    ax = axes[0, 1]
-    raw = np.array(col_vals("ce_gain") or [])
-    ma = moving_average_pd(raw, window=ma_window)[start:] if raw.size else np.array([])
-    raw_seg = raw[start:] if raw.size else np.array([])
-    if raw_seg.size:
-        ax.plot(xs, raw_seg, label="ce_gain", alpha=0.6, lw=1)
-    if ma.size:
-        ax.plot(xs, ma, label=f"MA{ma_window}", lw=2)
-    ax.set_title("CE gain vs uniform")
-    ax.legend()
-
-    # value MSE
-    ax = axes[1, 0]
-    raw = np.array(col_vals("value_mse") or [])
-    ma = moving_average_pd(raw, window=ma_window)[start:] if raw.size else np.array([])
-    raw_seg = raw[start:] if raw.size else np.array([])
-    if raw_seg.size:
-        ax.plot(xs, raw_seg, label="mse", alpha=0.6, lw=1)
-    if ma.size:
-        ax.plot(xs, ma, label=f"MA{ma_window}", lw=2)
-    ax.set_title("value MSE")
-    ax.legend()
-
-    # value corr
-    ax = axes[1, 1]
-    raw = np.array(col_vals("value_corr") or [])
-    ma = moving_average_pd(raw, window=ma_window)[start:] if raw.size else np.array([])
-    raw_seg = raw[start:] if raw.size else np.array([])
-    if raw_seg.size:
-        ax.plot(xs, raw_seg, label="corr", alpha=0.6, lw=1)
-    if ma.size:
-        ax.plot(xs, ma, label=f"MA{ma_window}", lw=2)
-    ax.set_title("value corr")
-    ax.legend()
-    plt.tight_layout()
-
-    # Second figure (1x3)
-    fig2, axs = plt.subplots(1, 3, figsize=(15, 4))
-
-    # (0) left: top1 / top3 / top5 - show only MA
-    ax = axs[0]
-    t1 = col_vals("top1_mass")
-    t3 = col_vals("top3_mass")
-    t5 = col_vals("top5_mass")
-    any_top = any(len(arr) for arr in (t1, t3, t5))
-    if not any_top:
-        ax.text(0.5, 0.5, "no top-k data", ha="center", va="center")
-        ax.set_axis_off()
-    else:
-        l1, l3, l5 = f"top1 MA{ma_window}", f"top3 MA{ma_window}", f"top5 MA{ma_window}"
-        if len(t1):
-            ma_t1 = moving_average_pd(np.array(t1), window=ma_window)
-            ax.plot(np.arange(len(ma_t1)), ma_t1, label=l1, linewidth=2)
-        if len(t3):
-            ma_t3 = moving_average_pd(np.array(t3), window=ma_window)
-            ax.plot(np.arange(len(ma_t3)), ma_t3, label=l3, linewidth=2)
-        if len(t5):
-            ma_t5 = moving_average_pd(np.array(t5), window=ma_window)
-            ax.plot(np.arange(len(ma_t5)), ma_t5, label=l5, linewidth=2)
-        ax.set_title("mean top-k mass (MA shown)")
-        ax.legend(fontsize=8)
-
-    # (1) middle: mass_on_legal (raw + MA)
-    ax = axs[1]
-    mol = col_vals("mass_on_legal")
-    if not len(mol):
-        ax.text(0.5, 0.5, "missing: mass_on_legal", ha="center", va="center")
-        ax.set_axis_off()
-    else:
-        x = np.arange(len(mol))
-        ax.plot(x, mol, label="mass_on_legal", alpha=0.6, lw=1)
-        ma_mol = moving_average_pd(np.array(mol), window=ma_window)
-        ax.plot(x, ma_mol, lw=2, alpha=0.7, label=f"MA{ma_window}")
-        ax.set_title("mass_on_legal")
-        ax.legend(fontsize=8)
-
-    # (2) right: avg_top_prob & top1_exact
-    ax = axs[2]
-    avg_tp = col_vals("avg_top_prob")
-    t1_exact = col_vals("top1_exact")
-    have_any = len(avg_tp) or len(t1_exact)
-    if not have_any:
-        ax.text(0.5, 0.5, "missing: avg_top_prob / top1_exact", ha="center", va="center")
-        ax.set_axis_off()
-    else:
-        plotted = False
-        if len(avg_tp):
-            ma_avg = moving_average_pd(np.array(avg_tp), window=ma_window)
-            l = f"avg_max_prob MA{ma_window}"
-            ax.plot(np.arange(len(ma_avg)), ma_avg, label=l, alpha=0.9, lw=2)
-            plotted = True
-        if len(t1_exact):
-            ma_t1ex = moving_average_pd(np.array(t1_exact), window=ma_window)
-            l = f"top1_exact MA{ma_window}"
-            ax.plot(np.arange(len(ma_t1ex)), ma_t1ex, label=l, alpha=0.9, lw=2)
-            plotted = True
-        if not plotted:
-            ax.text(0.5, 0.5, "no data after smoothing", ha="center", va="center")
-            ax.set_axis_off()
-        else:
-            ax.set_title("avg_max_prob & top1_exact (MA shown)")
-            ax.legend(fontsize=8)
-    plt.tight_layout()
-
-    # save (primary and _extra)
-    if save_path is not None:
-        root, ext = os.path.splitext(save_path)
-        if ext == "":
-            ext = ".png"
-            root = save_path
-        out1 = root + ext
-        out2 = root + "_extra" + ext
-        fig.savefig(out1, dpi=150)
-        plt.close(fig)
-        fig2.savefig(out2, dpi=150)
-        plt.close(fig2)
-    else:
-        fig.show()
-        fig2.show()
-
-
-def log_and_plot_sf(intra_training_summaries, show=True, save_path=None):
-    """
-    Pretty-print the latest Stockfish summary and plot simple trends across retrains.
-
-    Args:
-        intra_training_summaries: {step: {"summary": {...}, "games": [...]}, ...}
-        show: if True, plt.show() the figures (ignored if save_path is given)
-        save_path: if set, save figures as f"{save_path}_cpl.png", f"{save_path}_bmr.png"
-
-    Prints:
-        Latest step's games, CPL (overall/white/black), and best-move rates.
-    Plots (if >=2 steps exist):
-        1) Overall mean CPL vs step
-        2) Overall best-move rate (%) vs step
-    """
-    its = intra_training_summaries
-    
-    if not its:
-        print("No SF analysis yet.")
-        return
-
-    steps = sorted(its.keys())
-    latest_step = steps[-1]
-    s = its[latest_step]["summary"]
-
-    # Pretty print latest
-    print("\n=== Stockfish Analysis (latest) ===")
-    print(f"Retrain step: {latest_step}")
-    print(f"Games analyzed: {int(s['games'])}")
-    print(f"Overall mean CPL: {float(s['avg_overall_mean_cpl']):.3f}")
-    print(f"  - White mean CPL: {float(s['avg_white_mean_cpl']):.3f}")
-    print(f"  - Black mean CPL: {float(s['avg_black_mean_cpl']):.3f}")
-    print(f"Overall best-move rate: {float(s['avg_overall_best_move_rate'])*100:.1f}%")
-    print(f"  - White best-move rate: {float(s['avg_best_move_rate_white'])*100:.1f}%")
-    print(f"  - Black best-move rate: {float(s['avg_best_move_rate_black'])*100:.1f}%")
-    print("===================================\n")
-
-    # Need >=2 points to plot a trend
-    if len(steps) < 2:
-        return
-
-    # Build series
-    overall_cpl = [its[k]["summary"]["avg_overall_mean_cpl"] for k in steps]
-    overall_bmr_pct = [
-        its[k]["summary"]["avg_overall_best_move_rate"] * 100.0 for k in steps
-    ]
-
-    # 1) Overall mean CPL trend
-    fig1 = plt.figure(figsize=(6.4, 3.6))
-    plt.plot(steps, overall_cpl, marker="o")
-    plt.title("Overall Mean CPL vs Retrain Step")
-    plt.xlabel("Retrain step")
-    plt.ylabel("Mean CPL (lower is better)")
-    plt.grid(True, linestyle="--", alpha=0.5)
-    plt.tight_layout()
-    if save_path:
-        fig1.savefig(f"{save_path}_cpl.png", dpi=150)
-    
-    if show:
-        plt.show()
-    plt.close(fig1)
-
-    # 2) Overall best-move rate (%) trend
-    fig2 = plt.figure(figsize=(6.4, 3.6))
-    plt.plot(steps, overall_bmr_pct, marker="o")
-    plt.title("Overall Best-Move Rate vs Retrain Step")
-    plt.xlabel("Retrain step")
-    plt.ylabel("Best-move rate (%)")
-    plt.grid(True, linestyle="--", alpha=0.5)
-    plt.tight_layout()
-    if save_path:
-        fig2.savefig(f"{save_path}_bmr.png", dpi=150)
-    if show:
-        plt.show()
-    plt.close(fig2)
 
 
 def format_time(seconds):
@@ -696,6 +591,28 @@ def format_time(seconds):
         h, rem = divmod(seconds, 3600)
         m, s = divmod(rem, 60)
         return f"{int(h)}h {int(m)}m {s:.2f}s"
+
+
+def compact_count(n):
+    """Render a big count as 256M / 1.2B so log columns stay narrow."""
+    n = float(n)
+    for scale, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(n) >= scale:
+            v = n / scale
+            return f"{v:.1f}{suffix}" if abs(v) < 10 else f"{v:.0f}{suffix}"
+    return f"{n:.0f}"
+
+
+def compact_span(seconds):
+    """Render a span as its two largest units: 1d13h, 13h04m or 16m24s."""
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    d, h = divmod(h, 24)
+    if d:
+        return f"{d}d{h:02d}h"
+    if h:
+        return f"{h}h{m:02d}m"
+    return f"{m}m{s:02d}s"
 
 
 def make_jsonable(obj):
@@ -863,7 +780,7 @@ def greedy_sf_tree_paths(n_pos=5000, multipv=4, thresh=90, margin=120):
             score = info[0].get("score")
             eval_white = None
             if score is not None:
-                eval_white = score.pov(chess.WHITE).score(mate_score=1500)
+                eval_white = score_clipped(score.pov(chess.WHITE))
 
             # skip positions with mate or undefined score when using margin
             if margin is not None:
@@ -877,12 +794,12 @@ def greedy_sf_tree_paths(n_pos=5000, multipv=4, thresh=90, margin=120):
             paths.append(path)
 
             # now expand selected multipv moves (filtered by thresh)
-            best_cp = info[0]["score"].pov(board.turn).score(mate_score=1500)
+            best_cp = score_clipped(info[0]["score"].pov(board.turn))
             if best_cp is None:
                 best_cp = 0
 
             for d in info:
-                sc = d["score"].pov(board.turn).score(mate_score=1500)
+                sc = score_clipped(d["score"].pov(board.turn))
                 if sc is None:
                     continue
                 if best_cp - sc > thresh:
@@ -899,339 +816,10 @@ def greedy_sf_tree_paths(n_pos=5000, multipv=4, thresh=90, margin=120):
     return paths
 
     
-def get_pre_opened_game(index=None, mini=False):
-    b = fastboard()
-    path_list = MINI_PATHS if mini else PATHS
-    if index is None:
-        moves_to_play = random.choice(path_list)
-    else:
-        try:
-            moves_to_play = path_list[index]
-        except:
-            print(
-                f"No premove path found for {index}!",
-                f"please choose 0 - {len(path_list)-1}.",
-                "Selecting random premove path"
-            )
-            moves_to_play = random.choice(path_list)
-
-    for mtp in moves_to_play:
-        b.push_uci(mtp)
-    return b
-
-
-def create_UHO_PGN_game():
-    """
-    Sample a game from PGN_TEXT (already loaded in memory), push mainline moves
-    onto a fastboard(), and return the resulting board.
-
-    index: 0-based game index, or None for random
-    max_plies: cap number of half-moves played (None = all)
-    """
-    UHO_EVENT_START_RE = re.compile(r'(?m)^\[Event "')
-
-    starts = [m.start() for m in UHO_EVENT_START_RE.finditer(PGN_TEXT)]
-    if not starts:
-        raise ValueError("No games found (no [Event at line start).")
-
-    k = random.randrange(len(starts))
-    a = starts[k]
-    b = starts[k + 1] if k + 1 < len(starts) else len(PGN_TEXT)
-    chunk = PGN_TEXT[a:b]
-
-    blank = chunk.find("\n\n")
-    moves_blob = chunk if blank == -1 else chunk[blank + 2:]
-
-    game = chess.pgn.read_game(io.StringIO(moves_blob))
-    if game is None:
-        return fastboard()
-
-    fb = fastboard()
-    n = 0
-    for mv in game.mainline_moves():
-        fb.push_uci(mv.uci())
-        n += 1
-
-    return fb
-
-
-def random_board_setup(pieces, wk=None, bk=None, queens=True, pyfast=True):
-    """
-    Make a legal endgame-like position with exactly `pieces` total pieces.
-    Pieces are drawn from a bag proportional to a real starting set:
-      per color: 8P, 2N, 2B, 2R, 1Q (plus the king already placed)
-    Constraints:
-      - pawns never on 1st/8th rank for their color
-      - never exceed real caps per piece type per color
-      - board is valid and not immediately game-over
-      - if ensure_move, side to move has at least one legal move
-    """
-    if pieces < 6:
-        raise ValueError("pieces must be >= 6")
-    if pieces > 32:
-        raise ValueError("pieces must be <= 32")
-
-    # Max counts per color, mirroring real chess
-    cap = {
-        chess.PAWN: 8,
-        chess.KNIGHT: 2,
-        chess.BISHOP: 2,
-        chess.ROOK: 2,
-        chess.QUEEN: 1,
-    }
-    
-    if not queens:
-        cap[chess.QUEEN] = 0
-    
-    pool_piece_types = [
-        chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN
-    ]
-    colors = [chess.WHITE, chess.BLACK]
-
-    # Squares where pawns are allowed
-    pawn_ok_squares = set([i for i in range(8, 56)])
-
-    # Weighted draw from the remaining bag
-    def draw_piece_type_and_color(rem_white, rem_black):
-        bag = []
-        # fill bag with counts so probability ∝ remaining allowed
-        for pt in pool_piece_types:
-            for _ in range(rem_white[pt]):
-                bag.append((pt, chess.WHITE))
-            for _ in range(rem_black[pt]):
-                bag.append((pt, chess.BLACK))
-        if not bag:
-            return None
-        return random.choice(bag)
-
-    # Place a non-pawn on any empty square; pawn on allowed rank squares
-    def place_piece(board, piece_type, color):
-        empties = [sq for sq in chess.SQUARES if board.piece_at(sq) is None]
-        if not empties:
-            return False
-
-        if piece_type == chess.PAWN:
-            candidates = [sq for sq in empties if sq in pawn_ok_squares]
-        else:
-            candidates = empties
-
-        if not candidates:
-            return False
-
-        sq = random.choice(candidates)
-        board.set_piece_at(sq, chess.Piece(piece_type, color))
-        return True
-
-    # Try until we get a valid, non-terminal position
-    for _ in range(1000):
-        board = chess.Board(None)
-
-        # Kings first (any distinct squares is fine; validity checked later)
-        
-        wk = random.choice(chess.SQUARES) if wk is None else wk
-        while True:
-            bk = random.choice(chess.SQUARES) if bk is None else bk
-            if bk != wk:
-                break
-            # prevents spinning forever
-            bk= None
-
-        board.set_piece_at(wk, chess.Piece(chess.KING, chess.WHITE))
-        board.set_piece_at(bk, chess.Piece(chess.KING, chess.BLACK))
-
-        # Remaining counts per color
-        rem_white = dict(cap)
-        rem_black = dict(cap)
-
-        # How many more to place
-        need = pieces - 2
-        ok_build = True
-
-        while need > 0 and ok_build:
-            choice = draw_piece_type_and_color(rem_white, rem_black)
-            if choice is None:
-                ok_build = False
-                break
-
-            pt, color = choice
-            placed = place_piece(board, pt, color)
-            if not placed:
-                # If we failed to place this kind, remove this option once
-                # by temporarily decrementing and continue; if it hits zero
-                # it won't be drawn again.
-                if color == chess.WHITE:
-                    if rem_white[pt] > 0:
-                        rem_white[pt] -= 1
-                else:
-                    if rem_black[pt] > 0:
-                        rem_black[pt] -= 1
-                continue
-
-            # Successful placement consumes from that color's pool
-            if color == chess.WHITE:
-                rem_white[pt] -= 1
-            else:
-                rem_black[pt] -= 1
-            need -= 1
-
-        if not ok_build or need != 0:
-            continue
-
-        # Randomize side to move
-        board.turn = random.choice(colors)
-
-        # Final validity checks
-        if not board.is_valid():
-            # try to flip the turn
-            board.turn = not board.turn
-            if not board.is_valid():
-                continue
-        
-        if board.is_game_over():
-            continue
-        if board.legal_moves.count() == 0:
-            continue
-        
-        return fastboard(board.fen()) if pyfast else board
-    
-    #if we made it here, it couldnt work
-    print("Unable to find valid board. Loosening requirements...")
-    next_pieces = max(6, pieces-1)
-    return random_board_setup(next_pieces, wk=None, bk=None, queens=False, pyfast=pyfast)
-
-
-def make_piece_odds_board():
-    b = chess.Board()
-    meta = {"scenario": "piece_odds", "removed": {"white": [], "black": []}}
-
-    remove_from = random.choice([chess.WHITE, chess.BLACK])
-    removable = [chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT, chess.PAWN]
-    to_remove = random.choice(removable)
-    need_to_remove = np.random.randint(1, 4) if to_remove == chess.PAWN else 1
-
-    color_str = "white" if remove_from == chess.WHITE else "black"
-
-    for _ in range(need_to_remove):
-        # recompute candidates fresh each time (so we never hit an empty square)
-        pool = [sq for sq, pc in b.piece_map().items()
-                if pc.color == remove_from and pc.piece_type == to_remove]
-        if not pool:
-            break  # nothing left of this type/color. bail
-
-        sq = random.choice(pool)
-        pc = b.remove_piece_at(sq)
-        meta["removed"][color_str].append(pc.symbol())
-
-    return fastboard(b.fen()), meta
-
-
-def random_backrow_fen():
-    pieces = ["K", "Q", "R", "R", "B", "B", "N", "N"]
-
-    # shuffle to get a random white backrank
-    random.shuffle(pieces)
-    white_back = "".join(pieces)
-
-    random.shuffle(pieces)
-    black_back = "".join(pieces).lower()
-
-    # pawns and empty ranks standard; castling field '-' disables castling
-    fen = f"{black_back}/pppppppp/8/8/8/8/PPPPPPPP/{white_back} w - - 0 1"
-    return fen
-
-
-def make_piece_training_board():
-    fens = {
-        "rooks": "rrrrkrrr/pppppppp/8/8/8/8/PPPPPPPP/RRRRKRRR w - - 0 1",
-        "bishops": "bbbbkbbb/pppppppp/8/8/8/8/PPPPPPPP/BBBBKBBB w - - 0 1",
-        "knights": "nnnnknnn/pppppppp/8/8/8/8/PPPPPPPP/NNNNKNNN w - - 0 1",
-        "b_vs_k":"bbbbkbbb/pppppppp/8/8/8/8/PPPPPPPP/NNNNKNNN w - - 0 1",
-        "extra_queen": 'qnb1kbnq/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1',
-        "random_backrow": random_backrow_fen()
-    }
-    
-    pick = random.choice(list(fens.keys()))
-    board = chess.Board(fens[pick])
-    if np.random.uniform() < 0.5:
-        board = board.mirror()
-    return fastboard(board.fen()), {"scenario": f"pt_{pick}"}
-        
-
-class GameGenerator(object):
-    """ Curriculum game generator """
-    def __init__(self, cfg):
-        self.config = cfg
-        self.game_types = list(self.config.game_probs.keys())
-
-    def new_board(self, game_type=None):
-        # sanity check
-        if game_type is not None and game_type not in self.game_types:
-            raise ValueError(
-                f"Unknown game type {game_type}. "
-                f"Pick one of {self.game_types}")
-
-        # sample if not given
-        if game_type is None:
-            types, probs = zip(*self.config.game_probs.items())
-            game_type = random.choices(types, weights=probs, k=1)[0]
-
-        # dispatch
-        if game_type == "pre_opened":
-            board = get_pre_opened_game()
-            meta = {"scenario": "pre_opened"}
-        
-        elif game_type == "pre_opened_mini":
-            board = get_pre_opened_game(mini=True)
-            meta = {"scenario": "pre_opened_mini"}
-
-        elif game_type == "UHO":
-            board = create_UHO_PGN_game()
-            meta = {"scenario": "UHO"}
-        
-        elif game_type == "random_init":
-            plies = 2*np.random.randint(0, 4)
-            board = random_init(plies)
-            meta = {"scenario": "random_init", "start_plies": plies}
-            
-        elif game_type == "random_middle_game":
-            # just more plies of random_init to land mid-game
-            plies = np.random.randint(20, 31)
-            board = random_init(plies)
-            meta = {"scenario": "random_middle_game", "start_plies": plies}
-            
-        elif game_type == "random_endgame":
-            pieces = np.random.randint(8, 14)
-            wk = np.random.randint(0, 33)
-            bk = np.random.randint(33, 64)
-            board = random_board_setup(pieces, wk, bk, queens=False)
-            meta = {"scenario": "random_endgame", "pieces": pieces}
-            
-        elif game_type == "piece_odds":
-            board, meta = make_piece_odds_board()
-            
-        elif game_type == "piece_training":
-            board, meta = make_piece_training_board()
-            meta['scenario'] = 'piece_training'
-
-        elif game_type == "startpos":
-            board = fastboard()
-            meta = {'scenario': 'startpos'}
-            
-        else:
-            raise ValueError(f"unhandled game_type {game_type}")
-        
-        # quick check to make sure there are legal moves
-        if board.legal_moves():
-            return board, meta
-        # otherwise look for a new board
-        else:
-            return self.new_board(game_type=game_type)
-
-
-def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=1500):
+def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=MATE_CP):
     def _score_pov_cp(pov_score, white_to_move, mate_cp):
         s = pov_score.white() if white_to_move else pov_score.black()
-        return float(s.score(mate_score=mate_cp))
+        return float(np.clip(s.score(mate_score=mate_cp), -CLIP_MAX, CLIP_MAX))
 
     board = chess.Board() if start_fen is None else chess.Board(start_fen)
     white_cpl, black_cpl = [], []
@@ -1343,7 +931,7 @@ def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=1500):
     return out
 
 
-def evaluate_many_games(games, depth=12, workers=4, mate_cp=1500):
+def evaluate_many_games(games, depth=12, workers=4, mate_cp=MATE_CP):
     def worker(moves, fen):
         return evaluate_game_sf(
             moves_uci=list(moves), start_fen=fen, depth=depth, mate_cp=mate_cp)
@@ -1441,123 +1029,220 @@ class RateMeter(object):
         return rate
 
 
-def summarize_recent_games(recent, result_is_bot_pov=True):
+# games in the per-SF-scenario score EMA; vs_stockfish's also drives the
+# adaptive SF depth in the runner. Every SF scenario starts at SCORE_EMA_START.
+SCORE_EMA_SPAN = 200
+SCORE_EMA_START = 0.5
+
+
+def sf_bucket(vs_sf, sf_flag):
+    if not vs_sf:
+        return "none"
+    return "white" if sf_flag else "black"
+
+
+def accumulate_game_stats(g, stats, sf_overall, result_is_bot_pov=True):
+    """Fold one game's meta into running counters.
+
+    Every field the summary reports is a counter, so the whole-run view is
+    accumulated once per game rather than recomputed by rescanning a retained
+    list -- which is what makes "all games" O(1) memory.
     """
-    Per-(scenario,sf_bucket) stats (unchanged) + bot-vs-SF W/D/L totals.
-    For the SF totals we assume `result` is WHITE-POV:
-      r > 0 => white won, r < 0 => black won, r == 0 => draw
+    scenario = g.get("scenario", "unknown")
+    bucket = sf_bucket(g.get("vs_stockfish", False), g.get("stockfish_color"))
+    r = g.get("result", 0.0)
+    plies = int(g.get("plies", 0))
+
+    r_for_table = r
+    if not result_is_bot_pov:
+        bot_is_white = not bool(g.get("stockfish_color"))
+        r_for_table = r if bot_is_white else -r
+
+    s = stats[(scenario, bucket)]
+    s["N"] += 1
+    s["plies_sum"] += plies
+    if r_for_table > 0:
+        s["W"] += 1
+    elif r_for_table < 0:
+        s["L"] += 1
+    else:
+        s["D"] += 1
+
+    # one W/D/L line per match scenario (vs SF or lc0): validation,
+    # vs_stockfish and vs_leela never pool
+    if g.get("vs_stockfish", False):
+        opp_is_white = bool(g.get("stockfish_color"))
+    elif g.get("vs_leela", False):
+        opp_is_white = bool(g.get("lc0_color"))
+    else:
+        return
+    o = sf_overall[scenario]
+    o["N"] += 1
+    o["plies_sum"] += plies
+    # result is WHITE-POV: the bot won iff the opponent lost
+    bot_won = r != 0 and ((r < 0) if opp_is_white else (r > 0))
+    s = 0.5 if r == 0 else float(bot_won)
+    ema = o.get("ema", SCORE_EMA_START)
+    o["ema"] = ema + (s - ema) * 2.0 / (SCORE_EMA_SPAN + 1)
+    if r == 0:
+        o["D"] += 1
+    elif bot_won:
+        o["W"] += 1
+    else:
+        o["L"] += 1
+
+
+LOG_WIDTH = 79
+
+
+QUALITY = ("cpl", "tsl", "klv", "klp")
+
+
+class ReportRow:
+    """One scenario row: results (W/D/L white-POV) and per-game quality means,
+    each game weighted once."""
+
+    def __init__(self):
+        self.N = self.W = self.D = self.L = 0
+        self.plies = 0
+        self.q = {m: [0.0, 0] for m in QUALITY}
+
+    def add_game(self, result, plies, quality):
+        self.N += 1
+        self.W += result > 0
+        self.D += result == 0
+        self.L += result < 0
+        self.plies += plies
+        self.add_quality(quality)
+
+    def add_quality(self, quality):
+        for m, v in quality.items():
+            if v is not None and np.isfinite(v):
+                self.q[m][0] += v
+                self.q[m][1] += 1
+
+    def merge(self, other):
+        self.N += other.N
+        self.W += other.W
+        self.D += other.D
+        self.L += other.L
+        self.plies += other.plies
+        for m in QUALITY:
+            self.q[m][0] += other.q[m][0]
+            self.q[m][1] += other.q[m][1]
+
+    def mean(self, m):
+        s, n = self.q[m]
+        return s / n if n else None
+
+
+def report_row_name(scenario, stockfish_color):
+    """Paired validation splits by xc0's colour; every other scenario is one
+    row, whichever side Stockfish played."""
+    if scenario == 'paired_validation':
+        return 'val(xc0=blk)' if stockfish_color else 'val(xc0=wht)'
+    return scenario
+
+
+def cell(v, w, spec):
+    """A right-aligned table cell, or '-' where there is no value."""
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return f"{'-':>{w}}"
+    return f"{v:>{w}{spec}}"
+
+
+
+
+def print_summary_from_stats(stats, sf_overall, quality=None):
     """
-    def sf_bucket(vs_sf, sf_flag):
-        if not vs_sf:
-            return "none"
-        return "white" if sf_flag else "black"
+    Pretty-print the scenario table and one bot-vs-Stockfish W/D/L line per
+    SF scenario.
 
-    stats = defaultdict(lambda: {"N": 0, "W": 0, "L": 0, "D": 0, "plies_sum": 0})
-
-    # bot vs Stockfish totals only
-    sf_overall = {"N": 0, "W": 0, "L": 0, "D": 0, "plies_sum": 0}
-
-    for g in recent:
-        scenario = g.get("scenario", "unknown")
-        bucket = sf_bucket(g.get("vs_stockfish", False), g.get("stockfish_color"))
-        key = (scenario, bucket)
-
-        r = g.get("result", 0.0)
-
-        # scenario table: keep your existing semantics (bot-POV by default)
-        r_for_table = r
-        if not result_is_bot_pov:
-            sf_is_white = bool(g.get("stockfish_color"))
-            bot_is_white = not sf_is_white
-            r_for_table = r if bot_is_white else -r
-
-        s = stats[key]
-        s["N"] += 1
-        plies = int(g.get("plies", 0))
-        s["plies_sum"] += plies
-        if r_for_table > 0:
-            s["W"] += 1
-        elif r_for_table < 0:
-            s["L"] += 1
-        else:
-            s["D"] += 1
-
-        # bot vs SF: count bot wins by checking if SF lost (WHITE-POV logic)
-        if g.get("vs_stockfish", False):
-            sf_overall["N"] += 1
-            sf_overall["plies_sum"] += plies
-
-            sf_is_white = bool(g.get("stockfish_color"))
-            if r == 0:
-                sf_overall["D"] += 1
-            else:
-                bot_won = (r < 0) if sf_is_white else (r > 0)
-                if bot_won:
-                    sf_overall["W"] += 1
-                else:
-                    sf_overall["L"] += 1
-
-    bucket_order = {"white": 0, "black": 1, "none": 2}
-    rows = sorted(
-        stats.items(), key=lambda kv: (kv[0][0], bucket_order.get(kv[0][1], 99))
-    )
-
-    return stats, rows, sf_overall
-
-
-def print_recent_summary(recent, window=500, result_is_bot_pov=True):
+    Takes counters rather than a games list, so a caller accumulating them
+    incrementally can report on every game ever played without retaining any.
+    W/D/L are white won / draw / white lost. quality maps a row name to
+    rescore's ReportRow (per-game CPL/TSL/KLv/KLp means); it lags finished
+    games by the rescore backlog.
     """
-    Pretty-print the scenario table and the bot-vs-Stockfish W/D/L line,
-    plus a wins-by-scenario breakdown (SF games only).
-    """
-    recent = recent[-window:]
-    stats, rows, sf_overall = summarize_recent_games(
-        recent, result_is_bot_pov=result_is_bot_pov
-    )
+    quality = quality or {}
+    counts = defaultdict(lambda: {"N": 0, "W": 0, "D": 0, "L": 0, "plies_sum": 0})
+    for (scenario, bucket), s in stats.items():
+        c = counts[report_row_name(scenario, bucket == "white")]
+        for k in c:
+            c[k] += s[k]
 
-    # scenario table (unchanged formatting)
-    print(
-        f"{'scenario':<20} {'sf':<6} {'N':>4} "
-        f"{'W':>4} {'D':>4} {'L':>4}   {'avg_plies':>10}"
-    )
-    print("-" * 60)
-    for (scenario, bucket), s in rows:
-        avg = (s["plies_sum"] / s["N"]) if s["N"] else 0.0
+    def line(name, c, q):
+        n = c["N"]
+        wdl = [c[k] for k in "WDL"]
+        d_pct = 100 * c["D"] / n if n else None
+        plies = c["plies_sum"] / n if n else None
+        mean = q.mean if q else (lambda m: None)
+        print(f"{name:<17}{n:>6}" + "".join(cell(v, 6, "d") for v in wdl)
+              + cell(d_pct, 6, ".1f") + cell(mean('cpl'), 7, ".2f")
+              + cell(mean('tsl'), 7, ".2f") + cell(mean('klv'), 6, ".3f")
+              + cell(mean('klp'), 6, ".2f") + cell(plies, 6, ".1f"))
+
+    def section(names):
+        total_c = {"N": 0, "W": 0, "D": 0, "L": 0, "plies_sum": 0}
+        total_q = ReportRow()
+        for name in names:
+            line(name, counts[name], quality.get(name))
+            for k in total_c:
+                total_c[k] += counts[name][k]
+            if name in quality:
+                total_q.merge(quality[name])
+        return total_c, total_q
+
+    print(f"{'scenario':<17}{'N':>6}{'W':>6}{'D':>6}{'L':>6}{'D%':>6}"
+          f"{'CPL':>7}{'TSL':>7}{'KLv':>6}{'KLp':>6}{'plies':>6}")
+    print("-" * LOG_WIDTH)
+    names = sorted(counts)
+    total_c, total_q = section([n for n in names if not n.startswith("val(")])
+    print("-" * LOG_WIDTH)
+    line("selfplay total", total_c, total_q)
+    vals = sorted((n for n in names if n.startswith("val(")), reverse=True)
+    if vals:
+        print("-" * LOG_WIDTH)
+        total_c, total_q = section(vals)
+        line("validation total", total_c, total_q)
+    print("-" * LOG_WIDTH)
+
+    # bot vs Stockfish summary per SF scenario (score: W=1, D=0.5, L=0)
+    if sf_overall:
+        print("=== Match Scoring ===")
+    sf_rows = sorted(sf_overall.items())
+    wdl_w = max((len(f"{o['W']}/{o['D']}/{o['L']}") for _, o in sf_rows),
+                default=0)
+    for scenario, o in sf_rows:
+        total = o["N"]
+        w, d, l = o["W"], o["D"], o["L"]
+        avg = (o["plies_sum"] / total) if total else 0.0
+        score = ((w + 0.5 * d) / total) if total else 0.0
+        label = "validation" if scenario == "paired_validation" else scenario
+        wdl = f"{w}/{d}/{l}"
         print(
-            f"{scenario:<20} {bucket:<6} {s['N']:>4} "
-            f"{s['W']:>4} {s['D']:>4} {s['L']:>4}  "
-            f"{avg:>10.1f}"
+            f"{label:<12}: {total:>6}  W/D/L={wdl:<{wdl_w}}  "
+            f"score={score:.3f} "
+            f"(ema{SCORE_EMA_SPAN}={o.get('ema', SCORE_EMA_START):.3f})  "
+            f"avg_plies={avg:.1f}"
         )
-    print("-" * 60)
+    print("~" * LOG_WIDTH)
 
-    # bot vs Stockfish summary
-    def pct(n, d): return (n / d) if d else 0.0
-    total = sf_overall["N"]
-    w, d, l = sf_overall["W"], sf_overall["D"], sf_overall["L"]
-    win = pct(w, total)
-    avg = (sf_overall["plies_sum"] / total) if total else 0.0
-    print(
-        f"Total SF games: {total:>4}  W/D/L={w}/{d}/{l}  ",
-        f"win_rate={win:.1%}  avg_plies={avg:.1f}"
-    )
 
-    # compute counts: scenario -> wins (combine colors)
-    wins_by_scenario = defaultdict(int)
-    for g in recent:
-        if not g.get("vs_stockfish", False):
-            continue
-        r = g.get("result", 0.0)
-        if r == 0:
-            continue
-        sf_is_white = g.get("stockfish_color")
-        bot_won = (r < 0) if sf_is_white else (r > 0)
-        if bot_won:
-            scenario = g.get("scenario", "unknown")
-            wins_by_scenario[scenario] += 1
+def ema_step(prev, x, span):
+    """Seeded on the first sample so the series does not crawl up from zero."""
+    if prev is None:
+        return x
+    a = 2.0 / (span + 1.0)
+    return a * x + (1.0 - a) * prev
 
-    if wins_by_scenario:
-        print("\nWins by scenario (SF games only):")
-        # sort by descending wins, then alphabetically
-        for s, c in sorted(wins_by_scenario.items(), key=lambda kv: (-kv[1], kv[0])):
-            print(f"  {s:<30} {c}")
-    print("~" * 60)
+
+def mate_after(p):
+    """Mate distance of the position a move of mate distance p leads to."""
+    return -(p - 1) if p > 0 else -p
+
+
+def stm_to_white_wdl(w, white):
+    """Flip a WDL between STM and white POV (the flip is its own inverse)."""
+    w = np.asarray(w, dtype=np.float32)
+    return w if white else w[::-1].copy()

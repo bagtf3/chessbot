@@ -26,7 +26,7 @@ import time
 import numpy as np
 
 from xerces import SP_DIR
-from xerces.replay_buffer import (
+from xerces.training.replay_buffer import (
     SHARD_SIZE, new_shard_path, sparsify_policy, write_pkl_gz_shard,
 )
 

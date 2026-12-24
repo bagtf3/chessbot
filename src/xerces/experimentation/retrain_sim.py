@@ -32,11 +32,11 @@ import torch.nn.functional as F
 from torch.amp import autocast, GradScaler
 
 from xerces.config import Config
-from xerces.replay_buffer import (
+from xerces.training.replay_buffer import (
     read_shard, list_shard_files, sample_retrain_primary,
     stack_policies, RETRAIN_PRIMARY_SHARDS, RETRAIN_REPLAY_SHARDS)
-from xerces.retrain_worker import records_to_arrays
-from xerces.train_pytorch import (
+from xerces.training.retrain_worker import records_to_arrays
+from xerces.training.train_pytorch import (
     load_pt_model, decay_groups, normalize_bounded_mean, pt_opt_state_path,
     pt_scaler_state_path, retrain_lw_state_path, retrain_lw_from_state,
     VRAM_CHUNK, GATE_LEGAL_POS_W, GATE_SHARE, GATE_W_FLOOR)

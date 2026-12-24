@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from xerces.pretrain_data import XC0BPA_WIDTH
+from xerces.training.pretrain_data import XC0BPA_WIDTH
 
 
 ENC_DTYPE = "uint8"
@@ -105,7 +105,7 @@ def selfplay_trt_paths(cfg):
 def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch):
     """Export src_path to ONNX and compile its TRT engine. Deletes stale
     .engine files but preserves .profile and .timing for fast recompile."""
-    from xerces.train_pytorch import export_ts_to_onnx
+    from xerces.training.train_pytorch import export_ts_to_onnx
 
     print(f'[trt] exporting {os.path.basename(src_path)} -> '
           f'{os.path.basename(onnx_path)}', flush=True)
@@ -189,7 +189,7 @@ def recompile_selfplay_trt(cfg):
     Returns elapsed seconds.
     """
     from xerces.layout import LineageLayout
-    from xerces.train_pytorch import export_ts_to_onnx
+    from xerces.training.train_pytorch import export_ts_to_onnx
 
     trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
     os.makedirs(trt_dir, exist_ok=True)

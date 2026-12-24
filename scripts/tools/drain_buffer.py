@@ -16,7 +16,7 @@ import shutil
 import sys
 import time
 
-from xerces.replay_buffer import list_shard_files
+from xerces.training.replay_buffer import list_shard_files
 
 
 def stamp():

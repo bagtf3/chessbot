@@ -27,7 +27,7 @@ import numpy as np
 import torch
 
 from xerces import SP_DIR
-from xerces.train_pytorch import load_pt_model
+from xerces.training.train_pytorch import load_pt_model
 
 LC0_DIR       = r'D:\Data\chessbot_data\training_data\lc0_distilled_positions'
 LC0_BATCH1_DIR = r'D:\Data\chessbot_data\training_data\lc0_distilled_positions_batch1'

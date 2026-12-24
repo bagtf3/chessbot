@@ -6,8 +6,8 @@ import torch
 import torch.nn.functional as F
 
 from xerces.layout import LineageLayout
-from xerces.pretrain_data import XC0BPA_WIDTH
-from xerces.replay_buffer import POLICY_DIM, stack_policies
+from xerces.training.pretrain_data import XC0BPA_WIDTH
+from xerces.training.replay_buffer import POLICY_DIM, stack_policies
 
 
 def enforce_pytorch_gpu_or_die(max_tries=5, sleep_s=1.0):
@@ -583,7 +583,7 @@ def mch_targets_and_weights(wdl, md):
     """Mate-distance labels (fullmoves, STM-POV, 0 = none) + WDL ->
     (mch_t float32[N] in (-1, 1), mch_w float32[N] with mean 1.0), matching
     scripts/train/pretrain_v2.py exactly."""
-    from xerces.pretrain_data import mch_target
+    from xerces.training.pretrain_data import mch_target
     md_arr = np.asarray(md, dtype=np.int8)
     mch_t = mch_target(md_arr).astype(np.float32)
     q = np.abs(np.asarray(wdl, dtype=np.float32)[:, 0]
@@ -1025,7 +1025,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     ns_steps = int(getattr(cfg, "retrain_muon_ns_steps", 5))
     muon_opt = None
     if use_muon:
-        from xerces.muon import Muon, split_muon_params
+        from xerces.training.muon import Muon, split_muon_params
         trunk_2d, adam_2d, adam_1d = split_muon_params(model)
         opt = torch.optim.AdamW(
             [{"params": adam_2d, "weight_decay": cur_wd},

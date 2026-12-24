@@ -24,11 +24,11 @@ from xerces.utils import (
     mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, save_pickle_atomic, blend_to_uniform,
     QUALITY, ReportRow, report_row_name, LOG_WIDTH,
 )
-from xerces.replay_buffer import (
+from xerces.training.replay_buffer import (
     LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
     new_shard_path, write_v2_shard,
 )
-from xerces.opening_counts import (
+from xerces.training.opening_counts import (
     COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
 )
 

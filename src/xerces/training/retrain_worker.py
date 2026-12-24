@@ -34,12 +34,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from xerces.config import Config
-from xerces.eval_metrics import (
+from xerces.training.eval_metrics import (
     MCH_W, POLICY_W, VALUE_W, _combine_slices, _metrics_block,
     last_total_samples, report_validation,
 )
 from xerces.inference.infer_server import make_remote_infer
-from xerces.replay_buffer import (
+from xerces.training.replay_buffer import (
     D_SAMPLE_PER_BUFFER, HISTORIC_VAL_DRAW_SHARDS, RETRAIN_HOLDOUT_SHARDS,
     RETRAIN_LAST_CHANCE_SHARDS, RETRAIN_PRIMARY_SHARDS, RETRAIN_REPLAY_SHARDS,
     SF_SOURCE, VAL_LC0_MIN, VAL_SF_MIN, VAL_XC0_MIN,
@@ -143,7 +143,7 @@ def predictor(slots, cfg, model_path):
     outputs for a shard, or running model_path in PyTorch when there are none
     (or once the server fails). waits["server"] totals the seconds spent
     blocked on the server."""
-    from xerces.train_pytorch import load_pt_model, start_pass
+    from xerces.training.train_pytorch import load_pt_model, start_pass
     local = None
     backend = ["server" if slots else "pytorch"]
     waits = {"server": 0.0}
@@ -393,7 +393,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     t_worker_start = time.monotonic()
     import torch
     from xerces.layout import LineageLayout
-    from xerces.train_pytorch import loss_summary_from_preds, retrain_pt
+    from xerces.training.train_pytorch import loss_summary_from_preds, retrain_pt
 
     layout = LineageLayout(run_dir)
     cfg = Config.from_yaml(layout.config_yaml)

@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from xerces.model import VARIANTS, PT_BUILDERS, HISTORY_K
-from xerces.pretrain_data import XC0BPA_WIDTH
+from xerces.training.pretrain_data import XC0BPA_WIDTH
 
 ATTACK_WIDTH = 12 * 64
 

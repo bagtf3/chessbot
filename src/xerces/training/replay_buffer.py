@@ -182,7 +182,7 @@ def v2_shard_to_records(shard):
 
 def write_v2_shard(records, path):
     """Write records as a zstd-compressed columnar v2 shard (.pkl.zst)."""
-    from xerces.pretrain_data import write_shard as _write_zst_shard
+    from xerces.training.pretrain_data import write_shard as _write_zst_shard
     return _write_zst_shard(records_to_v2_shard(records), path)
 
 
@@ -254,7 +254,7 @@ def read_pkl_gz_shard(path):
 
 def read_shard(path):
     if str(path).lower().endswith(".pkl.zst"):
-        from xerces.pretrain_data import read_shard as _read_zst_shard
+        from xerces.training.pretrain_data import read_shard as _read_zst_shard
         return v2_shard_to_records(_read_zst_shard(path))
     return read_pkl_gz_shard(path)
 

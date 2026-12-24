@@ -21,7 +21,7 @@ import numpy as np
 import pyfastchess as pf
 
 from xerces import SF_LOC
-from xerces.pretrain_data import META, PLANES_WIDTH, read_shard, shard_policy, x_to_fen
+from xerces.training.pretrain_data import META, PLANES_WIDTH, read_shard, shard_policy, x_to_fen
 
 
 def check_shard(sh, stats, mates):

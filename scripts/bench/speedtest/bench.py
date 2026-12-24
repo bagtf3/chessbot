@@ -108,7 +108,7 @@ def build_real_infer(cfg):
     elif cfg.inference_backend == "pt_eager":
         # benchmark baseline only, not a selfplay backend
         from xerces.layout import LineageLayout
-        from xerces.train_pytorch import load_pt_model
+        from xerces.training.train_pytorch import load_pt_model
         model, _arch = load_pt_model(LineageLayout.from_config(cfg).player_model)
         infer = make_pt_infer(model)
     else:

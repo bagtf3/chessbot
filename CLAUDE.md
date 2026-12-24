@@ -31,9 +31,9 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 - `src/xerces/model.py` — all model architectures
 - `src/xerces/utils.py` — `GameGenerator`, scoring utils, SF helpers
 - `scripts/run_selfplay.py` — main orchestrator (multi-process workers, retrain loop)
-- `src/xerces/retrain_worker.py` — retrain process (spawned per cycle)
+- `src/xerces/training/retrain_worker.py` — retrain process (spawned per cycle)
 - `src/xerces/selfplay_runner.py` — worker fleet, retrain launch/poll
-- `src/xerces/replay_buffer.py` — shard buffers and draw constants
+- `src/xerces/training/replay_buffer.py` — shard buffers and draw constants
 
 ## How It Works
 Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and

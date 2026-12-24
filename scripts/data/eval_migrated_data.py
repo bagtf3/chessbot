@@ -19,8 +19,8 @@ import torch
 import torch.nn.functional as F
 
 from xerces import SP_DIR
-from xerces.replay_buffer import POLICY_DIM
-from xerces.train_pytorch import load_pt_model
+from xerces.training.replay_buffer import POLICY_DIM
+from xerces.training.train_pytorch import load_pt_model
 
 BATCH = 256
 

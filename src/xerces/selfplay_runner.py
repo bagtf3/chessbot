@@ -35,7 +35,7 @@ from xerces.lc0.server import lc0_mode_configs, lc0_server_main
 from xerces.request_router import RequestRouter
 
 from xerces.rescore import Rescorer
-from xerces.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
+from xerces.training.retrain_worker import RETRAIN_SLOTS, run_retrain_worker
 from xerces.sf_server import SFServer, PRIO_VAL, PRIO_VS, PRIO_RESCORE
 from xerces.review import RecordKeeper
 from xerces.utils import (
@@ -47,7 +47,7 @@ from xerces.validation import (
     find_last_history_entry_for_run, print_validation_info
 )
 
-import xerces.replay_buffer as rb
+import xerces.training.replay_buffer as rb
 
 GAME_QUEUE_MIN = 36
 GAME_QUEUE_TARGET = GAME_QUEUE_MIN * 2

@@ -70,12 +70,7 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
 
 ## Working Rules
 - **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=-1`; an empty string does not hide the GPU on Windows).
-- Manual mode: no autonomy. Every action (reads, searches, tool calls, edits) goes
-  through the user's approval. Never switch modes (plan mode, worktrees, anything)
-  without explicit permission. A question like "do you want plan mode?" is not
-  permission.
-- Wait for orders: do exactly what is asked. For any concern or scope change, state it
-  with a proposed fix and ask first. Never scout or prep unasked.
+- Deletions need the user's approval, by name.
 
 ## Chat Response Format
 User is dyslexic. Keep responses terse and to the point, bulleted where it

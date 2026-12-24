@@ -20,7 +20,7 @@ Status: plan, nothing started. Written 2026-12-23.
   code. Their file headers stay.
 - **`m13-7-8c8t-d256`** stays, with its no-gate variant `-ng`, which is what the
   `m137_8c8t` `player.pt` uses. Both load and run in PyTorch only, not selfplay.
-- **Models** get one file per family and `PT_BUILDERS` goes away (step 4).
+- **Models** get one file per family and `PT_BUILDERS` goes away (step 3).
 
 ## New layout
 
@@ -74,26 +74,17 @@ files stay empty.
     `validation.py`
   - `scripts/data/distill_opening_book.py` and three archived scripts:
     hard-coded `repos\chessbot\src`
+- `pyproject.toml` finds packages under `src` by itself and has no script entry
+  points, so only the name changes. Every new folder needs its `__init__.py`.
 - `pip uninstall chessbot`, then `pip install -e .`
+- Delete what is left of `src/chessbot` (only `__pycache__`) and any
+  `src/chessbot.egg-info`. A leftover folder still imports as an empty package.
+- Check: `import chessbot` fails, and `import xerces` points at `src/xerces`.
 
 `D:\Data\chessbot_data` keeps its name. A blind find-and-replace would break it,
 so only imports and the places above are changed.
 
-### 2. Update code outside the repo
-| File | Imports |
-|---|---|
-| `playxerces/xerces_engine.py` | config, infer_ort_trt, mcts_utils |
-| `playxerces/games.py` | `PX_DIR` |
-| `scratch/explore.py` | explore, layout, plot_utils, rescore, review |
-| `scratch/explore_lifetime.py` | explore, review |
-| `scratch/explore_migrated.py` | explore, plot_utils, review |
-
-`playxerces` has no git repo. Run `git init` there first so the edit can be
-undone. `pyfastchess` only mentions chessbot in comments and data paths.
-
-These files need a second edit as their modules move in step 3.
-
-### 3. Move the folders, one commit each
+### 2. Move the folders, one commit each
 1. `lc0/`
 2. `inference/`
 3. `training/`
@@ -101,9 +92,9 @@ These files need a second edit as their modules move in step 3.
 5. `selfplay/`
 
 `lc0/` goes first because it is small and shows whether the pattern feels right.
-`model.py` stays put until step 4.
+`model.py` stays put until step 3.
 
-### 4. Split up model.py
+### 3. Split up model.py
 `PT_BUILDERS` and `VARIANTS` list every model name twice, and all but the two
 m13-7 names point at the same builder.
 
@@ -123,14 +114,17 @@ model = build_model(name)                   # after
   new file. Retiring a family is deleting its file.
 - Model names do not change: checkpoints store them as `arch`.
 - A duplicate name raises an error when the registry loads.
-- Callers to update: `train_pytorch.py` (3 places), `pretrain_v2.py`, and the
-  bench and tools scripts that import `PT_BUILDERS`.
+- Callers to update: `train_pytorch.py` (3 places), `pretrain_v2.py`,
+  `pretrain_v2_wsd_swa_experiment.py` if it is kept, `adam_snr_check.py`,
+  `model_variant_speed_test_pt.py` and `convert_ckpt_mha_to_sdpa.py`.
 - Two commits: move the code first, then switch the callers.
 - Check: old and new code give identical outputs on real checkpoints
   (`m137_4g10t_d256s` and both `m137_8c8t` files), and every config builds with
-  the same parameter names and shapes.
+  the same parameter names and shapes. `trainer.pt` and `swa_state.pt` load too.
+- The checkpoints in both lineages store only torch and standard types, so moving
+  the model code cannot break them.
 
-### 5. Merge xerces_training
+### 4. Merge xerces_training
 It lives at `D:\repos\xerces_training` and is still needed: `lc0_utils.py`
 imports it, so lc0 play and the lc0 server depend on it.
 
@@ -148,6 +142,21 @@ imports it, so lc0 play and the lc0 server depend on it.
 - `pip uninstall xerces_training`, then archive its GitHub repo. Archiving keeps
   the history; deleting does not.
 
+### 5. Update code outside the repo
+One edit, once every module is in its final place. Until then playxerces and
+`scratch/explore.py` do not run.
+
+| File | Imports |
+|---|---|
+| `playxerces/xerces_engine.py` | config, infer_ort_trt, mcts_utils |
+| `playxerces/games.py` | `PX_DIR` |
+| `scratch/explore.py` | explore, layout, plot_utils, rescore, review |
+
+- `playxerces` has no git repo. Run `git init` there first so the edit can be
+  undone.
+- The other `scratch/` scripts and `pyfastchess` do not import chessbot.
+- Check: `scratch/explore.py` imports, and playxerces plays a move on CPU.
+
 ### 6. Rename the repo and folder
 - GitHub: Settings, rename to `xerces`. History, issues and PRs stay, and the old
   git URL redirects while the old name stays unused.
@@ -162,6 +171,9 @@ imports it, so lc0 play and the lc0 server depend on it.
   - `scripts/bench/speedtest/paths.py` finds pyfastchess beside the repo, so keep
     the two together
   - `.claude/settings.local.json`
+  - Spyder: `save_dir` in `~/.spyder-py3/config/spyder.ini` points into the repo.
+    Check its working directory and PYTHONPATH too
+  - Any desktop or taskbar shortcuts. `playxerces` has no launcher files
   - Claude's memory: copy `C--Users-bryan-repos-chessbot` to
     `C--Users-bryan-repos-xerces` under `~/.claude/projects/`
 
@@ -177,6 +189,10 @@ All CPU only, with `CUDA_VISIBLE_DEVICES=-1`.
 - Full test suite. Baseline: 237 passed.
 - `git diff --stat -M` shows renames, with only import lines changed.
 - No `chessbot` left in an import.
+- Plain text search for `chessbot.` and `-m chessbot` in `src`, `scripts` and
+  `tests`, for names inside strings. After a folder move, search for the old
+  `xerces.<module>` paths the same way. Today the only hits are three usage lines
+  in `experimentation/`.
 
 Before selfplay starts for real, with GPU permission: one TRT build and a short
 selfplay run through one retrain.
@@ -206,3 +222,27 @@ Not part of this work. Each gets its own plan.
 - One step: `git revert` its commit, then `pip install -e .`
 - Everything: check out `pre-rename` and reinstall.
 - The GitHub rename can be reversed in Settings.
+
+---
+
+## Review Feedback (Gemini, 2026-12-23)
+
+All five points are folded into the plan above. Step numbers below are the old order.
+
+Overall: very strong, disciplined plan. Bottom-up move order (`lc0` -> `inference` -> `training` -> `analysis` -> `selfplay`), empty `__init__.py`s, AST check for in-function imports, and the `SfEval` pickle audit are all spot-on.
+
+A few catches to tighten before starting:
+
+1. **Defer Step 2 (`playxerces` + `scratch/`) until after Step 3 (or 4).**
+   - Updating external repos in Step 2 and then again in Step 3 is duplicate work. Doing them once after all folders have settled is cleaner.
+   - Also update the Step 2 table: `scratch/explore_lifetime.py` and `scratch/explore_migrated.py` were deleted; check `scratch/wsd_experiment_watch.py` and `scratch/elo_ladder_watch.py` for any `chessbot` imports instead.
+2. **Grep for string-based module paths (not just AST imports).**
+   - `unittest.mock.patch("chessbot....")`, `monkeypatch.setattr("chessbot....")`, `importlib.import_module(...)`, and subprocess `-m chessbot...` calls will slip past an AST import checker. Add a plain grep for `chessbot.` across `src/`, `scripts/`, and `tests/` after Step 1 and Step 3.
+3. **Check `pyproject.toml` package discovery + entry points.**
+   - Verify `[tool.setuptools.packages.find]` / `include` and any `[project.scripts]` entries are updated from `chessbot` to `xerces` before running `pip install -e .` (otherwise `pip` can install an empty package).
+4. **Step 4 (`model.py` split) callers & checkpoint load test.**
+   - Remember to update `scripts/train/pretrain_v2.py` (and `pretrain_v2_wsd_swa_experiment.py` if still kept) when retiring `PT_BUILDERS` / `VARIANTS`.
+   - Confirm in the Step 4 parity test that `player.pt` / `trainer.pt` / `swa_state.pt` (which store plain state dicts, not pickled `nn.Module`s) load cleanly with zero module-path coupling.
+5. **Step 6 (folder rename) extra Windows paths to check.**
+   - Check Spyder's PYTHONPATH / working directory and any `playxerces` `.bat` / shortcut launchers in addition to `xerces_prompt.bat` and `.claude/settings.local.json`.
+   - Keep `D:\Data\chessbot_data` untouched as planned (good callout).

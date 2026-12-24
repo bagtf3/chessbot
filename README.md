@@ -5,7 +5,7 @@ self-play with Stockfish rescoring and lc0 teacher corrections.
 
 - PUCT Monte Carlo Tree Search in C++ (`pyfastchess`), with a learned
   search controller that decides when to stop or extend each search
-  (`SEARCH_CONTROLLER.md`)
+  (`notes/SEARCH_CONTROLLER.md`)
 - Neural network: convolution + transformer hybrid (m137_8c8t), WDL value
   and 1858-move policy, run with ONNX Runtime + TensorRT fp16
 - Stockfish post-hoc rescoring for blunder detection and visit
@@ -14,10 +14,10 @@ self-play with Stockfish rescoring and lc0 teacher corrections.
 
 ## Project files
 
-- `CHANGELOG.md`: brief notes on finished features. Entries are added once a
+- `notes/CHANGELOG.md`: brief notes on finished features. Entries are added once a
   feature is done developing and tuning, not on every change.
-- `ROADMAP_SEARCH.md`, `ROADMAP_MODEL.md`, `ROADMAP_INFRA.md`: planned work.
-  `ROADMAP_IDEAS.md`: ideas not on the agenda.
+- `notes/ROADMAP_SEARCH.md`, `notes/ROADMAP_MODEL.md`, `notes/ROADMAP_INFRA.md`: planned work.
+  `notes/ROADMAP_IDEAS.md`: ideas not on the agenda.
 - `docs/` is out of date and will be replaced.
 
 # Telemetry

@@ -37,17 +37,17 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 
 ## How It Works
 Encoding, model, MCTS, training loop, retrain cycle, curriculum, rescore and
-validation: `XERCES.md`. Read it when a task needs it.
+validation: `notes/XERCES.md`. Read it when a task needs it.
 - History planes beat no-history head-to-head. Do not resurrect the
   no-history variant as a default.
 
 ## Repo docs
-- `XERCES.md`: how the engine works; keep it current, name constants rather
+- `notes/XERCES.md`: how the engine works; keep it current, name constants rather
   than copying their values
-- `CHANGELOG.md`: brief entries for finished features only. Do NOT update it per
+- `notes/CHANGELOG.md`: brief entries for finished features only. Do NOT update it per
   turn or while a feature is still being developed or tuned; the user says when.
-- Roadmaps: `ROADMAP_SEARCH.md`, `ROADMAP_MODEL.md`, `ROADMAP_INFRA.md`
-  (workers, rescore, retrain, housekeeping), `ROADMAP_IDEAS.md` (not on the agenda)
+- Roadmaps: `notes/ROADMAP_SEARCH.md`, `notes/ROADMAP_MODEL.md`, `notes/ROADMAP_INFRA.md`
+  (workers, rescore, retrain, housekeeping), `notes/ROADMAP_IDEAS.md` (not on the agenda)
 - `docs/` is stale and due to be replaced; don't spend effort on it
 - `.claude/notes/` (git-ignored, agent-only): `PARAM_RENAMES.md` maps old config
   keys, stop reasons and log fields for analysis of pre-sp10 or older runs. Read it

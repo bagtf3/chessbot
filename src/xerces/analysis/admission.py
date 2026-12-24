@@ -85,10 +85,23 @@ class Admission:
         return ok
 
     def count_offer(self, kind, ok):
-        """Offered / accepted counts for an expert's plies (sf or vsl)."""
+        """Offered / accepted counts: kind is xc0, sf or vsl (lc0's plies)."""
+        prefix = '' if kind == 'xc0' else f'{kind}_'
         for c in (self.sample_counts, self.sample_counts_window):
-            c[f'{kind}_offered'] += 1
-            c[f'{kind}_accepted'] += int(ok)
+            c[f'{prefix}offered'] += 1
+            c[f'{prefix}accepted'] += int(ok)
+
+    def count(self, key, n=1):
+        self.sample_counts[key] += n
+        self.sample_counts_window[key] += n
+
+    def track_klp(self, kl, lr):
+        self.kl_q50 = update_ema_quantile(self.kl_q50, kl, 0.5, lr)
+        self.kl_q80 = update_ema_quantile(self.kl_q80, kl, 0.8, lr)
+
+    def track_klv(self, kl, lr):
+        self.kl_value_q50 = update_ema_quantile(self.kl_value_q50, kl, 0.5, lr)
+        self.kl_value_q80 = update_ema_quantile(self.kl_value_q80, kl, 0.8, lr)
 
     def track_accepted(self, cpl, tsl, klv, klp):
         a = 2.0 / (ACC_EMA_SPAN + 1.0)

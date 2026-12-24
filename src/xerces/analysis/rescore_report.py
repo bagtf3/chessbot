@@ -7,7 +7,9 @@ import numpy as np
 from xerces import console
 from xerces.analysis.admission import TSL_BLUNDER, TSL_MISTAKE, zero_sample_counts
 from xerces.analysis.lc0_corrections import ESL_ANY_MIN, is_esl_candidate
-from xerces.utils import LOG_WIDTH, QUALITY, ReportRow, kl_divergence, report_row_name
+from xerces.utils import (
+    LOG_WIDTH, QUALITY, ReportRow, expected_score_loss, kl_divergence,
+    report_row_name, rnd)
 
 # the rescore report (scenario table, trends, throughput, targets) prints
 # every REPORT_EVERY analyzed games
@@ -178,6 +180,30 @@ class RescoreStats:
             rerun = bool(r.get('rerun'))
             self.sf_call_count += 1 + rerun
             self.sf_rerun_count += rerun
+
+    def add_ctrl_ply(self, ply, esl_blunder):
+        """One scored ply into the controller block, and its gain over a
+        thrown-away leader onto the ply."""
+        tr, ms, esl = ply['tr'], ply['score'], ply['esl']
+        sims = tr.get('sims', 0)
+        if 'ctrl_sum' not in tr:
+            # xc0 moves searched without the controller
+            if tr.get('sel_method') != 'stockfish':
+                self.ctrl_acc.add_old(sims, ms.loss, esl, tr.get('sims_max', 0), esl_blunder)
+            return
+        # (xc0's move, thrown-away leader) ESL from the side-by-side search,
+        # and on the ply the gain over the leader: TSL, CPL
+        pair_esl = {}
+        for key, gain in (('pair_cp', 'ext_gain'), ('rb_pair_cp', 'rb_gain')):
+            pair = ply.get(key)
+            if pair is None:
+                continue
+            ref = max(ms.best_cp, *pair)
+            own, other = pair_esl[key] = tuple(expected_score_loss(ref, cp) for cp in pair)
+            tr[gain] = (rnd(1000 * (other - own), 2), int(round(pair[0] - pair[1])))
+        self.ctrl_acc.add_ctrl(tr['ctrl_sum'], tr.get('stop_reason', ''), sims, ms.loss, esl,
+                               ply['xerces_uci'], esl_blunder,
+                               pair_esl.get('pair_cp'), pair_esl.get('rb_pair_cp'))
 
     def record_report_game(self, game_data, game_plies, out_df, ply_states):
         """One finished game into its scenario row and, for selfplay, the

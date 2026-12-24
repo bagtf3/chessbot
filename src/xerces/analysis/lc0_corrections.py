@@ -9,10 +9,11 @@ from pyfastchess import Board
 from xerces.analysis.admission import ACCEPT_ONE_LEGAL_P, ACCEPT_TSL_GOOD
 from xerces.analysis.mates import ply_md
 from xerces.analysis.move_scoring import make_scorer
+from xerces.analysis.targets import dense_policy, floor_visits, visit_policy
 from xerces.lc0.replay import lc0_replay_spec
 from xerces.training.opening_counts import REWEIGHT_INELIGIBLE
 from xerces.training.replay_buffer import sparsify_policy
-from xerces.utils import blend_to_uniform, ema_step, expected_score_loss
+from xerces.utils import ema_step, expected_score_loss
 
 # lc0 audit smoothing, counted in scored positions
 AUDIT_EMA_SPAN = 2000
@@ -76,29 +77,34 @@ class Lc0Corrections:
         self.confirm_n = 0
         self.confirm_ok = 0
 
-    def queue(self, game_data, aux, meta_extra=None):
-        """Hand one blunder position to the teacher fleet.
+    def queue(self, game_data, ply, stream=None):
+        """Hand one scored ply to the teacher fleet. Returns whether it went.
 
         Only stages the spec; the runner drains pending onto the queue.
         Nothing is held for the reply -- a probe that never returns just
         means this position contributes no sample.
         """
         if self.cfg is None:
-            return None
+            return False
 
         # xc0_move is xc0's answer at the position; lc0 matching it ends the
         # confirmation chain after one ply
+        loss = ply['score'].loss
         meta = {
             'src_game_id': game_data.get('game_id'),
-            'orig_cpl': aux.get('orig_cpl'),
-            'xc0_move': aux.get('xerces_uci'),
+            'orig_cpl': loss,
+            'xc0_move': ply['xerces_uci'],
+            'xc0_cpl': loss,
+            'xc0_tsl': 1000 * ply['esl'],
         }
-        meta.update(meta_extra or {})
-        spec = lc0_replay_spec(
-            self.cfg, game_data, aux['ply_i'], aux['sfen'], meta)
-        if spec is not None:
-            self.pending.append(spec)
-        return spec
+        if stream:
+            meta['stream'] = stream
+        spec = lc0_replay_spec(self.cfg, game_data, ply['ply_idx'], ply['sfen'], meta)
+        if spec is None:
+            return False
+        self.pending.append(spec)
+        self.admission.count('lc0_queued')
+        return True
 
     def take_specs(self):
         """Read-and-clear the staged teacher probes."""
@@ -139,8 +145,7 @@ class Lc0Corrections:
             meta.get('game_id'), audit, meta.get('xc0_cpl'),
             meta.get('xc0_tsl'), meta.get('stream') != 'teacher')
 
-        self.admission.sample_counts['lc0_samples'] += n
-        self.admission.sample_counts_window['lc0_samples'] += n
+        self.admission.count('lc0_samples', n)
         return n
 
     def submit_audit(self, game_id, positions, xc0_cpl=None,
@@ -190,8 +195,8 @@ class Lc0Corrections:
                     self.confirm_ok += ok
 
     def add_example(self, board, tr, prior_clip_max):
-        """Teacher visits to policy: 1-visit floor on every legal move, then the
-        unified blend_to_uniform(prior_clip_max), same as every other target."""
+        """One teacher ply into live_buffer: its visits as the policy, its WDL as
+        the value. Returns whether it was added."""
         cm = tr.get('candidate_moves') or []
         wdl = tr.get('best_wdl')
         if not cm or wdl is None:
@@ -201,20 +206,10 @@ class Lc0Corrections:
         if len(legal) <= 1 and random.random() >= ACCEPT_ONE_LEGAL_P:
             return False
 
-        vmap = {c['uci']: max(1, int(c['visits'])) for c in cm}
-        for u in legal:
-            vmap.setdefault(u, 1)
-
-        ucis = list(vmap)
-        counts = np.array([vmap[u] for u in ucis], dtype=np.float32)
-        counts /= counts.sum()
-        counts = blend_to_uniform(counts, 1e-6, prior_clip_max)
-        policy = np.zeros(1858, dtype=np.float32)
-        for idx, p in zip(board.moves_to_indices(ucis), counts):
-            policy[idx] += p
-
-        Y = np.array(wdl, dtype=np.float32)
+        vmap = floor_visits(cm, legal)
+        policy = dense_policy(board.moves_to_indices(list(vmap)),
+                              visit_policy(list(vmap.values()), prior_clip_max))
         record = (board.encode("xc0-bpa"), None, sparsify_policy(policy),
-                  Y, 1.0, 1.0, 'lc0', ply_md(tr))
+                  np.array(wdl, dtype=np.float32), 1.0, 1.0, 'lc0', ply_md(tr))
         self.admission.live_buffer.append(record, REWEIGHT_INELIGIBLE)
         return True

@@ -1,7 +1,13 @@
 """Training targets: value (outcome blended with search WDL) and policy."""
+from collections import namedtuple
+
 import numpy as np
 
-from xerces.utils import blend_to_uniform, kl_divergence
+from xerces.training.replay_buffer import POLICY_DIM
+from xerces.utils import blend_to_uniform, kl_divergence, stm_to_white_wdl
+
+# one ply's inputs to admission; policy is dense, kl is KL(visits || priors)
+Sample = namedtuple("Sample", "x policy pwht okey kl n_legal")
 
 # SF-ply policy: SF's share of the blend when SF's move is not the search's
 # top move, by game outcome from SF's side
@@ -84,9 +90,45 @@ def blend_wdl(z_stm, best_wdl_white_pov, is_white):
     return (0.5 * z_wdl + 0.5 * bw).astype(np.float32)
 
 
+def cut_target(node, cut, stm):
+    """The ply's value target. cut, when not None, is SF's white-POV WDL before
+    a later blunder that decided the game: it takes the outcome's place."""
+    if cut is None:
+        return node['wdl_target']
+    return blend_wdl_stm(stm_to_white_wdl(cut, stm), node.get('best_wdl'))
+
+
 def target_kl(Y, node):
     nn = node.get('root_wdl_nn')
     return float(kl_divergence(Y, nn)) if nn is not None else 0.0
+
+
+def floor_visits(cm, legal):
+    """{uci: visits} over every legal move, 1 visit at least."""
+    vmap = {c['uci']: max(1, int(c['visits'])) for c in cm}
+    for u in legal:
+        vmap.setdefault(u, 1)
+    return vmap
+
+
+def visit_kl(vmap, cm):
+    """KL(visits || xc0's raw priors)."""
+    priors = {c['uci']: c.get('P_raw', c['P']) for c in cm}
+    return kl_divergence(list(vmap.values()), [priors.get(u, 0.0) for u in vmap])
+
+
+def visit_policy(visits, prior_clip_max):
+    """Visit counts as a policy: 1-visit floor, normalized, clipped."""
+    p = np.maximum(np.asarray(visits, dtype=np.float32), 1)
+    p /= p.sum()
+    return blend_to_uniform(p, 1e-6, prior_clip_max)
+
+
+def dense_policy(indices, probs):
+    policy = np.zeros(POLICY_DIM, dtype=np.float32)
+    for idx, p in zip(indices, probs):
+        policy[int(idx)] += p
+    return policy
 
 
 def sf_move_target(ucis, mv):
@@ -102,41 +144,8 @@ def sf_move_target(ucis, mv):
 
 def policy_from_raw_visits(raw_visits, prior_clip_max):
     indices, visits = raw_visits
-    counts = np.maximum(np.asarray(visits, dtype=np.float32), 1)
-    counts /= counts.sum()
-    probs = blend_to_uniform(counts, 1e-6, prior_clip_max)
+    probs = visit_policy(visits, prior_clip_max)
     return list(zip(np.asarray(indices).tolist(), probs.tolist()))
-
-
-def build_policy_sparse(board, candidate_moves, prior_clip_max):
-    """Blended sparse training policy: floor every legal move to 1 visit,
-    normalize, blend toward uniform (clip-only via 1e-6 eps), keep legal entries.
-    Returns [(index, probability)] with float32 precision."""
-    vmap = {c['uci']: c['visits'] for c in candidate_moves}
-    for u in board.legal_moves():
-        vmap[u] = max(vmap.get(u, 0), 1)
-    ucis = list(vmap.keys())
-    counts = np.array([vmap[u] for u in ucis], dtype=np.float32)
-    counts /= counts.sum()
-    # 1e-6 eps: clip-only, no uniform floor unless prior_clip_max forces it
-    counts = blend_to_uniform(counts, 1e-6, prior_clip_max)
-    policy = np.zeros(1858, dtype=np.float32)
-    for ci, prob in zip(board.moves_to_indices(ucis), counts):
-        policy[ci] += prob
-    nz = np.nonzero(policy)[0]
-    return list(zip(nz.tolist(), policy[nz].tolist()))
-
-
-def make_policy_example(board, ucis, visits, prior_clip_max):
-    indices = board.moves_to_indices(ucis)
-    policy = np.zeros(1858, dtype=np.float32)
-    s = sum(visits)
-    pi = np.array([v / s for v in visits], dtype=np.float32)
-    pi = blend_to_uniform(pi, 1e-6, prior_clip_max)
-    for idx, p in zip(indices, pi):
-        policy[idx] += p
-    x = board.encode("xc0-bpa")
-    return x, policy
 
 
 def ply_x(tr, board):
@@ -148,13 +157,10 @@ def ply_x(tr, board):
 
 
 def training_data_from_sf(board, mv, tr, sf_won, counts, prior_clip_max):
-    """One SF ply. Policy: Xerces's search when SF played the search's
-    top move; otherwise sf_move_target on SF's move blended with the
-    search, SF weight SF_POLICY_W_WON if SF won the game
-    else SF_POLICY_W_OTHER. The clip is applied after the blend. Returns
-    (x, dense policy, okey, pwht, kl, n_legal); finalize_game attaches the
-    value target and admits it."""
-    cm = tr['candidate_moves']
+    """One SF ply. Policy: Xerces's search when SF played the search's top move;
+    otherwise sf_move_target on SF's move blended with the search, SF weight
+    SF_POLICY_W_WON if SF won the game else SF_POLICY_W_OTHER. The clip is
+    applied after the blend."""
     lms = board.legal_moves()
     idx_uci = dict(zip(board.moves_to_indices(lms), lms))
     vmap = {u: 1.0 for u in lms}
@@ -163,55 +169,34 @@ def training_data_from_sf(board, mv, tr, sf_won, counts, prior_clip_max):
         if u is not None:
             vmap[u] = max(1.0, float(v))
     ucis = list(vmap)
-    xc0 = np.array([vmap[u] for u in ucis], dtype=np.float64)
+    visits = np.array(list(vmap.values()), dtype=np.float64)
 
-    pi = xc0 / xc0.sum()
+    pi = visits / visits.sum()
     if mv != max(vmap, key=vmap.get):
         w = SF_POLICY_W_WON if sf_won else SF_POLICY_W_OTHER
         pi = w * sf_move_target(ucis, mv) + (1 - w) * pi
+    pi = (pi / sum(pi)).astype(np.float32)
+    pi = blend_to_uniform(pi, 1e-6, prior_clip_max)
 
-    pwht = 1.0
-    priors_map = {c['uci']: c.get('P_raw', c['P']) for c in cm}
-    kl = kl_divergence(list(xc0), [priors_map.get(u, 0.0) for u in ucis])
-
-    x, policy = make_policy_example(board, ucis, list(pi), prior_clip_max)
-    return (x, policy, counts.key(board, x), pwht, kl,
-            len(lms))
+    x = board.encode("xc0-bpa")
+    return Sample(x, dense_policy(board.moves_to_indices(ucis), pi), 1.0, counts.key(board, x),
+                  visit_kl(vmap, tr['candidate_moves']), len(lms))
 
 
 def training_data_from_lc0(board, tr, counts):
-    """One lc0 ply of a vs_leela game, built as an xc0 ply is: lc0's
-    visits are the policy target and the ply's NN fields are xc0's, so the
-    KL is lc0's target against xc0's priors. Returns (x, dense policy,
-    okey, pwht, kl, n_legal); finalize_game attaches the value target and
-    admits it."""
-    cm = tr['candidate_moves']
-    lms = board.legal_moves()
-    vmap = {c['uci']: max(1, int(c['visits'])) for c in cm}
-    for u in lms:
-        vmap.setdefault(u, 1)
-    priors_map = {c['uci']: c.get('P_raw', c['P']) for c in cm}
-    kl = kl_divergence(list(vmap.values()),
-                       [priors_map.get(u, 0.0) for u in vmap])
-    pwht = 1.0
+    """One lc0 ply of a vs_leela game, built as an xc0 ply is: lc0's visits are
+    the policy target and the ply's NN fields are xc0's, so the KL is lc0's
+    target against xc0's priors."""
+    cm, lms = tr['candidate_moves'], board.legal_moves()
     x = ply_x(tr, board)
-    policy = np.zeros(1858, dtype=np.float32)
-    for idx, prob in tr['policy']:
-        policy[idx] = prob
-    return (x, policy, counts.key(board, x), pwht, kl, len(lms))
+    return Sample(x, dense_policy(*zip(*tr['policy'])), 1.0, counts.key(board, x),
+                  visit_kl(floor_visits(cm, lms), cm), len(lms))
 
 
 def training_data_from_proven_pv(board, tr, counts):
-    """One proven-mate PV ply: pristine WDL, md, and policy (pwht=1 on
-    attacker plies, 0 on defender plies), skipping Stockfish rescore."""
-    lms = board.legal_moves()
+    """One proven-mate PV ply, with the policy written at play time (pwht 1 on
+    attacker plies, 0 on defender plies). Never scored by Stockfish."""
     x = ply_x(tr, board)
-    policy = np.zeros(1858, dtype=np.float32)
-    for idx, prob in tr.get('policy', ()):
-        policy[int(idx)] = float(prob)
-    Y = np.asarray(tr['best_wdl'], dtype=np.float32)
-    pwht = float(tr.get('proven_pv_pwht', 0.0))
-    md = int(tr.get('proven_pv_md', tr.get('xc0_mate_distance', 0)))
-    proven_by = tr.get('proven_by', 'xc0')
-    return (x, policy, Y, pwht, md, proven_by,
-            counts.key(board, x), len(lms))
+    policy = tr.get('policy') or [(0, 0.0)]
+    return Sample(x, dense_policy(*zip(*policy)), float(tr.get('proven_pv_pwht', 0.0)),
+                  counts.key(board, x), 0.0, len(board.legal_moves()))

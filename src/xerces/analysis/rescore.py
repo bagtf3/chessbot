@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from xerces import console
-from xerces.analysis.admission import Admission, ctrl_shaky, update_ema_quantile
+from xerces.analysis.admission import Admission, ctrl_shaky
 from xerces.analysis.game_records import (
     CtrlDataWriter, combine_analysis_staging, save_analysis_chunk_simple,
     write_lean_record,
@@ -28,9 +28,10 @@ from xerces.analysis.move_scoring import make_scorer
 from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
 from xerces.analysis.targets import (
-    blend_wdl_stm, blunder_cut_outcomes, deviation_outcomes, ply_x,
-    policy_from_raw_visits, target_kl, training_data_from_lc0,
-    training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
+    Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, dense_policy,
+    deviation_outcomes, floor_visits, ply_x, policy_from_raw_visits, target_kl,
+    training_data_from_lc0, training_data_from_proven_pv, training_data_from_sf,
+    visit_kl, z_to_wdl,
 )
 from xerces.layout import LineageLayout, run_for_epoch
 from xerces.selfplay.ctrl_data import select_kept
@@ -47,6 +48,10 @@ RS = "[rescore]"
 CTRL_WINDOW_GAMES = 100
 ANALYSIS_COMBINE_EVERY = 100
 REVIEW_RATE = 0.005
+ANALYSIS_COLS = (
+    'move_num', 'played_move', 'most_visited_move', 'best_move', 'best_cp', 'delta',
+    'played_cp', 'best_absolute', 'played_absolute', 'stm', 'loss', 'stop_reason',
+    'sims', 'parentQ_white', 'parent_p_draw', 'esl', 'kl', 'ce')
 
 # SF time tier of a position (budgets in sf_server): "decided" when the
 # search's |Q| or D is above DECIDED_QD, else "busy" from BUSY_MIN_PLY on
@@ -72,6 +77,41 @@ def material(board):
     """Both sides' material in pawns."""
     return sum(v * len(board.pieces(pt, c))
                for pt, v in PIECE_VALUES.items() for c in chess.COLORS)
+
+
+def sf_tier(tr, board):
+    """The position's SF time tier, None for the plain budget."""
+    w, d, l = tr.get('best_wdl') or (0.0, 0.0, 0.0)
+    if abs(w - l) > DECIDED_QD or d > DECIDED_QD:
+        return "decided"
+    if board.ply() >= BUSY_MIN_PLY and (board.legal_moves.count() > BUSY_LEGAL
+                                        or material(board) > BUSY_MATERIAL):
+        return "busy"
+    return None
+
+
+def parent_eval(plies, i):
+    """(white-POV Q, draw share) the search before ply i gave the move that
+    led to it, nan when unknown."""
+    if i > 0:
+        parent = plies[i - 1]
+        for c in parent.get('candidate_moves', []):
+            if c['uci'] == parent['move_played']:
+                return c['Q'], c['Q_draw']
+    return np.nan, np.nan
+
+
+def set_ply_targets(tr, outcome, prior_clip_max):
+    """Value target, policy target and their KLs against the net, on the ply."""
+    wdl, nn_wdl, cm = tr.get('best_wdl'), tr.get('root_wdl_nn'), tr.get('candidate_moves')
+    tr['wdl_target'] = blend_wdl_stm(outcome, wdl)
+    tr['policy'], tr['kl'] = [], 0.0
+    if cm:
+        tr['policy'] = policy_from_raw_visits(tr['raw_visits'], prior_clip_max)
+        tr['kl'] = float(kl_divergence([c['visits'] for c in cm],
+                                       [c.get('P_raw', c['P']) for c in cm]))
+    tr['kl_value'] = (float(kl_divergence(wdl, nn_wdl))
+                      if wdl is not None and nn_wdl is not None else 0.0)
 
 
 class Rescorer:
@@ -250,63 +290,51 @@ class Rescorer:
         return self.lc0.ingest(meta, self.config.prior_clip_max)
 
     def start_game(self, pkl_file):
+        """Read a finished game, build its targets and send its xc0 plies to SF."""
         path = str(pkl_file)
         opener = gzip.open if path.lower().endswith('.gz') else open
         with opener(path, 'rb') as f:
             record = pickle.load(f)
 
-        header = record['header']
-        plies = record['plies']
+        header, plies = record['header'], record['plies']
         gid = str(header.get('game_id'))
         if gid in self.games_seen:
             return
 
         cfg = self.config
-        moves_played = [p['move_played'] for p in plies]
+        moves = [p['move_played'] for p in plies]
         board_ch, b_fast = reconcile_game_boards(
-            header['start_fen'], header.get('history_uci'), moves_played,
-        )
-
-        # working game object: the FATTY header carried forward plus the
-        # derived move list the lc0-replay helpers consume
-        game_data = {**header, 'moves_played': moves_played}
-        tree_data = {i: p for i, p in enumerate(plies)}
-        vs_stockfish = header.get('vs_stockfish', False)
-        sf_color = header.get('stockfish_color')
-        result = header['result']
-
-        is_validation_game = 'validation' in header.get('scenario', '').lower()
-        skip_all_training = is_validation_game
-
-        # snapshot config fields so hot-reloads don't affect an in-flight game.
-        # prior_clip_max is read live instead: a reload applies to every target
-        # built from then on.
-        game_cfg = SimpleNamespace(
-            rescore_equiv_min=cfg.rescore_equiv_min,
-            rescore_equiv_max=cfg.rescore_equiv_max,
-            rescore_esl_inaccuracy=cfg.rescore_esl_inaccuracy,
-            rescore_esl_blunder=cfg.rescore_esl_blunder,
-            rescore_analyze_batch=cfg.rescore_analyze_batch,
-        )
-
-        game_state = {
-            'gid': gid,
-            'game_data': game_data,
-            'header': header,
-            'plies': plies,
-            'result': result,
-            'pkl_path': path,
-            'cfg': game_cfg,
-            'ply_states': [],
-            # (ply_i, stm, outcome wdl, example parts) per trained SF ply
-            'sf_examples': [],
-            'lc0_examples': [],
-            'waiting': False,  # True once a batch has been submitted to a SF thread
-        }
-
+            header['start_fen'], header.get('history_uci'), moves)
+        game = self.new_game_state(gid, header, plies, moves, path)
         outcomes = deviation_outcomes(
-            plies, board_ch.turn, result, cfg.value_bootstrap_at_sample)
+            plies, board_ch.turn, header['result'], cfg.value_bootstrap_at_sample)
 
+        to_sf = []
+        for i, mv in enumerate(moves):
+            game['n_legal'].append(board_ch.legal_moves.count())
+            position = self.prepare_ply(game, i, outcomes[i], board_ch, b_fast)
+            if position is not None:
+                to_sf.append(position)
+            board_ch.push(chess.Move.from_uci(mv))
+            b_fast.push_uci(mv)
+        # the last move mated: its mate distance is 1
+        game['mated'] = board_ch.is_checkmate()
+
+        if not to_sf:
+            self.finalize_game(game)
+            return
+        self.pending[gid] = game
+        self.stats.n_sf_submitted += len(to_sf)
+        # the moves let the SF thread follow PVs across plies
+        info = {"moves": moves}
+        # validation games are the cleanest quality signal there is -- high
+        # sims, no training use -- so they buy a deeper SF pass
+        if game['is_validation'] and cfg.rescore_movetime_validation_ms:
+            info["movetime_ms"] = cfg.rescore_movetime_validation_ms
+        self.game_q.put((gid, to_sf, info))
+
+    def new_game_state(self, gid, header, plies, moves, path):
+        cfg = self.config
         # controller data: the looper's picked plies with check-ins, and the
         # ones labelled here (every game, validation included)
         picks = {i: p['ctrl_pick'] for i, p in enumerate(plies)
@@ -314,229 +342,129 @@ class Rescorer:
         n_ctrl = sum('ctrl_sum' in p for p in plies)
         kept = (select_kept(picks, n_ctrl, cfg.ctrl_data_keep)
                 if picks and cfg.ctrl_data_keep else set())
-        game_state['ctrl_picks'], game_state['ctrl_kept'] = picks, kept
+        return {
+            'gid': gid,
+            'header': header,
+            # the header plus the move list, as the lc0 replay helpers want it
+            'game_data': {**header, 'moves_played': moves},
+            'plies': plies,
+            'pkl_path': path,
+            'is_validation': 'validation' in header.get('scenario', '').lower(),
+            # snapshot, so a hot reload doesn't change the rules of an in-flight
+            # game. prior_clip_max is read live instead: a reload applies to
+            # every target built from then on.
+            'cfg': SimpleNamespace(
+                rescore_esl_inaccuracy=cfg.rescore_esl_inaccuracy,
+                rescore_esl_blunder=cfg.rescore_esl_blunder,
+                rescore_analyze_batch=cfg.rescore_analyze_batch,
+            ),
+            'ctrl_picks': picks,
+            'ctrl_kept': kept,
+            # legal moves per ply, for the mate consistency pass
+            'n_legal': [],
+            # plies SF scores
+            'ply_states': [],
+            # (ply_i, stm, outcome, Sample) and (ply_i, stm, Sample)
+            'sf_examples': [],
+            'lc0_examples': [],
+            'proven_pv_examples': [],
+        }
 
-        # (ply_idx, board_copy, xerces_uci, tier, side, controller moves)
-        # queued for SF analysis
-        to_sf_positions = []
-        # walk each move: route SF moves, build ply state
-        # legal moves per ply, for the mate consistency pass
-        game_state['n_legal'] = n_legal = []
-        for i, mv in enumerate(game_data.get('moves_played', [])):
-            move_ch = chess.Move.from_uci(mv)
-            n_legal.append(board_ch.legal_moves.count())
-            is_sf_move = vs_stockfish and (board_ch.turn == sf_color)
-            turn = board_ch.turn
-            tr = plies[i]
-            tr['stm'] = bool(turn)
-            tr['z_wdl'] = z_to_wdl(result if turn else -result)
+    def prepare_ply(self, game, i, outcome, board_ch, b_fast):
+        """Set ply i's targets and file it by who played it: SF's, lc0's and
+        proven-mate plies become samples here, xc0's wait for SF. Returns the
+        position to send to SF: (ply_idx, board, xc0's move, tier, side,
+        controller moves), or None."""
+        header, tr = game['header'], game['plies'][i]
+        mv, method = tr['move_played'], tr.get('sel_method')
+        turn, result = board_ch.turn, header['result']
+        z_stm = result if turn else -result
+        training = not game['is_validation']
+        tr['stm'] = bool(turn)
+        tr['z_wdl'] = z_to_wdl(z_stm)
 
-            # proven-mate adjudication PV ply: handle BEFORE candidate_moves check
-            # (PV plies have candidate_moves=[] and prebuilt sparse policy)
-            if tr.get('sel_method') == 'proven_pv':
-                tr['kl'] = 0.0
-                tr['kl_value'] = 0.0
-                if not skip_all_training:
-                    game_state.setdefault('proven_pv_examples', []).append(
-                        (i, turn, training_data_from_proven_pv(b_fast, tr, self.opening_counts)))
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
+        # proven-mate plies have no candidate moves and a prebuilt policy
+        if method == 'proven_pv':
+            tr['kl'] = tr['kl_value'] = 0.0
+            if training:
+                game['proven_pv_examples'].append(
+                    (i, turn, training_data_from_proven_pv(b_fast, tr, self.opening_counts)))
+            return None
 
-            outcome = outcomes[i] if turn else outcomes[i][::-1].copy()
-            tr['wdl_target'] = blend_wdl_stm(outcome, tr.get('best_wdl'))
-            cm = tr.get('candidate_moves', [])
-            if cm:
-                tr['policy'] = policy_from_raw_visits(
-                    tr['raw_visits'], cfg.prior_clip_max)
-                tr['kl'] = float(kl_divergence(
-                    [c['visits'] for c in cm],
-                    [c.get('P_raw', c['P']) for c in cm]))
-            else:
-                tr['policy'] = []
-                tr['kl'] = 0.0
-            wdl, nn_wdl = tr.get('best_wdl'), tr.get('root_wdl_nn')
-            tr['kl_value'] = (float(kl_divergence(wdl, nn_wdl))
-                              if wdl is not None and nn_wdl is not None else 0.0)
+        clip = self.config.prior_clip_max
+        outcome = outcome if turn else outcome[::-1].copy()
+        set_ply_targets(tr, outcome, clip)
+        cm = tr.get('candidate_moves', [])
+        is_sf = header.get('vs_stockfish', False) and turn == header.get('stockfish_color')
+        if not cm or (is_sf and not training):
+            return None
 
-            if is_sf_move and skip_all_training:
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
+        # an lc0 ply (vs_leela) trains on lc0's search but is never scored: it
+        # stays out of SF analysis, blunder routing and every stat
+        if method == 'lc0':
+            if training:
+                game['lc0_examples'].append(
+                    (i, turn, training_data_from_lc0(b_fast, tr, self.opening_counts)))
+            return None
 
-            if not cm:
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
+        if is_sf:
+            # the value target waits for finalize_game, which knows the blunder cuts
+            sf_won = result != 0 and (result > 0) == bool(turn)
+            sample = training_data_from_sf(b_fast, mv, tr, sf_won, self.opening_counts, clip)
+            tr['policy'] = [(int(j), float(sample.policy[j]))
+                            for j in np.flatnonzero(sample.policy)]
+            game['sf_examples'].append((i, turn, outcome, sample))
+            return None
 
-            # an lc0 ply (vs_leela) trains on lc0's search but is never scored:
-            # it stays out of SF analysis, blunder routing and every stat
-            if tr.get('sel_method') == 'lc0':
-                if not skip_all_training:
-                    game_state['lc0_examples'].append(
-                        (i, turn, training_data_from_lc0(b_fast, tr, self.opening_counts)))
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
-
-            Z_stm = result if turn else -result
-            if 'Q_stm' in tr:
-                Q = tr['Q_stm']
-            else:
-                wdl = tr.get('best_wdl')
-                this_q = (wdl[0] - wdl[2]) if wdl is not None else 0.0
-                Q = this_q
-
-            if is_sf_move:
-                # value target waits for finalize_game, which knows the
-                # blunder cuts
-                sf_won = result != 0 and (result > 0) == bool(sf_color)
-                ex = training_data_from_sf(
-                    b_fast, mv, tr, sf_won, self.opening_counts, cfg.prior_clip_max)
-                tr['policy'] = [(int(j), float(ex[1][j]))
-                                for j in np.flatnonzero(ex[1])]
-                game_state['sf_examples'].append((i, turn, outcome, ex))
-
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
-
-            visits = [(c['uci'], max(1, c['visits'])) for c in cm]
-            visits = sorted(visits, key=lambda x: x[1], reverse=True)
-            if not visits:
-                board_ch.push(move_ch)
-                b_fast.push_uci(mv)
-                continue
-
-            sel_method = tr.get('sel_method')
-            xc0_move = tr.get('xc0_move')
-            xerces_uci = mv
-            if xc0_move and xc0_move != mv:
-                xerces_uci = xc0_move
-            elif not sel_method:
-                xerces_uci = visits[0][0]
-
-            lms = b_fast.legal_moves()
-            x = ply_x(tr, b_fast)
-            # short_fen still needed for the lc0 waypoint FEN check
-            short_fen = b_fast.fen(include_counters=False)
-
-            parentQ_white = np.nan
-            parent_p_draw = np.nan
-            if i > 0:
-                ptr = tree_data.get(i - 1, tree_data.get(str(i - 1), {}))
-                pmv = game_data['moves_played'][i - 1]
-                for c in ptr.get('candidate_moves', []):
-                    if c['uci'] == pmv:
-                        parentQ_white = c['Q']
-                        parent_p_draw = c['Q_draw']
-                        break
-
-            ply = {
-                'ply_idx': i,
-                'mv': mv,
-                'turn': bool(turn),
-                'tr': tr,
-                'cm': cm,
-                'Z_stm': Z_stm,
-                'Q': Q,
-                'visits': visits,
-                'lms': lms,
-                'x': x,
-                'okey': self.opening_counts.key(b_fast, x),
-                'skip_training': skip_all_training,
-                'xerces_uci': xerces_uci,
-                'sfen': short_fen,
-                'parentQ_white': parentQ_white,
-                'parent_p_draw': parent_p_draw,
-                'best_uci': None,
-                'best_cp': None,
-                'best_abs': None,
-                'pv_ucis': [],
-                'played_cp': None,
-                'played_abs': None,
-                'resolved': False,
-                'fen': b_fast.fen() if i in kept else None,
-            }
-
-            # SF time tier: decided by the search's own WDL (STM), else busy
-            # by legal moves or material
-            sw = tr.get('best_wdl') or (0.0, 0.0, 0.0)
-            if abs(sw[0] - sw[2]) > DECIDED_QD or sw[1] > DECIDED_QD:
-                tier = "decided"
-            elif board_ch.ply() >= BUSY_MIN_PLY and (
-                    board_ch.legal_moves.count() > BUSY_LEGAL
-                    or material(board_ch) > BUSY_MATERIAL):
-                tier = "busy"
-            else:
-                tier = None
-            ctrl = ([m for m in tr['ctrl']['leader'] if m] + [xerces_uci]
-                    if i in kept else None)
-            to_sf_positions.append((i, board_ch.copy(), xerces_uci, tier,
-                                    side_moves(tr), ctrl))
-
-            game_state['ply_states'].append(ply)
-            board_ch.push(move_ch)
-            b_fast.push_uci(mv)
-
-        # the last move mated: its mate distance is 1
-        game_state['mated'] = board_ch.is_checkmate()
-        self.pending[gid] = game_state
-        # submit to SF thread, or finalize immediately if every move was SF's own
-        if to_sf_positions:
-            self.stats.n_sf_submitted += len(to_sf_positions)
-            game_state['waiting'] = True
-            # validation games are the cleanest quality signal there is --
-            # high sims, no training use -- so they buy a deeper SF pass than
-            # selfplay.
-            # the moves let the SF thread follow PVs across plies
-            info = {"moves": list(game_data.get('moves_played', []))}
-            if is_validation_game and cfg.rescore_movetime_validation_ms:
-                info["movetime_ms"] = cfg.rescore_movetime_validation_ms
-            self.game_q.put((gid, to_sf_positions, info))
-        else:
-            self.finalize_game(self.pending.pop(gid))
+        xerces_uci = tr.get('xc0_move') or mv
+        if xerces_uci == mv and not method:
+            xerces_uci = max(cm, key=lambda c: max(1, c['visits']))['uci']
+        kept = i in game['ctrl_kept']
+        x = ply_x(tr, b_fast)
+        parent_q, parent_d = parent_eval(game['plies'], i)
+        game['ply_states'].append({
+            'ply_idx': i,
+            'mv': mv,
+            'turn': bool(turn),
+            'tr': tr,
+            'cm': cm,
+            'Z_stm': z_stm,
+            'lms': b_fast.legal_moves(),
+            'x': x,
+            'okey': self.opening_counts.key(b_fast, x),
+            'xerces_uci': xerces_uci,
+            # for the lc0 waypoint FEN check
+            'sfen': b_fast.fen(include_counters=False),
+            'parentQ_white': parent_q,
+            'parent_p_draw': parent_d,
+            'fen': b_fast.fen() if kept else None,
+        })
+        ctrl = [m for m in tr['ctrl']['leader'] if m] + [xerces_uci] if kept else None
+        return (i, board_ch.copy(), xerces_uci, sf_tier(tr, board_ch), side_moves(tr), ctrl)
 
     def handle_game_results(self, gid, results):
         # an lc0 audit never enters self.pending
         if gid in self.lc0.audits:
             self.lc0.record_audit(gid, results)
             return
-
         if gid not in self.pending:
             return
 
-        game = self.pending[gid]
-        ply_map = {p['ply_idx']: p for p in game['ply_states']}
-
+        game = self.pending.pop(gid)
         self.stats.add_sf(results)
+        ply_map = {p['ply_idx']: p for p in game['ply_states']}
         for r in results:
-            ply_idx    = r['ply_idx']
-            best_uci   = r['best_uci']
-            best_cp    = r['best_cp']
-            best_abs   = r['best_abs']
-            played_cp  = r['played_cp']
-            played_abs = r['played_abs']
-
-            ply = ply_map.get(ply_idx)
+            ply = ply_map.get(r['ply_idx'])
             if ply is None:
                 continue
-
-            ply['best_uci']   = best_uci
-            ply['best_cp']    = best_cp
-            ply['best_abs']   = best_abs
-            ply['pv_ucis']    = r.get('pv_ucis', [])
-            ply['played_cp']  = played_cp
-            ply['played_abs'] = played_abs
-            ply['best_depth'] = r.get('best_depth')
-            ply['depth']      = r.get('depth')
-            ply['pair_cp']    = r.get('pair_cp')
-            ply['rb_pair_cp'] = r.get('rb_pair_cp')
-            ply['sf_best_wdl']   = r.get('best_wdl')
+            for k in ('best_uci', 'best_cp', 'best_abs', 'played_cp', 'played_abs'):
+                ply[k] = r[k]
+            for k in ('best_depth', 'pair_cp', 'rb_pair_cp'):
+                ply[k] = r.get(k)
+            ply['sf_best_wdl'] = r.get('best_wdl')
             ply['sf_played_wdl'] = r.get('played_wdl')
             if 'ctrl_evals' in r:
                 ply['ctrl_sf'] = r
-            ply['resolved']   = True
             # rescore scores xc0's pick; on a sampled ply that is not the
             # move played, so its mate is kept apart and the played move's
             # is left to consolidate_mates
@@ -545,349 +473,188 @@ class Rescorer:
                               None if sampled else r['played_mate'],
                               'derived' if r.get('skipped') else 'sf')
             ply['tr']['xc0_move_mate_distance'] = r['played_mate'] if sampled else None
+        self.finalize_game(game)
 
-        game['waiting'] = False
-        self.finalize_game(self.pending.pop(gid))
-
-    def finalize_game(self, game_state):
+    def finalize_game(self, game):
+        """Score the game's plies, offer its samples and write its records."""
         if self.stats.start_time is None:
             self.stats.start_time = time.time()
         # before any CPL, TSL, blunder or target is read off the SF evals
-        consolidate_mates(game_state)
-        cfg = game_state['cfg']
-        game_data = game_state['game_data']
-        gid = game_state['gid']
-        result = game_data['result']
-        is_draw = (result == 0) or (result == 0.0)
+        consolidate_mates(game)
 
-        cpl_s = 0.0
-        n_plies = 0
-        cpl_by_ply = {}
-        rows = []
-        eval_trace = []
-        turn_at = {}
+        states = sorted(game['ply_states'], key=lambda p: p['ply_idx'])
+        rows = {p['ply_idx']: self.score_ply(game, p) for p in states}
+        # (CPL, SF depth, ESL) per ply for the game record
+        scores = {p['ply_idx']: (int(round(p['score'].loss)), p.get('best_depth'),
+                                 rnd(p['esl'], 4)) for p in states}
         # white-POV SF WDL of the position at each blunder ply
-        cut_white = {}
-        pending = []
-        pending_aux = []
+        cut_white = {p['ply_idx']: self.blunder_wdl(p) for p in states if p['blunder']}
+        cuts = blunder_cut_outcomes(
+            game['plies'], cut_white, self.config.value_bootstrap_at_sample)
 
-        # loop 1: per-ply stats, visit redistribution, policy build, accumulate pending
-        for ply in sorted(game_state['ply_states'], key=lambda p: p['ply_idx']):
-            i = ply['ply_idx']
-            mv = ply['mv']
-            turn = ply['turn']
-            turn_at[i] = turn
-            tr = ply['tr']
-            cm = ply['cm']
-            Z_stm = ply['Z_stm']
-            Q = ply['Q']
-            xerces_uci = ply['xerces_uci']
-            best_uci_raw = ply['best_uci']
-            best_cp = ply['best_cp']
-            best_abs = ply['best_abs']
-            played_cp = ply['played_cp']
-            played_abs = ply.get('played_abs', best_abs)
-            visits = list(ply['visits'])
+        self.offer_sf_plies(game, cuts)
+        self.offer_lc0_plies(game, cuts)
+        self.offer_proven_plies(game, scores)
+        if not game['is_validation']:
+            self.offer_xc0_plies(game, states, cuts, rows)
+        self.write_game(game, list(rows.values()), scores)
 
-            ms = self.scorer.score(
-                best_uci_raw, best_cp, xerces_uci, played_cp, z_stm=Z_stm)
+    def score_ply(self, game, ply):
+        """CPL, ESL, KL and routing of one SF-scored ply, kept on the ply.
+        Returns its analysis row; ce is filled in only if the ply trains."""
+        cfg, tr, cm = game['cfg'], ply['tr'], ply['cm']
+        ms = self.scorer.score(ply['best_uci'], ply['best_cp'], ply['xerces_uci'],
+                               ply['played_cp'], z_stm=ply['Z_stm'])
+        esl = expected_score_loss(ms.best_cp, ms.best_cp - ms.loss)
+        # KLp is logged for every scored ply, validation included; only
+        # training plies move the quantile trackers
+        vmap = floor_visits(cm, ply['lms'])
+        kl = visit_kl(dict(sorted(vmap.items(), key=lambda v: v[1], reverse=True)), cm)
+        ply.update(score=ms, esl=esl, kl=kl, blunder=not ms.missed_mate and is_esl_candidate(
+            ms.best_cp, ply['played_cp'], esl, ply['Z_stm'], cfg.rescore_esl_blunder)[0])
+        self.stats.add_ctrl_ply(ply, self.config.rescore_esl_blunder)
 
-            best_uci, best_cp = ms.best_uci, ms.best_cp
-            if ms.swapped:
-                best_abs = played_abs
-            missed_mate = ms.missed_mate
-            loss_this = ms.loss
-            cpl_s += loss_this
-            n_plies += 1
-            esl = expected_score_loss(best_cp, best_cp - loss_this)
-            cpl_by_ply[i] = (int(round(loss_this)), ply.get('best_depth'), rnd(esl, 4))
-            is_blunder = not missed_mate and is_esl_candidate(
-                best_cp, played_cp, esl, Z_stm, cfg.rescore_esl_blunder)[0]
-
-            if is_blunder:
-                w = ply.get('sf_played_wdl' if ms.swapped else 'sf_best_wdl')
-                if w is None:
-                    w = scalar_to_wdl(cp_to_value_tanh(best_cp))
-                cut_white[i] = stm_to_white_wdl(w, turn)
-
-            eval_trace.append((i, best_abs))
-            if 'ctrl_sum' in tr:
-                # (xc0's move, thrown-away leader) ESL from the side-by-side
-                # search, and on the ply the gain over the leader: TSL, CPL
-                pair_esl = {}
-                for key, gain in (('pair_cp', 'ext_gain'), ('rb_pair_cp', 'rb_gain')):
-                    pair = ply.get(key)
-                    if pair is None:
-                        continue
-                    ref = max(best_cp, *pair)
-                    pair_esl[key] = tuple(expected_score_loss(ref, cp) for cp in pair)
-                    tr[gain] = (rnd(1000 * (pair_esl[key][1] - pair_esl[key][0]), 2),
-                                int(round(pair[0] - pair[1])))
-                self.stats.ctrl_acc.add_ctrl(tr['ctrl_sum'], tr.get('stop_reason', ''),
-                                       tr.get('sims', 0), loss_this, esl, xerces_uci,
-                                       self.config.rescore_esl_blunder,
-                                       pair_esl.get('pair_cp'), pair_esl.get('rb_pair_cp'))
-            elif tr.get('sel_method') != 'stockfish':
-                # xc0 moves searched without the controller
-                self.stats.ctrl_acc.add_old(tr.get('sims', 0), loss_this, esl,
-                                      tr.get('sims_max', 0),
-                                      self.config.rescore_esl_blunder)
-            rows.append([
-                i, mv, xerces_uci, best_uci,
-                best_cp, loss_this, played_cp,
-                best_abs, played_abs,
-                turn, loss_this,
-                tr.get('stop_reason', ''), tr.get('sims', 0),
-                ply.get('parentQ_white', np.nan), ply.get('parent_p_draw', np.nan),
-                esl,
-                np.nan, np.nan,  # kl, ce -- filled in below; ce only if this ply trains
-            ])
-
-            lms = ply['lms']
-            # ensure all legal moves have at least 1 visit
-            vmap = {u: max(1, int(v)) for u, v in visits}
-            for m in lms:
-                if m not in vmap:
-                    vmap[m] = 1
-
-            visits = sorted(vmap.items(), key=lambda x: x[1], reverse=True)
-            mvs = [v[0] for v in visits]
-            vis = [v[1] for v in visits]
-
-            priors_map = {c['uci']: c.get('P_raw', c['P']) for c in cm}
-            priors = [priors_map.get(u, 0.0) for u in mvs]
-
-            # KLp is logged for every scored ply, validation included; only
-            # training plies move the quantile trackers below
-            kl = kl_divergence(vis, priors)
-            rows[-1][-2] = kl
-
-            if ply['skip_training']:
-                continue
-
-            stat_keys = self.stats.accumulate_blunder_stats(
-                missed_mate, best_cp, played_cp, loss_this, Z_stm, esl, cfg)
-
+        if not game['is_validation']:
+            ply['stat_keys'] = self.stats.accumulate_blunder_stats(
+                ms.missed_mate, ms.best_cp, ply['played_cp'], ms.loss, ply['Z_stm'], esl, cfg)
             # a blunder is handed to the teacher instead of trained on
-            # directly; everything else trains on its raw visit policy
-            to_lc0 = is_blunder
+            # directly; a teacher ply goes there as well as training
+            ply['teacher'] = (not ply['blunder'] and not ms.missed_mate
+                              and esl >= cfg.rescore_esl_inaccuracy
+                              and policy_value_miss(cm, ms.best_uci))
+            self.admission.track_klp(kl, self.config.kl_quantile_lr)
 
-            to_teacher = (not to_lc0 and not missed_mate
-                          and esl >= cfg.rescore_esl_inaccuracy
-                          and policy_value_miss(cm, best_uci))
+        return {
+            'move_num': ply['ply_idx'], 'played_move': ply['mv'],
+            'most_visited_move': ply['xerces_uci'], 'best_move': ms.best_uci,
+            'best_cp': ms.best_cp, 'delta': ms.loss, 'played_cp': ply['played_cp'],
+            'best_absolute': ply['played_abs'] if ms.swapped else ply['best_abs'],
+            'played_absolute': ply['played_abs'], 'stm': ply['turn'], 'loss': ms.loss,
+            'stop_reason': tr.get('stop_reason', ''), 'sims': tr.get('sims', 0),
+            'parentQ_white': ply['parentQ_white'], 'parent_p_draw': ply['parent_p_draw'],
+            'esl': esl, 'kl': kl, 'ce': np.nan,
+        }
 
-            vwht = pwht = 1.0
-            self.admission.kl_q50 = update_ema_quantile(self.admission.kl_q50, kl, 0.5, self.config.kl_quantile_lr)
-            self.admission.kl_q80 = update_ema_quantile(self.admission.kl_q80, kl, 0.8, self.config.kl_quantile_lr)
+    @staticmethod
+    def blunder_wdl(ply):
+        ms = ply['score']
+        w = ply.get('sf_played_wdl' if ms.swapped else 'sf_best_wdl')
+        if w is None:
+            w = scalar_to_wdl(cp_to_value_tanh(ms.best_cp))
+        return stm_to_white_wdl(w, ply['turn'])
 
-            policy = np.zeros(1858, dtype=np.float32)
-            for idx, prob in tr['policy']:
-                policy[idx] = prob
+    def offer(self, game, i, kind, source, sample, Y, tsl=0.0, weight=1.0):
+        """Offer ply i to admission with value target Y. weight scales both
+        heads. Returns whether it was taken."""
+        node = game['plies'][i]
+        entry = (sample.x, None, sparsify_policy(sample.policy), Y, weight,
+                 sample.pwht * weight, source, ply_md(node))
+        ok = self.admission.admit(
+            entry, sample.okey, tsl, target_kl(Y, node), sample.kl, ctrl_shaky(node),
+            game['header']['result'] == 0, sample.n_legal)
+        self.admission.count_offer(kind, ok)
+        return ok
 
-            pending.append((ply['x'], policy, Q, turn, i, vwht, pwht, ply['okey']))
-
-            pending_aux.append({
-                'sfen':            ply['sfen'],
-                'xerces_uci':      ply['xerces_uci'],
-                'to_lc0':          to_lc0,
-                'to_teacher':      to_teacher,
-                'loss':            loss_this,
-                'orig_cpl':        loss_this,
-                'lms':             lms,
-                'stat_keys':       stat_keys,
-                'esl':             esl,
-                'kl':              kl,
-                'ply_i':           i,
-                'best_wdl':        tr.get('best_wdl'),
-            })
-
-        sc = self.admission.sample_counts
-        scw = self.admission.sample_counts_window
-
-        row_by_ply = {r[0]: r for r in rows}
-        cut_outcome = blunder_cut_outcomes(
-            game_state['plies'], cut_white, self.config.value_bootstrap_at_sample)
-
-        # SF plies: cliff-walker-corrected outcome, half SF's WDL head
-        # (tanh(cp) for logs without it)
-        for ply_i, stm, outcome, (x, policy, okey, pwht, kl, n_legal) in (
-                game_state.get('sf_examples', ())):
-            cut = cut_outcome.get(ply_i)
-            if cut is not None:
-                outcome = stm_to_white_wdl(cut, stm)
-            node = game_state['plies'][ply_i]
+    def offer_sf_plies(self, game, cuts):
+        """SF plies: the outcome, cut at a later blunder, half blended with SF's
+        WDL head (tanh(cp) for logs without it)."""
+        for i, stm, outcome, sample in game['sf_examples']:
+            node = game['plies'][i]
+            if i in cuts:
+                outcome = stm_to_white_wdl(cuts[i], stm)
             sf_w, sf_v = node.get('sf_wdl'), node.get('sf_value')
             if sf_w is None and sf_v is not None:
                 sf_w = scalar_to_wdl(sf_v)
             Y = outcome if sf_w is None else (
-                0.5 * outcome + 0.5 * np.asarray(sf_w, dtype=np.float32)
-            ).astype(np.float32)
+                0.5 * outcome + 0.5 * np.asarray(sf_w, dtype=np.float32)).astype(np.float32)
             node['wdl_target'] = Y
+            self.opening_counts.bump(sample.okey)
+            self.offer(game, i, 'sf', SF_SOURCE, sample, Y)
+
+    def offer_lc0_plies(self, game, cuts):
+        """lc0 plies: valued as an xc0 ply is."""
+        for i, stm, sample in game['lc0_examples']:
+            node = game['plies'][i]
+            node['wdl_target'] = Y = cut_target(node, cuts.get(i), stm)
+            self.opening_counts.bump(sample.okey)
+            self.offer(game, i, 'vsl', 'lc0', sample, Y)
+
+    def offer_proven_plies(self, game, scores):
+        """Proven-mate PV plies: the proof's WDL and mate distance, always taken.
+        Counted as xc0's only when xc0 proved the mate."""
+        for i, _, sample in game['proven_pv_examples']:
+            node = game['plies'][i]
+            node['wdl_target'] = Y = np.asarray(node['best_wdl'], dtype=np.float32)
+            node['mate_distance'] = int(node.get('proven_pv_md', node.get('xc0_mate_distance', 0)))
+            kind, source = {'xc0': ('xc0', 'xc0'), 'sf': ('sf', SF_SOURCE)}.get(
+                node.get('proven_by', 'xc0'), ('vsl', 'lc0'))
+            self.opening_counts.bump(sample.okey)
+            self.offer(game, i, kind, source, sample, Y)
+            if kind == 'xc0':
+                # on the game record only; the acc and trend stats read
+                # SF-scored plies
+                scores[i] = (0, None, 0.0)
+
+    def offer_xc0_plies(self, game, states, cuts, rows):
+        """xc0's own plies: blunders go to the teacher instead of training,
+        teacher plies go to both, at LC0_SENT_XC0_WEIGHT here."""
+        for ply in states:
+            i, node = ply['ply_idx'], ply['tr']
+            node['wdl_target'] = Y = cut_target(node, cuts.get(i), ply['turn'])
             klv = target_kl(Y, node)
-            vwht = 1.0
-            self.opening_counts.bump(okey)
-            self.admission.count_offer('sf', self.admission.admit(
-                (x, None, sparsify_policy(policy), Y, vwht, pwht, SF_SOURCE, ply_md(node)),
-                okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
-
-        # lc0 plies: valued as an xc0 ply is, cliff-walker cut included, and
-        # offered to admit with TSL taken as 0
-        for ply_i, stm, (x, policy, okey, pwht, kl, n_legal) in (
-                game_state.get('lc0_examples', ())):
-            node = game_state['plies'][ply_i]
-            Y = node['wdl_target']
-            cut = cut_outcome.get(ply_i)
-            if cut is not None:
-                Y = blend_wdl_stm(stm_to_white_wdl(cut, stm), node.get('best_wdl'))
-                node['wdl_target'] = Y
-            klv = target_kl(Y, node)
-            vwht = 1.0
-            self.opening_counts.bump(okey)
-            self.admission.count_offer('vsl', self.admission.admit(
-                (x, None, sparsify_policy(policy), Y, vwht, pwht, 'lc0', ply_md(node)),
-                okey, 0.0, klv, kl, ctrl_shaky(node), is_draw, n_legal))
-
-        # proven-mate adjudication PV plies: pristine WDL & md, never dropped (md != 0).
-        # Counted in xc0 stats only when xc0 proved the mate; SF/lc0 proofs stay out of stats.
-        for ply_i, stm, (x, policy, Y, pwht, md, proven_by, okey, n_legal) in (
-                game_state.get('proven_pv_examples', ())):
-            node = game_state['plies'][ply_i]
-            node['wdl_target'] = Y
-            node['mate_distance'] = md
-            src = 'xc0' if proven_by == 'xc0' else (SF_SOURCE if proven_by == 'sf' else 'lc0')
-            entry = (x, None, sparsify_policy(policy), Y, 1.0, pwht, src, md)
-            self.opening_counts.bump(okey)
-            ok = self.admission.admit(entry, okey, 0.0, 0.0, 0.0, False, is_draw, n_legal)
-            if proven_by == 'xc0':
-                # (cpl, depth, esl) on the game record only; the acc and
-                # trend stats read SF-scored plies
-                cpl_by_ply[ply_i] = (0, None, 0.0)
-                sc['offered'] += 1
-                scw['offered'] += 1
-                if ok:
-                    sc['accepted'] += 1
-                    scw['accepted'] += 1
-            else:
-                self.admission.count_offer('sf' if proven_by == 'sf' else 'vsl', ok)
-
-        # loop 2: compute WDL targets and add to training
-        for tup, aux in zip(pending, pending_aux):
-            x, policy, Q, is_white, ply_i, vwht, pwht, okey = tup
-            z = result if is_white else -result
-            node = game_state['plies'][ply_i]
-            Y = node['wdl_target']
-            # a later blunder decided the result, so the outcome half of the
-            # target is SF's value before that blunder instead
-            cut = cut_outcome.get(ply_i)
-            if cut is not None:
-                outcome = stm_to_white_wdl(cut, is_white)
-                Y = blend_wdl_stm(outcome, node.get('best_wdl'))
-                node['wdl_target'] = Y
-
-            klv = target_kl(Y, node)
-            self.admission.kl_value_q50 = update_ema_quantile(
-                self.admission.kl_value_q50, klv, 0.5, self.config.kl_quantile_lr)
-            self.admission.kl_value_q80 = update_ema_quantile(
-                self.admission.kl_value_q80, klv, 0.8, self.config.kl_quantile_lr)
-
-            wdl_node = aux.get('best_wdl')
-            if wdl_node is not None:
-                model_wdl = np.array(wdl_node, dtype=np.float32)
-                row = row_by_ply.get(ply_i)
-                if row is not None:
-                    # logged CE only -- scored against the raw game result, not
-                    # Y. Y is half model_wdl, so CE(Y, model_wdl) is partly
-                    # self-referential and barely moves. Y itself is unchanged.
-                    row[-1] = cross_entropy(z_to_wdl(z), model_wdl)
-
+            self.admission.track_klv(klv, self.config.kl_quantile_lr)
+            if node.get('best_wdl') is not None:
+                # logged CE only, against the raw game result: Y is half the
+                # search WDL, so CE(Y, search WDL) is partly self-referential
+                rows[i]['ce'] = cross_entropy(
+                    z_to_wdl(ply['Z_stm']), np.array(node['best_wdl'], dtype=np.float32))
 
             # the position was played either way, so the opening table is
             # bumped even when the sample itself goes to the teacher
-            self.opening_counts.bump(okey)
-
-            if aux['to_lc0']:
-                spec = self.lc0.queue(
-                    game_data, aux,
-                    {'xc0_cpl': aux['loss'], 'xc0_tsl': 1000 * aux['esl']})
-                if spec is not None:
-                    sc['lc0_queued'] += 1
-                    scw['lc0_queued'] += 1
-                    self.stats.count_lc0_send(aux['stat_keys'])
+            self.opening_counts.bump(ply['okey'])
+            sent = ((ply['blunder'] or ply['teacher'])
+                    and self.lc0.queue(game['game_data'], ply, 'teacher' if ply['teacher'] else None))
+            if sent:
+                self.stats.count_lc0_send(ply['stat_keys'])
+            if ply['blunder']:
+                if sent:
                     continue
-                console.out(f"{RS} lc0 queue refused blunder {gid} ply {ply_i}, "
-                      f"left to the training path")
+                console.out(f"{RS} lc0 queue refused blunder {game['gid']} ply {i}, "
+                            f"left to the training path")
 
-            sent = False
-            if aux['to_teacher']:
-                spec = self.lc0.queue(
-                    game_data, aux, {'xc0_cpl': aux['loss'], 'xc0_tsl': 1000 * aux['esl'],
-                                     'stream': 'teacher'})
-                if spec is not None:
-                    sc['lc0_queued'] += 1
-                    scw['lc0_queued'] += 1
-                    sent = True
-            if sent:
-                self.stats.count_lc0_send(aux['stat_keys'])
-            # the teacher's samples for this position train at full weight
-            if sent:
-                vwht *= LC0_SENT_XC0_WEIGHT
-                pwht *= LC0_SENT_XC0_WEIGHT
+            sample = Sample(ply['x'], dense_policy(*zip(*node['policy'])), 1.0, ply['okey'],
+                            ply['kl'], len(ply['lms']))
+            tsl = 1000 * ply['esl']
+            if self.offer(game, i, 'xc0', 'xc0', sample, Y, tsl,
+                          LC0_SENT_XC0_WEIGHT if sent else 1.0):
+                self.admission.track_accepted(ply['score'].loss, tsl, klv, ply['kl'])
 
-            entry = (x, None, sparsify_policy(policy), Y, vwht, pwht, 'xc0', ply_md(node))
-            sc['offered'] += 1
-            scw['offered'] += 1
-            if self.admission.admit(entry, okey, 1000 * aux['esl'], klv, aux['kl'],
-                          ctrl_shaky(node), is_draw, len(aux['lms'])):
-                sc['accepted'] += 1
-                scw['accepted'] += 1
-                self.admission.track_accepted(aux['loss'], 1000 * aux['esl'], klv, aux['kl'])
+    def write_game(self, game, rows, scores):
+        """The finished game into the analysis table, stats, controller data and
+        its on-disk record; prints the reports when they are due."""
+        header = game['header']
+        df = pd.DataFrame(rows, columns=ANALYSIS_COLS)
+        df['played_best_move'] = df['delta'] <= 0
+        for key in ('game_id', 'scenario', 'stockfish_color'):
+            df[key] = header.get(key)
+        df['ts'] = int(header.get('ts'))
+        df['run'] = run_for_epoch(header.get('model_epoch', 0))
+        self.analyzed_results.append({'df': df})
 
-        cols = [
-            'move_num', 'played_move', 'most_visited_move', 'best_move',
-            'best_cp', 'delta', 'played_cp',
-            'best_absolute', 'played_absolute', 'stm', 'loss', 'stop_reason', 'sims',
-            'parentQ_white', 'parent_p_draw',
-            'esl',
-            'kl', 'ce',
-        ]
-
-        out_df = pd.DataFrame(rows, columns=cols)
-        out_df['played_best_move'] = out_df['delta'] <= 0
-
-        overall_bmr = out_df['played_best_move'].mean() if len(out_df) else np.nan
-
-        out = {
-            'plies': n_plies,
-            'overall_cpl': rnd(cpl_s / n_plies, 3) if n_plies else np.nan,
-            'overall_best_move_rate': overall_bmr,
-        }
-
-        for key in ['game_id', 'scenario', 'stockfish_color', 'ts']:
-            val = game_data.get(key)
-            if key == 'ts':
-                val = int(val)
-            out[key] = val
-            out_df[key] = val
-        out_df['run'] = run_for_epoch(game_data.get('model_epoch', 0))
-
-        out['df'] = out_df
-
-        self.analyzed_results.append(out)
         self.stats.games_processed += 1
-        self.stats.total_plies += n_plies
-        self.stats.record_report_game(game_data, len(game_state['plies']), out_df,
-                                game_state['ply_states'])
-        reviewable = self.decide_reviewable(
-            game_state['header'].get('scenario', ''))
-        self.ctrl_data.write(game_state)
-        write_lean_record(self.layout, game_state, cpl_by_ply, reviewable)
-        self.games_seen.add(gid)
-        # cfg here is the per-game snapshot; the controller flag is run-wide
+        self.stats.total_plies += len(rows)
+        self.stats.record_report_game(header, len(game['plies']), df, game['ply_states'])
+        reviewable = self.decide_reviewable(header.get('scenario', ''))
+        self.ctrl_data.write(game)
+        write_lean_record(self.layout, game, scores, reviewable)
+        self.games_seen.add(game['gid'])
+
+        # the controller flag is run-wide
         if self.config.ctrl_enable:
             self.stats.ctrl_games += 1
             if self.stats.ctrl_games % CTRL_WINDOW_GAMES == 0:
                 console.report(self.stats.print_ctrl_stats)
-        if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
+        if len(self.analyzed_results) >= game['cfg'].rescore_analyze_batch:
             self.push_analyzed()
         if self.stats.games_processed % REPORT_EVERY == 0:
             console.report(self.print_report)

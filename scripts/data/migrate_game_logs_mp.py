@@ -529,7 +529,7 @@ def migrate_game_worker(log, is_review, sf_index, lc0_mp_q,
             sf_disagree = sel == 'stockfish' and 'cpl' not in entry
             high_cpl = cpl is not None and cpl > lc0_distill_cpl
             if sf_disagree or high_cpl:
-                from xerces.lc0_utils import lc0_table_index
+                from xerces.lc0.utils import lc0_table_index
                 from xerces_training.uci_to_idx import uci_to_idx as UCI_TO_IDX
                 lc0_feats  = board.lc0_features()
                 legal_ucis = board.legal_moves()
@@ -589,7 +589,7 @@ def main():
             raise RuntimeError(
                 "lc0 requires LC0_DISTILL_MODEL and LC0_DISTILL_TRT_CACHE env vars"
             )
-        from xerces.lc0_utils import make_lc0_trt_session, make_lc0_infer
+        from xerces.lc0.utils import make_lc0_trt_session, make_lc0_infer
         lc0_onnx = os.path.join(lc0_cache, f'{lc0_model}.onnx')
         sess = make_lc0_trt_session(lc0_onnx, lc0_model, lc0_cache, args.batch, args.batch * 2)
         infer_fn = make_lc0_infer(sess)

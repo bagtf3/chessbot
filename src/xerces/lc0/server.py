@@ -23,7 +23,7 @@ from queue import Empty
 from pyfastchess import Board as fastboard
 
 from xerces.game_utils import GameSpec
-from xerces.lc0_replay import (VS_LEELA_SECTION, create_lc0_replay_config,
+from xerces.lc0.replay import (VS_LEELA_SECTION, create_lc0_replay_config,
                                  lc0_config_yaml)
 from xerces.looper import GameLooper
 from xerces.mcts_utils import ChessGame

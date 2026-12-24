@@ -15,7 +15,7 @@ import chess
 sys.path.insert(0, r'C:\Users\Bryan\repos\xerces\src')
 from xerces import LC0_WEIGHTS
 from xerces.engines import Lc0Session
-from xerces.lc0_utils import Lc0Board, softmax, make_lc0_trt_session
+from xerces.lc0.utils import Lc0Board, softmax, make_lc0_trt_session
 
 PRE_OPENED_PKL = os.getenv('PRE_OPENED_UCI_PATHS', '')
 TRT_CACHE      = r'D:\Data\chessbot_data\lc0\trt_cache'

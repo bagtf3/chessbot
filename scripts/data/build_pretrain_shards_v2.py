@@ -757,7 +757,7 @@ def teacher_cache():
 def teacher_main(req_q, reply_q, stop_ev):
     """Batches worker requests (lc0 planes + legal indices) through bt4 and
     replies with (meta, idx, policy over the legal moves, WDL)."""
-    from xerces.lc0_utils import make_lc0_infer, make_lc0_trt_session
+    from xerces.lc0.utils import make_lc0_infer, make_lc0_trt_session
     sess = make_lc0_trt_session(os.path.join(TEACHER_TRT_CACHE, f"{TEACHER_MODEL}.onnx"),
                                 TEACHER_MODEL, TEACHER_TRT_CACHE, TEACHER_BATCH, 512)
     infer = make_lc0_infer(sess)

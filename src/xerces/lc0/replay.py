@@ -18,7 +18,7 @@ LC0_BRP_CONFIG_ENV = "LC0_REPLAY_CONFIG"
 # overrides on top of the teacher search for vs_leela moves
 VS_LEELA_SECTION = "vs_leela"
 
-# longest confirmation chain from the blunder position (lc0_confirm.py)
+# longest confirmation chain from the blunder position (lc0/confirm.py)
 LC0_BRP_PLIES = 3
 
 

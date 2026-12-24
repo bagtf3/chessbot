@@ -32,7 +32,7 @@ from xerces.opening_counts import (
     COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
 )
 
-from xerces.lc0_replay import (
+from xerces.lc0.replay import (
     lc0_replay_spec,
 )
 

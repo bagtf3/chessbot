@@ -53,10 +53,10 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
 - Buffer and draw constants are at the top of `replay_buffer.py`
 
 ## lc0 Server
-One process (`lc0_server.py`) runs the lc0 net and searches single positions on
+One process (`lc0/server.py`) runs the lc0 net and searches single positions on
 request, from two queues: `vs_leela` moves first, then blunder checks and other
 teacher positions. A blunder check follows lc0's line for up to `LC0_BRP_PLIES`
-plies (`lc0_confirm.py`). Search settings come from the yaml at
+plies (`lc0/confirm.py`). Search settings come from the yaml at
 `LC0_REPLAY_CONFIG`, whose `vs_leela` section goes on top for those moves; any
 setting it leaves out is taken from the run's `config.yaml`.
 

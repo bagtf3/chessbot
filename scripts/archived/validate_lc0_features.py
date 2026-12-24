@@ -8,7 +8,7 @@ import numpy as np
 import chess
 
 sys.path.insert(0, r'C:\Users\Bryan\repos\xerces\src')
-from xerces.lc0_utils import Lc0Board
+from xerces.lc0.utils import Lc0Board
 from pyfastchess import Board as FastBoard, lc0_features_float
 
 random.seed(0)

@@ -29,9 +29,9 @@ from xerces.infer_server import server_main
 from xerces.layout import LineageLayout
 from xerces.looper import child_looper
 
-from xerces.lc0_confirm import Lc0Confirmer
-from xerces.lc0_replay import create_lc0_replay_config
-from xerces.lc0_server import lc0_mode_configs, lc0_server_main
+from xerces.lc0.confirm import Lc0Confirmer
+from xerces.lc0.replay import create_lc0_replay_config
+from xerces.lc0.server import lc0_mode_configs, lc0_server_main
 from xerces.request_router import RequestRouter
 
 from xerces.rescore import Rescorer

@@ -10,7 +10,7 @@ import chess
 import numpy as np
 
 sys.path.insert(0, r'C:\Users\Bryan\repos\xerces\src')
-from xerces.lc0_utils import Lc0Board
+from xerces.lc0.utils import Lc0Board
 
 random.seed(42)
 N = 1000

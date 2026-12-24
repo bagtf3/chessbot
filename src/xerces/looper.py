@@ -202,7 +202,7 @@ class GameLooper(object):
             )
 
         elif lc0:
-            from xerces.lc0_utils import make_lc0_trt_session, make_lc0_infer
+            from xerces.lc0.utils import make_lc0_trt_session, make_lc0_infer
             lc0_model = cfg.lc0_distill_model_name or os.getenv('LC0_DISTILL_MODEL', '')
             lc0_cache = os.getenv('LC0_DISTILL_TRT_CACHE', '')
             if not lc0_model or not lc0_cache:

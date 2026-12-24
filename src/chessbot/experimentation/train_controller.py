@@ -290,7 +290,7 @@ def compact(r, collection):
     # The proof always holds at the ceiling, so only a decision short of it
     # is a lock.
     ref = r["stages"][0]["reference"]
-    d["xc0_k"] = ref["checkin"]
+    d["xc0_k"] = min(ref["checkin"], len(visits) - 1)
     d["xc0_locked"] = (ref["how"] == "lock"
                        and int(r["root_visits"][ref["checkin"]]) < d["xc0_cap"])
     # where xc0 stops in a game: at the lock, else at the initial ceiling

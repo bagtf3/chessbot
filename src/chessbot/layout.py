@@ -6,7 +6,6 @@ One folder per model lineage under selfplay_dir/<lineage>/:
                     end_of_last_run.pt, run_minus5.pt
     buffers/        primary/, replay/, last_chance/, historic_val/,
                     live_buffer.pkl, ctrl/ (search-controller trajectories)
-    ctrl_debug/     <game_id>.pkl.zst: each game's picked controller plies
     staging/        raw_games/, game_index_staging.json, analysis_staging/,
                     lc0_backlog.pkl
     csv/            eval_overall.csv, eval_historic.csv, eval_xc0.csv,
@@ -183,12 +182,6 @@ class LineageLayout:
     def ctrl_buffer_dir(self) -> str:
         """Search-controller trajectory shards labelled by rescore."""
         return os.path.join(self.buffers_dir, "ctrl")
-
-    @property
-    def ctrl_debug_dir(self) -> str:
-        """Per game, every picked controller ply with its payload and labels,
-        for retracing; nothing reads it."""
-        return os.path.join(self.root, "ctrl_debug")
 
     # --- Staging (single inbox / scratch area for the whole lineage) ---
     @property

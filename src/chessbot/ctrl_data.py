@@ -258,6 +258,8 @@ def selfplay_record(header, ply_i, tr, fen, sf, parent_q, parent_d):
                                           or tr.get("sims_max") or 0)},
         "dirichlet_eps": header.get("dirichlet_eps"),
         "sampled": winner != tr["move_played"],
+        "scenario": header.get("scenario"),
+        "rebuilds": int(cs.get("rb", 0)),
     }
 
 

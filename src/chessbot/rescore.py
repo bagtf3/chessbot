@@ -1540,7 +1540,7 @@ class Rescorer(object):
                                 game_state['ply_states'])
         reviewable = self.decide_reviewable(
             game_state['header'].get('scenario', ''))
-        self.write_ctrl_data(game_state, reviewable=reviewable)
+        self.write_ctrl_data(game_state)
         self.write_lean_record(game_state, cpl_by_ply, reviewable=reviewable)
         self.games_seen.add(gid)
         # cfg here is the per-game snapshot; the controller flag is run-wide
@@ -1588,48 +1588,27 @@ class Rescorer(object):
                 self.trends[m].add(v)
 
 
-    def write_ctrl_data(self, game_state, reviewable=False):
+    def write_ctrl_data(self, game_state):
         """The game's labelled controller plies as trajectory records in
-        buffers/ctrl/, and (for reviewable games) every picked ply, kept or
-        not, with its payload, SF result and labels in
-        ctrl_debug/<game_id>.pkl.zst."""
+        buffers/ctrl/."""
         picks = game_state.get('ctrl_picks')
         if not picks:
             return
         if self.ctrl_out is None:
             ensure_buffer(self.layout.ctrl_buffer_dir, CTRL_MODEL)
-            os.makedirs(self.layout.ctrl_debug_dir, exist_ok=True)
             self.ctrl_out = Output(self.layout.ctrl_buffer_dir, CTRL_SHARD_SIZE, "rs")
         header, plies = game_state['header'], game_state['plies']
         kept = game_state['ctrl_kept']
         states = {p['ply_idx']: p for p in game_state['ply_states']}
-        debug = []
-        for i in sorted(picks):
+        for i in sorted(kept):
             tr, st = plies[i], states.get(i, {})
             sf = st.get('ctrl_sf')
-            rec = None
-            if i in kept and sf is not None:
+            if sf is not None:
                 rec = selfplay_record(header, i, tr, st['fen'], sf,
                                       st['parentQ_white'], st['parent_p_draw'])
                 if rec is not None:
                     self.ctrl_out.write(rec)
                     self.ctrl_records += 1
-            if reviewable:
-                debug.append({
-                    'ply': i, 'abs_ply': tr.get('abs_ply'), 'pick': picks[i],
-                    'kept': i in kept, 'written': rec is not None,
-                    'move_played': tr.get('move_played'), 'xc0_move': tr.get('xc0_move'),
-                    'stop_reason': tr.get('stop_reason'), 'sims': tr.get('sims'),
-                    'sims_max': tr.get('sims_max'), 'ctrl_min_stop': tr.get('ctrl_min_stop'),
-                    'ctrl': tr['ctrl'], 'ctrl_sum': tr.get('ctrl_sum'), 'sf': sf,
-                    'targets': None if rec is None else rec['targets'],
-                    'target_valid': None if rec is None else rec['target_valid'],
-                })
-        if reviewable and debug:
-            gid = str(header.get('game_id'))
-            write_pkl_zst({'game_id': gid, 'run_tag': header.get('run_tag'),
-                           'scenario': header.get('scenario'), 'plies': debug},
-                          os.path.join(self.layout.ctrl_debug_dir, f"{gid}.pkl.zst"))
 
     def decide_reviewable(self, scenario):
         """Keep the fat record for review. Later this may fold in KL/CPL/RMS(Q)

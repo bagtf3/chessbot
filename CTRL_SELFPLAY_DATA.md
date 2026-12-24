@@ -122,12 +122,14 @@ abs_ply, parentQ_white, parent_p_draw, run_tag, `stratum` = reason, SF best),
 `checkpoint_move`, `targets`, `target_valid`, `stages[0].reference` (final
 leader, xc0 set, stop reason), `search` (`initial_ceiling`, `min_decision`,
 final `sims_max`), `end_reason`, `final_sims`, `teacher` (depth, baseline,
-evals, expert set), plus `dirichlet_eps` and `sampled` (move played !=
-`xc0_move`).
+evals, expert set), plus `dirichlet_eps`, `sampled` (move played !=
+`xc0_move`), `scenario` (the game's type) and `rebuilds` (how many times the
+move's search was rebuilt; the check-ins are the last tree's only).
 
-`ctrl_debug/<game_id>.pkl.zst` (lineage root): every picked ply of the game,
-kept or not, with its raw payload, reason, kept flag, SF result and labels,
-keyed by game_id and ply. For retracing only; nothing reads it.
+`scenario` and `rebuilds` are optional: the first 13,901 records of
+`m137_4g10t_d256s` (`trajectories_rs_00000.pkl` and the start of
+`trajectories_rs_00001.pkl`) do not have them. No reader uses them; one that
+does must use `.get()`.
 
 ## 8. Config
 
@@ -150,8 +152,8 @@ CPU checks on the parts (probe gate, pick rules, label building, record
 validation through `train_controller.validate_record`), then one end-to-end
 pass: a few short selfplay games through the looper and rescore, checked for
 picked plies in the raw logs, none in the lean logs, SF results on kept plies
-with depth 18 and the controller fields, valid shards in `buffers/ctrl/` and
-debug records. The end-to-end pass needs the GPU and waits for permission.
+with depth 18 and the controller fields, and valid shards in
+`buffers/ctrl/`. The end-to-end pass needs the GPU and waits for permission.
 
 Out of scope: retraining the controller on these shards, its reload, console
 stats for the new data.

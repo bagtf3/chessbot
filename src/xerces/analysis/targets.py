@@ -124,7 +124,7 @@ def visit_policy(visits, prior_clip_max):
     return blend_to_uniform(p, 1e-6, prior_clip_max)
 
 
-def dense_policy(indices, probs):
+def dense_policy(indices=(), probs=()):
     policy = np.zeros(POLICY_DIM, dtype=np.float32)
     for idx, p in zip(indices, probs):
         policy[int(idx)] += p

@@ -146,6 +146,12 @@ class Rescorer:
 
         self.init_analyzer()
 
+    def set_config(self, cfg):
+        """Adopt a reloaded config; the scorers hold values read from it."""
+        self.config = cfg
+        self.scorer = make_scorer('rescore', cfg)
+        self.lc0.scorer = make_scorer('lc0', cfg)
+
     def close(self):
         """Idempotent -- the runner closes on the normal path and again in
         cleanup, and the counts are unchanged between the two."""

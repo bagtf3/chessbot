@@ -535,7 +535,7 @@ class SelfPlayRunner:
             trt_dir, model_name, _ = selfplay_trt_paths(self.cfg)
             self.cfg = prepare_trt(self.cfg, trt_dir, model_name)
         if self.rescorer is not None:
-            self.rescorer.config = self.cfg
+            self.rescorer.set_config(self.cfg)
         # the generator holds a config reference and reads it live, so
         # re-pointing it here is what makes a yaml edit take effect
         if self.game_gen is not None:

@@ -69,7 +69,7 @@ validation: `XERCES.md`. Read it when a task needs it.
 - No Unicode characters outside ASCII in print statements or log output — Windows subprocesses use cp1252 and will crash on characters like arrows or other non-ASCII symbols. Use ASCII equivalents (e.g. `->` not `->`).
 
 ## Working Rules
-- **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=""`).
+- **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=-1`; an empty string does not hide the GPU on Windows).
 - Manual mode: no autonomy. Every action (reads, searches, tool calls, edits) goes
   through the user's approval. Never switch modes (plan mode, worktrees, anything)
   without explicit permission. A question like "do you want plan mode?" is not

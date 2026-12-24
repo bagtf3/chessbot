@@ -1,6 +1,6 @@
 # Rename to xerces and restructure
 
-Status: steps 1 to 4 done except the pip swap. Written 2026-12-23.
+Status: steps 1 to 5 and the pip swap done; see `RENAME_PROGRESS.md`. Written 2026-12-23.
 
 Work happens on branch `pre-rename` in the worktree `repos\xerces`; selfplay stays on
 `dev` in `repos\chessbot`. The pip swap waits until the end. Deletions need the
@@ -206,6 +206,9 @@ Sampled the current run's buffers and models, `m137_8c8t` game logs, pretrain
 shards, controller collections and the SF cache. The only package class stored in
 any of them is `SfEval`, in controller data. Its loader matches on the class name,
 not the module path, so it survives the rename. The other loaders hit plain data.
+
+Correction, 2026-12-24: the sample missed `staging/lc0_backlog.pkl`, which stores
+`GameSpec` and `Config` by module path. It crashed the first start on the new code.
 
 Keep `experimentation/runner.py`'s `Unpickler` and the name `SfEval` as they are.
 

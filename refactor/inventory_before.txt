@@ -1,0 +1,3046 @@
+commit 6257f6e3222ae36c3d78d245aba9d499a94d76d6
+162 files, 44320 lines, 98 classes, 1687 functions and methods, 1095 module-level names
+(n) after a class or function is its line count
+
+.env.example  [44 lines]
+.github/CODEOWNERS  [1 lines]
+.gitignore  [216 lines]
+CHANGELOG.md  [57 lines]
+CLAUDE.md  [83 lines]
+CTRL_SELFPLAY_DATA.md  [159 lines]
+PRETRAIN_DATA_BUILD.md  [208 lines]
+PRETRAIN_TRAINER_PLAN.md  [292 lines]
+PRE_SELFPLAY_RL_CHECKLIST.md  [71 lines]
+README.md  [81 lines]
+RENAME_AND_RESTRUCTURE.md  [248 lines]
+ROADMAP_IDEAS.md  [36 lines]
+ROADMAP_INFRA.md  [277 lines]
+ROADMAP_MODEL.md  [99 lines]
+ROADMAP_SEARCH.md  [207 lines]
+SEARCH_CONTROLLER.md  [166 lines]
+XERCES.md  [131 lines]
+XERCES_DECEMBER_UPGRADE.md  [155 lines]
+data/uci_paths3000.pkl  [binary]
+docs/architecture/evaluation_pipeline.md  [42 lines]
+docs/architecture/index.md  [29 lines]
+docs/architecture/neural_network.md  [59 lines]
+docs/architecture/runtime_and_inference.md  [36 lines]
+docs/architecture/search.md  [93 lines]
+docs/architecture/system_overview.md  [40 lines]
+docs/architecture/training_pipeline.md  [54 lines]
+docs/experimental_features/index.md  [1 lines]
+docs/experimental_features/matelock.md  [28 lines]
+docs/experimental_features/search_controller.md  [53 lines]
+docs/experimental_features/smartgate.md  [43 lines]
+docs/experimental_features/tempscale.md  [45 lines]
+docs/experimental_features/vscale.md  [20 lines]
+docs/faq.md  [82 lines]
+docs/images/analysis.JPG  [binary]
+docs/images/gameviewer.JPG  [binary]
+docs/images/lc0_compare.JPG  [binary]
+docs/images/mcts_backup.png  [binary]
+docs/images/mcts_expand.png  [binary]
+docs/images/mcts_select.png  [binary]
+docs/images/policy_diagram.png  [binary]
+docs/images/pretraining_metrics.png  [binary]
+docs/images/puct_formula.png  [binary]
+docs/images/rescore_example.JPG  [binary]
+docs/images/retrain_loop.JPG  [binary]
+docs/images/selfplay_cpl_bmr.png  [binary]
+docs/images/selfplay_logging_epoch380.PNG  [binary]
+docs/images/selfplay_model_metrics.png  [binary]
+docs/images/selfplay_telemetry.JPG  [binary]
+docs/images/stockfish_eval.JPG  [binary]
+docs/images/validation_plot_example.png  [binary]
+docs/index.md  [5 lines]
+docs/setup/index.md  [1 lines]
+docs/setup/installation.md  [1 lines]
+docs/setup/lichess_bot.md  [1 lines]
+docs/setup/running_xerces.md  [1 lines]
+docs/what_is_xerces/engine_landscape.md  [19 lines]
+docs/what_is_xerces/how_does_it_work.md  [121 lines]
+docs/what_is_xerces/index.md  [28 lines]
+docs/what_is_xerces/model_training.md  [85 lines]
+mkdocs.yml  [40 lines]
+pyproject.toml  [29 lines]
+requirements.txt  [6 lines]
+retrain_refactor.md  [112 lines]
+scripts/archived/bench_forest_encode.py  [112 lines]
+    name N_TREES
+    name REPS
+    name LEAVES_LIST
+    def make_tree  (5)
+    def expand_root  (13)
+    def setup_trees  (17)
+    def python_encode  (13)
+    def forest_encode  (8)
+    def run_bench  (11)
+    def main  (13)
+scripts/archived/cache_insert_speed_test.py  [156 lines]
+    name BATCH_SIZES
+    name N_WARMUP
+    name N_REPS
+    def make_data  (12)
+    def insert_old  (9)
+    def insert_new  (4)
+    def time_fn  (10)
+    def verify_identical  (40)
+    def report  (9)
+    def main  (33)
+scripts/archived/clean_training_data.py  [256 lines]
+    name CPL_MIN
+    def derive_pkl_path_from_json  (4)
+    def read_json_file  (3)
+    def write_pickle_file  (9)
+    def atomic_write_jsonl  (11)
+    def build_delete_set  (18)
+    def normalize_game_paths  (11)
+    def check_for_pkl_collisions  (21)
+    def process_run  (103)
+    def main  (42)
+scripts/archived/estimate_sf_depth_elo.py  [353 lines]
+    name ABS_TIME_LIMIT
+    name DEPTHS
+    name ENGINE_LIST
+    def finalize_engine  (5)
+    def kill_engines  (5)
+    class SFPlayer  (38)
+    def SFPlayer.__init__  (19)
+    def SFPlayer.__str__  (2)
+    def SFPlayer.__repr__  (2)
+    def SFPlayer.get_limit  (2)
+    def SFPlayer.update_time_limit  (2)
+    def SFPlayer.get_engine  (2)
+    def SFPlayer.play  (2)
+    class SFPlayerRandomK  (42)
+    def SFPlayerRandomK.__init__  (4)
+    def SFPlayerRandomK.play  (36)
+    class SFPlayerRandomK.play.Result  (2)
+    def play_pair  (58)
+    def update_round  (63)
+    def run_round  (24)
+    def print_standings  (36)
+    def update_time_limits  (3)
+    def reset_best_wins  (4)
+    name players
+    name K
+    name tl
+    name all_res
+    name all_pgns
+scripts/archived/eval_selfplay.py  [219 lines]
+    name RUN_DIR
+    name N_WORKERS
+    def worker_shard  (15)
+    def analyze_many_games  (68)
+    def combine_run_stats  (30)
+    name CHUNK_THRESHOLD
+    name CHUNK_SIZE
+    name all_games
+    name pkl_file
+    name prev_run
+    name old_df_means
+    name done_ids
+    name games
+    name prev_run
+    name games
+    name total_games
+    name chunks
+    name chunks
+    name total_chunks
+    name combined
+    name t0
+scripts/archived/gen_mcts_diagrams.py  [232 lines]
+    name OUT
+    name BG
+    name SURFACE
+    name NODE
+    name SEL
+    name NEW
+    name EVAL_CLR
+    name EDGE
+    name EDGE_SEL
+    name TXT
+    name TXT_DIM
+    name ACCENT
+    def node  (10)
+    def edge  (5)
+    def label_box  (5)
+    def setup_ax  (5)
+    name fig
+    name ax
+    name nodes
+    name fig
+    name ax
+    name fig
+    name ax
+scripts/archived/gen_policy_diagram.py  [124 lines]
+    name OUT
+    name BG
+    name PURPLE
+    name GREEN
+    name DIM
+    name TXT
+    name BAR_W
+    name BAR_B
+    name BOARD_COLORS
+    name WHITE_MOVES
+    name BLACK_MOVES
+    def board_to_img  (14)
+    def draw_row  (27)
+    name fig
+    name axes
+    name start
+    name after_e4
+    name line_y
+scripts/archived/lc0_feature_timing.py  [69 lines]
+    name N
+    name MIN_PLY
+    name positions
+    def board_to_lc0_features  (17)
+    name t0
+    name elapsed
+scripts/archived/multithread_test.py  [224 lines]
+    name NUM_WORKERS
+    name BATCH_TARGET
+    name ENC_DIM
+    name WORKER_THINK_ITER
+    name GPU_SIM_RUNTIME
+    name RUN_SECONDS
+    name QUEUE_POLL_SLEEP
+    name encoding_queue
+    name cache
+    name cache_lock
+    name pred_events
+    name pred_events_lock
+    name compute_intervals
+    name compute_intervals_lock
+    name batches_processed
+    name batches_processed_lock
+    name total_consumed
+    name total_consumed_lock
+    def make_static_matrices  (5)
+    def worker_loop  (33)
+    def process_one_batch_nonblocking  (49)
+    def batcher_loop  (9)
+    def run_long  (54)
+scripts/archived/pyfastchess_testing.py  [947 lines]
+    def check_equal  (5)
+    name b
+    name start_fen
+    name n0
+    name fen_after
+    name fen_back
+    name custom_fen
+    name b2
+    name moves
+    name mid_fen
+    name fen_path
+    name fen_list
+    name K_RANDOM_PER_BOARD
+    name SEED
+    def time_block  (6)
+    def init_python_chess  (4)
+    def init_pyfastchess  (4)
+    name t_py_chess
+    name boards_py
+    name t_pfc
+    name boards_pfc
+    def fen_roundtrip_python_chess  (3)
+    def fen_roundtrip_pyfastchess  (2)
+    name t_py_chess_fen
+    name fens_py
+    name t_pfc_fen
+    name fens_pfc
+    def legal_moves_python_chess  (9)
+    def legal_moves_pyfastchess  (6)
+    name t_py_chess_legal
+    name counts_py
+    name t_pfc_legal
+    name counts_pfc
+    def rand_push_unmake_python_chess  (12)
+    def rand_push_unmake_pyfastchess  (14)
+    name t_py_chess_mk
+    name _
+    name t_pfc_mk
+    name _
+    name iters
+    name mismatches
+    name b
+    name b
+    name moves
+    name ok
+    def assert_eq  (3)
+    name b
+    name start_fen_full
+    name start_fen_nc
+    name first
+    name ok
+    name after_push
+    name ok
+    name after_unmake
+    name seq
+    name hist
+    name b2
+    name b2_copyctor
+    name b2_clone
+    name b2_shallow
+    name b2_deep
+    name orig_fen
+    name mvs
+    name check_fen
+    name bc
+    name b3
+    name orig
+    name path
+    def winner_side  (6)
+    def rollout  (27)
+    name b
+    name x
+    name PIECE_TO_PLANE
+    def truth_planes_from_python_chess  (43)
+    def random_legal_position  (10)
+    def verify_planes_once  (34)
+    def verify_planes_many  (12)
+    name LOOKUP_RANKS
+    name LOOKUP_FILES
+    def get_rank_file  (3)
+    def get_board_state  (13)
+    def get_planes  (2)
+    def time_block  (12)
+    def bench_get_board_state  (7)
+    def bench_get_planes  (6)
+    name n
+    name t_state
+    name sum_state
+    name t_planes
+    name sum_planes
+    name b
+    name b
+    name arrays
+    name big_stack
+    name C
+    name F
+    name N
+    def random_legal  (20)
+    name random_legal_fastboards
+    name random_legal_fens
+    name random_legal_chessboards
+    def time_block  (12)
+    def bench_get_board_state  (7)
+    def bench_get_planes  (6)
+    name t_state
+    name sum_state
+    name t_planes
+    name sum_planes
+    name b
+    name _PROMO_COLLAPSED
+    def move_to_labels_collapsed  (19)
+    def get_legal_labels_collapsed  (15)
+    name b
+    name b
+    name b
+    def random_play_until  (30)
+    def is_castling  (3)
+    def is_en_passant  (2)
+    def is_promotion  (3)
+    def find_castling  (2)
+    def find_en_passant  (3)
+    def find_promotion  (3)
+    def main  (26)
+    name res
+    name _PROMO
+    def gold_labels  (6)
+    def compare_move  (6)
+    def compare_all_legal  (16)
+    def run_edge_case_suite  (39)
+    def run_edge_case_suite.run_bucket  (28)
+    name res
+    name b
+    name startpos
+    name b2
+    def random_init  (21)
+    name rb
+    name random_fen
+    name rb10
+    name rb_clone
+    name X
+scripts/archived/search_utils.py  [164 lines]
+    name MAX_PLY
+    name CHECK_RATE
+    name VALUE_INFINITE
+    name VALUE_NONE
+    name VALUE_MATE
+    name VALUE_MATE_IN_PLY
+    name VALUE_MATED_IN_PLY
+    name bound_flag
+    def lsb  (2)
+    def poplsb  (3)
+    def mate_in  (2)
+    def mated_in  (2)
+    class Limits  (3)
+    def Limits.__init__  (2)
+    class TranspositionTable  (126)
+    def TranspositionTable.__init__  (5)
+    def TranspositionTable.tt_index  (2)
+    def TranspositionTable.probe_entry  (20)
+    def TranspositionTable.store_entry  (55)
+    def TranspositionTable.replace_if_better  (13)
+    def TranspositionTable.score_to_TT  (9)
+    def TranspositionTable.score_from_TT  (6)
+    def TranspositionTable.clear  (3)
+scripts/archived/test_kremap.py  [258 lines]
+    name SENTINEL
+    def build_kremap  (11)
+    name POSITIONS
+    def run_test_1  (38)
+    def run_test_5  (34)
+    def run_test_6  (63)
+    def run_bonus_ep_test  (33)
+    name mask
+    name kremap
+    name results
+    name n_fail
+scripts/archived/test_kremap_cpp.py  [92 lines]
+    name SENTINEL
+    name mask
+    name kremap
+    name counter
+    name POSITIONS
+    name all_ok
+    name b
+    name moves
+    name idxs
+scripts/archived/test_lc0_xc0_maps.py  [111 lines]
+    def get_indices  (7)
+    def test_startpos_row_sum  (18)
+    def test_queen_promo  (25)
+    def test_knight_promo_lc0_key  (13)
+    def test_batch_mixed  (19)
+scripts/archived/validate_lc0_features.py  [114 lines]
+    name N
+    name MIN_PLY
+    name MAX_PLY
+    name failures
+    name TIMED
+    name boards_ch
+    name boards_lb
+    name boards_bf
+    name rng
+    name t0
+    name t_py
+    name t0
+    name t_cpp
+scripts/archived/validate_lc0_trt.py  [142 lines]
+    name PRE_OPENED_PKL
+    name TRT_CACHE
+    name ONNX_PATH
+    name MODEL_NAME
+    name N_POSITIONS
+    name EXTRA_MOVES
+    name sess
+    name PATHS
+    name sample
+    name positions
+    name feats
+    name wdl_raw
+    name pol_logits
+    name wdl_ort
+    name lc0_rows_all
+    name lc0_wdls
+    name corrs
+    name top1_agrees
+    name kl_divs
+    name n
+scripts/bench/adam_snr_check.py  [147 lines]
+    def param_group  (27)
+    def main  (92)
+scripts/bench/analyze_pt_weights.py  [120 lines]
+    name RUN_DIR
+    name DEFAULT_MODEL
+    name DEFAULT_OPT
+    def param_group  (27)
+    def main  (69)
+scripts/bench/model_variant_speed_test_pt.py  [481 lines]
+    name ATTACK_WIDTH
+    name N_WARMUP
+    name N_ITERS
+    name SEED
+    name TRT_CACHE
+    name CSV_RESULTS
+    name DEFAULT_BATCH_SIZES
+    name MODEL_NAMES
+    name CONV_MODELS
+    name EXPECTED_PARAMS
+    def parse_args  (13)
+    def random_rows  (12)
+    def load_results_csv  (15)
+    def save_results_csv  (11)
+    def rewrite_results_csv  (12)
+    def cleanup_stale_artifacts  (40)
+    def display_cached_result  (13)
+    def make_pt_eager_infer  (9)
+    def make_pt_eager_infer.infer  (4)
+    name POLICY_1858
+    name OUTPUT_NAMES
+    name OUTPUT_WIDTHS
+    def verify_outputs  (24)
+    def compare_pt_vs_export  (13)
+    def export_to_onnx  (24)
+    def make_trt_infer  (50)
+    def make_trt_infer.infer  (2)
+    def speed_test  (20)
+    def print_summary_table  (27)
+    def print_summary_table.sort_key  (3)
+    def main  (95)
+    def main.run_or_cached  (7)
+scripts/bench/speedtest/README.md  [55 lines]
+scripts/bench/speedtest/__init__.py  [0 lines]
+scripts/bench/speedtest/bench.py  [601 lines]
+    name POLICY_DIM
+    name U64
+    name COL_STRIDE
+    def hash_mix  (7)
+    def hash_floats  (5)
+    name POOL_SIZE
+    name POOL_MASK
+    def build_pool  (13)
+    name POOL_POLICY
+    name POOL_WDL
+    def stub_infer  (4)
+    def make_pt_infer  (19)
+    def make_pt_infer.fwd  (6)
+    def build_real_infer  (18)
+    def build_real_infer.infer_fn  (2)
+    def bench_config  (6)
+    def search  (35)
+    def run_position  (30)
+    def collect_equiv_row  (25)
+    def run_loop_bench  (91)
+    def print_loop_summary  (8)
+    def run_loop_bench_sweeps  (49)
+    def ply_bucket  (5)
+    def summarize  (27)
+    def summarize.agg  (16)
+    def rebuild_agg  (13)
+    def mean_sd  (9)
+    def sweep_stats  (11)
+    def run_bench  (71)
+    def print_summary  (25)
+    def main  (43)
+scripts/bench/speedtest/compare.py  [132 lines]
+    name METRICS
+    def load_result  (4)
+    def metrics_block  (11)
+    def pct  (2)
+    def significance  (16)
+    def compare  (27)
+    def print_table  (29)
+    def main  (11)
+scripts/bench/speedtest/fixtures.py  [121 lines]
+    def latest_run_tag  (9)
+    def sample_generator_fixtures  (14)
+    def sample_gamelog_fixtures  (32)
+    def build_fixture_set  (12)
+    def save_fixture_set  (2)
+    def load_fixture_set  (2)
+    def main  (18)
+scripts/bench/speedtest/paths.py  [52 lines]
+    name CHESSBOT_DATA_DIR
+    name SPEED_TESTING_DIR
+    name FIXTURES_DIR
+    name RUNS_DIR
+    name CHESSBOT_REPO
+    name PYFASTCHESS_REPO
+    def git_stamp  (10)
+    def git_stamp.run  (5)
+    def repo_stamps  (5)
+    def new_run_dir  (5)
+    def save_json  (5)
+    def load_json  (3)
+scripts/data/build_opening_book.py  [86 lines]
+    name UHO_PGN
+    name PRE_OPENED_PKL
+    name OUT_PATH
+    name N_UHO
+    name N_PRE
+    name SEED
+    def uci_path_to_pgn  (13)
+    def sample_uho  (27)
+    def main  (20)
+scripts/data/build_pretrain_shards_v2.py  [1217 lines]
+    name TD
+    name OUT_DIR
+    name LC0_DIR
+    name XC0_SOURCES
+    name LC0_SOURCES
+    name N_WORKERS
+    name BUNDLE_SIZE
+    name BLOCK_SIZE
+    name BUFFER_CAP
+    name SHARD_SIZE
+    name N_WRITERS
+    name REPORT_S
+    name TEACHER_TIMEOUT_S
+    name BLUNDER_TSL
+    name MATE_CLIP_CP
+    name WDL_DECIDED
+    name SF_CHECK_S
+    name SF_MAX_PENDING_GAMES
+    name WORKER_STATS_S
+    name TEACHER_MODEL
+    name TEACHER_BATCH
+    name TEACHER_TRT_CACHE
+    name DEVIATION_CUTS
+    name ACCEPT_TSL_GOOD
+    name ACCEPT_KL_FLOOR
+    name ACCEPT_FLOOR
+    name ACCEPT_DRAW_P
+    name ACCEPT_ONE_LEGAL_P
+    name ACCEPT_MATE_FLOOR
+    name LC0_TARGET_ACCEPT
+    name KL_WARMUP
+    name KL_Q
+    name KL_Q_LR
+    name LC0_RATE_EMA
+    name FREQ_BITS
+    name FREQ_MASK
+    name FREQ_MAX_PLY
+    name FREQ_BOUNDS
+    name FREQ_WEIGHTS
+    name GAME_TSL_P98
+    name GAME_CPL_P98
+    name LC0_V6
+    name LC0_V7
+    name LC0_PROVEN
+    name CASTLE_SWAP
+    name CASTLE_SLOTS
+    name STARTPOS
+    name TEACHER_SOURCE
+    def wdl_from_qd  (2)
+    def kl  (5)
+    def mate_from_plies  (4)
+    def clamp_md  (2)
+    def mate_after  (3)
+    def hard_wdl  (2)
+    def opening_key  (6)
+    def lc0_tag  (2)
+    def lc0_items  (15)
+    def game_filtered  (7)
+    def xc0_items  (13)
+    def sampled  (12)
+    class RunAnalysis  (38)
+    def RunAnalysis.__init__  (28)
+    def RunAnalysis.rows  (6)
+    def tagged  (4)
+    def round_robin  (17)
+    class SFChecker  (53)
+    def SFChecker.__init__  (7)
+    def SFChecker.run  (39)
+    class Worker  (367)
+    def Worker.__init__  (14)
+    def Worker.emit  (8)
+    def Worker.worker_stats  (9)
+    def Worker.send_block  (24)
+    def Worker.send_stats  (3)
+    def Worker.hold_game  (12)
+    def Worker.collect_sf  (19)
+    def Worker.send_teacher  (5)
+    def Worker.run  (26)
+    def Worker.lc0_game  (75)
+    def Worker.xc0_game  (156)
+    def worker_main  (14)
+    def teacher_cache  (13)
+    def teacher_main  (31)
+    class Teacher  (36)
+    def Teacher.__init__  (11)
+    def Teacher.drain  (15)
+    def Teacher.stop  (5)
+    class Acceptor  (82)
+    def Acceptor.__init__  (10)
+    def Acceptor.bump  (4)
+    def Acceptor.update_p80  (18)
+    def Acceptor.accept  (46)
+    class ShuffleBuffer  (44)
+    def ShuffleBuffer.__init__  (7)
+    def ShuffleBuffer.__len__  (2)
+    def ShuffleBuffer.add  (15)
+    def ShuffleBuffer.draw  (16)
+    def writer_main  (10)
+    def fmt_t  (3)
+    def main  (236)
+    def main.count_games  (6)
+    def main.dispatcher  (8)
+    def main.emit_shard  (2)
+    def main.report  (59)
+scripts/data/build_quota_opening_book.py  [463 lines]
+    name SF_LOC
+    name UPTO2_PATH
+    name OUT_PATH
+    name TOTAL_PATHS
+    name N_WORKERS
+    name MULTIPV
+    name SF_DEPTH
+    name MAX_CPL
+    name TEMP_CP
+    name CHILD_CAP
+    name UNIF_MIX
+    name POL_EXP
+    name MAX_ENDING_CP
+    name DEPTH_CHOICES
+    name DEPTH_WEIGHTS
+    name FIRST_MOVE_WEIGHTS
+    name REPLY_WEIGHTS
+    def load_paths  (3)
+    def save_paths  (4)
+    def normalize_weights  (3)
+    def board_from_path  (5)
+    def is_legal_path  (8)
+    def get_available_prefixes  (6)
+    def add_manual_legal_prefixes  (11)
+    def make_prefix_quotas  (39)
+    def sample_depth  (2)
+    def stockfish_top_moves  (16)
+    def filter_candidates  (5)
+    def make_candidate_weights  (18)
+    def apply_child_cap  (13)
+    def sample_weighted  (8)
+    def grow_path  (32)
+    def generate_prefix_paths  (32)
+    def build_book  (52)
+    def audit_book  (37)
+    def main  (8)
+scripts/data/check_pretrain_shards.py  [105 lines]
+    def check_shard  (36)
+    def main  (37)
+scripts/data/distill_opening_book.py  [257 lines]
+    name PRE_OPENED_PKL
+    name TRT_CACHE
+    name ONNX_PATH
+    name MODEL_NAME
+    name BATCH_SIZE
+    name OUT_PKL
+    name sess
+    name PATHS
+    name pos_features
+    name pos_lc0_idxs
+    name pos_xc0_idxs
+    def record_position  (9)
+    name sf_list
+    name features_arr
+    name N
+    name n_batches
+    name all_wdl
+    name all_logits
+    name all_wdl
+    name all_xc0
+    name book
+    name OVERWRITE_LINES
+    name sess_791
+    def show_policy  (20)
+    name MODELS_7
+    name POSITIONS_7
+    name sessions_7
+    def top5_priors  (19)
+scripts/data/eval_migrated_data.py  [120 lines]
+    name BATCH
+    def load_shards  (11)
+    def sparse_to_dense  (6)
+    def main  (68)
+scripts/data/fix_lc0_shards.py  [198 lines]
+    name LC0_DIR
+    name LC0_BATCH1_DIR
+    name POLICY_DIM
+    def merge_batch1  (24)
+    def sparse_to_dense  (6)
+    def cdf_legal_masks  (13)
+    def filter_policy  (17)
+    def process_shard  (31)
+    def main  (57)
+scripts/data/get_position_frequencies.py  [244 lines]
+    name SP_DIR
+    name REPORT_INTERVAL
+    def load_game  (10)
+    def process_game  (18)
+    def worker_fn  (35)
+    def collect_jobs  (17)
+    def split_chunks  (7)
+    def main  (107)
+scripts/data/migrate_game_logs_mp.py  [770 lines]
+    name LC0_SHARD_DIR
+    name LC0_BATCH_SIZE
+    name CPL_LC0_THRESHOLD
+    name SENTINEL
+    def stable_softmax  (4)
+    def align_sf  (16)
+    def kl_divergence  (11)
+    def build_policy_sparse  (24)
+    def build_raw_visits_sparse  (11)
+    def load_game_index  (15)
+    def load_sf_index  (21)
+    def write_index_row  (18)
+    class Lc0Thread  (85)
+    def Lc0Thread.__init__  (14)
+    def Lc0Thread.run  (26)
+    def Lc0Thread.fire  (31)
+    def Lc0Thread.flush  (7)
+    def worker  (146)
+    def worker.push_stats  (11)
+    def migrate_game_worker  (137)
+    def count_games  (6)
+    def main  (208)
+    def main.bridge  (7)
+    def main.reporter  (80)
+scripts/data/scan_game_filters_mp.py  [224 lines]
+    name OUT_DIR_DEFAULT
+    name COLLAR_CP
+    name COLLAR_N
+    name COLLAR_REV
+    name RUN_TAGS
+    def collar_is_noisy  (27)
+    def load_results  (17)
+    def load_df  (16)
+    def scan_one  (29)
+    def worker  (7)
+    def main  (65)
+    def main.launch  (4)
+    def main.report  (14)
+    def load_df_exists  (4)
+scripts/data/validate_prod_on_sources.py  [219 lines]
+    name TD
+    name BATCH
+    name RUN_TAGS
+    def policy_to_dense  (17)
+    def sample_names  (3)
+    def shard_source  (13)
+    def plies_from_game  (14)
+    def pergame_source  (5)
+    def run_tag_dir  (6)
+    def lc0pkl_source  (12)
+    def evaluate  (38)
+    def main  (51)
+scripts/run_selfplay.py  [23 lines]
+    name ap
+    name args
+scripts/run_validation_only.py  [188 lines]
+    name PRINT_EVERY
+    name RESCORE_DRAIN_S
+    def append_index_row  (9)
+    def tally  (9)
+    def tick_rescorer  (5)
+    def rescore_outstanding  (2)
+    def main  (110)
+    name ap
+    name a
+scripts/tools/adaptive_ladder.py  [884 lines]
+    name CC_PATH
+    name SF_PATH
+    name LC0_PATH
+    name OPENING_BOOK
+    name OUT_DIR
+    name RUNS_DIR
+    name ALL_GAMES_PATH
+    name PAIRINGS_PATH
+    name STATE_PATH
+    name RATINGS_PATH
+    name RATINGS_CANDIDATES_PATH
+    name RATINGS_LADDERED_PATH
+    name ORDO_PATH
+    name ORDO_ANCHOR
+    name ORDO_ANCHOR_RATING
+    name OPENING_FORMAT
+    name LC0_BACKEND
+    name LC0_BACKEND_OPTIONS
+    name LC0_WEIGHTS
+    name LC0_MINIBATCH_SIZE
+    name LC0_MAX_PREFETCH
+    name LC0_CPUCT
+    name LC0_CPUCT_FACTOR
+    name LC0_CPUCT_BASE
+    name LC0_FPU_VALUE
+    name LC0_POLICY_TEMPERATURE
+    name LC0_SMART_PRUNING_FACTOR
+    name LC0_SMART_PRUNING_MIN_BATCHES
+    name STC
+    name MTC
+    name LTC
+    name VLTC
+    name VVLTC
+    name TIMEMARGIN
+    name TC_NAMES
+    name OPPONENT_DEFAULT_TC
+    name A
+    name B
+    name GAMES_PER_PAIRING
+    name CONCURRENCY
+    name MAX_MATCHES
+    name USE_TB_ADJUDICATION
+    name SYZYGY_PATH
+    name SYZYGY_PIECES
+    name SF_THREADS
+    name SF_HASH
+    name MOVE_OVERHEAD_MS
+    name CANDIDATES1
+    name LADDER_RANKS
+    name START_RANK_NAME
+    name START_RANK
+    name MIN_RANK
+    name MAX_RANK
+    name TERM_LABELS
+    def parse_candidate_config  (19)
+    def get_candidate_tc  (3)
+    def get_opponent_tc  (17)
+    def main  (13)
+    def run_ordo  (16)
+    def split_ratings  (30)
+    def split_ratings.write_filtered  (8)
+    def make_dirs  (3)
+    def load_state  (11)
+    def save_state  (3)
+    def run_candidate  (60)
+    def choose_next_rank  (4)
+    def is_skipped  (2)
+    def add_needed_ranks  (14)
+    def add_needed_rank  (8)
+    def clamp_rank  (2)
+    def run_pairing  (67)
+    def get_concurrency  (2)
+    def build_command  (32)
+    def build_engine  (35)
+    def empty_stats  (6)
+    def parse_pgn_move_stats  (48)
+    def parse_pgn_move_stats.avg  (2)
+    def compact_num  (8)
+    def fmt_stats  (9)
+    def shorten_term  (2)
+    def print_result  (21)
+    def print_candidate_summary  (79)
+    def print_candidate_summary.avg  (2)
+    def count_pgn_games  (2)
+    def parse_termination  (27)
+    def parse_game_length  (5)
+    def analyze_pgn_games  (80)
+    def analyze_pgn_games.avg  (2)
+    def analyze_pgn_games.agg_stats  (8)
+    def split_pgn_games  (18)
+    def parse_tags  (15)
+    def append_pairing_record  (3)
+    def append_all_games  (10)
+    def make_pairing_id  (2)
+    def write_command  (3)
+    def quote_arg  (4)
+    def now_text  (2)
+scripts/tools/convert_analyze_to_parquet.py  [181 lines]
+    name BASE
+    name ANALYZE_PKL
+    name META_PKL
+    name FRAMES
+    name REQUIRED
+    def shrink  (10)
+    def col_same  (27)
+    def is_null  (2)
+    def same  (8)
+    def convert  (77)
+    def convert.bail  (5)
+    def main  (11)
+scripts/tools/convert_ckpt_mha_to_sdpa.py  [192 lines]
+    name PT_ADAM_BETA2
+    name PT_WEIGHT_DECAY
+    name TOL
+    def make_adam  (11)
+    def attn_prefixes  (3)
+    def remap_model_sd  (21)
+    def slice_moment  (6)
+    def clone_moment  (3)
+    def remap_optimizer  (25)
+    def random_xc0h  (9)
+    def main  (65)
+scripts/tools/drain_buffer.py  [74 lines]
+    def stamp  (2)
+    def main  (45)
+scripts/tools/eval_pretrain_ladder.py  [496 lines]
+    name REPO_ROOT
+    name SRC_DIR
+    name RUN_TAG
+    name ELO_TEST_DIR
+    name PRETRAIN_DIR
+    name RESULTS_CSV
+    name RESULTS_JSONL
+    name ARCHIVE_ROOT
+    name CONFIG_YAML
+    name VALIDATION_YAML
+    name PLAYER_PT
+    name TRT_CACHE_DIR
+    name HISTORY_JSONL
+    class LadderRung  (10)
+    def LadderRung.ckpt_path  (3)
+    name LADDER_RUNGS
+    name CORE_CSV_FIELDS
+    def sf_index_for_depth  (6)
+    def next_sf_index  (10)
+    def load_completed_rows  (5)
+    def write_player_checkpoint_from_rung  (26)
+    def clean_trt_cache  (10)
+    def _set_yaml_scalar  (8)
+    def update_validation_depth  (17)
+    def read_last_validation_history  (13)
+    def record_result  (27)
+    def _move_dir_contents  (15)
+    def archive_rung_outputs  (26)
+    def select_rungs  (12)
+    def verify_environment  (17)
+    def parse_args  (22)
+    def main  (154)
+scripts/tools/recalibrate_validation_history_elos.py  [467 lines]
+    name TARGET_TAGS
+    name HISTORY_FILENAME
+    name DEFAULT_SELFPLAY_DIR
+    def load_sf_depth_table  (29)
+    def find_validation_histories  (8)
+    def parse_jsonl  (13)
+    def is_fixed_depth_sf_record  (10)
+    def estimate_model_elo  (8)
+    def recompute_record  (37)
+    def backup_file  (6)
+    def write_jsonl_atomic  (28)
+    def process_file  (50)
+    def run_tests  (104)
+    def run_tests.check  (8)
+    def main  (103)
+scripts/tools/recompute_equiv.py  [120 lines]
+    name FRAMES
+    name MISSED_MATE_CAP
+    def original_best_cp  (8)
+    def recompute  (23)
+    def process  (32)
+    def main  (26)
+scripts/tools/seed_opening_counts.py  [122 lines]
+    name SKIP_SCENARIOS
+    def load_log  (6)
+    def seed  (35)
+    def main  (35)
+scripts/tools/threshold_sweep.py  [179 lines]
+    def say  (3)
+    def main  (139)
+    name parser
+    name args
+scripts/train/pretrain_v2.py  [1467 lines]
+    name DEFAULT_SHARD_DIR
+    name CONFIG_TEMPLATE
+    name LINEAGE_MODELS
+    name DEFAULT_MODEL
+    name TEST_MODEL
+    name NPOL
+    name PMAX
+    name CHUNK
+    name BATCH
+    name GRAD_ACCUM
+    name USE_MUON
+    name MUON_NS_STEPS
+    name MUON_LR_MULT
+    name MUON_WARMUP
+    name EVAL_BATCH
+    name TRAIN_POOL
+    name VAL_POOL
+    name VAL_BURN
+    name POOL_MIN_FRAC
+    name READY_CHUNKS
+    name N_TRAIN_GATHERERS
+    name N_VAL_GATHERERS
+    name VAL_FRACTION
+    name SPLIT_SEED
+    name PROTECTED_LINEAGES
+    name LR_MAX
+    name LR_LEVELS
+    name DECAY_LEVEL_START
+    name L0_END
+    name L1_END
+    name DECAY_START
+    name DECAY_MIN_SAMPLES
+    name DECAY_BEST_STOP_SAMPLES
+    name DECAY_PATIENCE
+    name SNAPSHOT_EVERY
+    name MAX_AMP_SCALE
+    name ADAM_BETA2
+    name WEIGHT_DECAY
+    name WD_MIN
+    name WD_MAX
+    name WD_ACT_LO
+    name WD_ACT_RELAX
+    name WD_ACT_HI
+    name WD_GN_HI
+    name WD_UP
+    name WD_DOWN
+    name WD_RELAX
+    name WD_COOLDOWN_STABLE
+    name WD_RELAX_COOLDOWN_STABLE
+    name VAL_SMA_STABLE
+    name VAL_SAMPLES_STABLE
+    name DECAY_CHECKIN
+    name WD_SMA_DECAY
+    name WD_COOLDOWN_DECAY
+    name WD_RELAX_COOLDOWN_DECAY
+    name VAL_SMA_DECAY
+    name VAL_SAMPLES_DECAY
+    name DROPOUT_L2_STEP
+    name DROPOUT
+    name SWA_ARMS
+    name CSV_SWA_ARMS
+    name VAL_BURN
+    name POLICY_W
+    name VALUE_W
+    name MCH_W
+    name MASK_LOGIT
+    name MCH_Q_FULL
+    name MCH_W_FLOOR
+    name MCH_W_POW
+    name MCH_MATE_W
+    name HN_Q
+    name HN_MCH
+    name QUIET_Q
+    name GATE_GROUPS
+    name GATE_LO
+    name GATE_HI
+    name CLIP_NORM
+    name CLIP_CALM_STEPS
+    name CLIP_CALM_MAX
+    name CLIP_REARM_CLIPS
+    name PROFILES
+    name SWA_METRIC_KEYS
+    name PROBE_KEYS
+    def build_swa_sweep_cols  (10)
+    name SWA_SWEEP_COLS
+    name EVAL_COLS
+    name PRETRAIN_COLS
+    name STOP
+    def shard_to_block  (15)
+    def block_to_shard  (7)
+    class ShardStream  (15)
+    def ShardStream.__init__  (5)
+    def ShardStream.next  (6)
+    class Pool  (49)
+    def Pool.__init__  (11)
+    def Pool.add  (12)
+    def Pool.take  (19)
+    def gatherer  (9)
+    def prep_chunk  (14)
+    def stager  (12)
+    def to_gpu  (12)
+    def sample_losses  (8)
+    def set_dropout  (4)
+    def make_opt  (7)
+    def make_muon_opts  (13)
+    def extract_adam_subset  (38)
+    def muon_lr_now  (7)
+    def update_clip  (15)
+    def wsd_level  (10)
+    def total_kl  (2)
+    def expected_dropout  (6)
+    def phase_params  (21)
+    def lr_now  (4)
+    def train_chunk  (59)
+    class Probe  (67)
+    def Probe.__init__  (16)
+    def Probe.hook  (2)
+    def Probe.gate  (14)
+    def Probe.gate.fn  (12)
+    def Probe.act  (5)
+    def Probe.act.fn  (3)
+    def Probe.read  (20)
+    def evaluate  (67)
+    def evaluate.mean_or_nan  (2)
+    def append_csv  (17)
+    def save_ckpt  (10)
+    def save_state_json  (5)
+    def finite_mean  (5)
+    def update_wd  (52)
+    def fmt_time  (3)
+    def count_shards  (2)
+    def make_lineage  (18)
+    def save_lineage_models  (11)
+    def seed_selfplay_buffers  (49)
+    def seed_selfplay_buffers.draw  (6)
+    def main  (568)
+scripts/train/pretrain_v2_wsd_swa_experiment.py  [1451 lines]
+    name DEFAULT_SHARD_DIR
+    name CONFIG_TEMPLATE
+    name LINEAGE_MODELS
+    name DEFAULT_MODEL
+    name TEST_MODEL
+    name NPOL
+    name PMAX
+    name CHUNK
+    name BATCH
+    name EVAL_BATCH
+    name TRAIN_POOL
+    name VAL_POOL
+    name VAL_BURN
+    name POOL_MIN_FRAC
+    name READY_CHUNKS
+    name N_TRAIN_GATHERERS
+    name N_VAL_GATHERERS
+    name VAL_FRACTION
+    name SPLIT_SEED
+    name PROTECTED_LINEAGES
+    name LR_MAX
+    name LR_LEVELS
+    name DECAY_LEVEL_START
+    name L0_END
+    name L1_END
+    name DECAY_START
+    name DECAY_MIN_SAMPLES
+    name DECAY_BEST_STOP_SAMPLES
+    name DECAY_PATIENCE
+    name SNAPSHOT_EVERY
+    name MAX_AMP_SCALE
+    name ADAM_BETA2
+    name WEIGHT_DECAY
+    name WD_MIN
+    name WD_MAX
+    name WD_ACT_LO
+    name WD_ACT_RELAX
+    name WD_ACT_HI
+    name WD_GN_HI
+    name WD_UP
+    name WD_DOWN
+    name WD_RELAX
+    name WD_COOLDOWN_STABLE
+    name WD_RELAX_COOLDOWN_STABLE
+    name VAL_SMA_STABLE
+    name VAL_SAMPLES_STABLE
+    name DECAY_CHECKIN
+    name WD_SMA_DECAY
+    name WD_COOLDOWN_DECAY
+    name WD_RELAX_COOLDOWN_DECAY
+    name VAL_SMA_DECAY
+    name VAL_SAMPLES_DECAY
+    name DROPOUT_L2_STEP
+    name DROPOUT
+    name SWA_ARMS
+    name CSV_SWA_ARMS
+    name VAL_BURN
+    name POLICY_W
+    name VALUE_W
+    name MCH_W
+    name MASK_LOGIT
+    name MCH_Q_FULL
+    name MCH_W_FLOOR
+    name MCH_W_POW
+    name MCH_MATE_W
+    name HN_Q
+    name HN_MCH
+    name QUIET_Q
+    name GATE_GROUPS
+    name GATE_LO
+    name GATE_HI
+    name CLIP_NORM
+    name CLIP_CALM_STEPS
+    name CLIP_CALM_MAX
+    name CLIP_REARM_CLIPS
+    name PROFILES
+    name SWA_METRIC_KEYS
+    name PROBE_KEYS
+    def build_swa_sweep_cols  (10)
+    name SWA_SWEEP_COLS
+    name EVAL_COLS
+    name PRETRAIN_COLS
+    name STOP
+    def shard_to_block  (15)
+    def block_to_shard  (7)
+    class ShardStream  (15)
+    def ShardStream.__init__  (5)
+    def ShardStream.next  (6)
+    class Pool  (49)
+    def Pool.__init__  (11)
+    def Pool.add  (12)
+    def Pool.take  (19)
+    def gatherer  (9)
+    def prep_chunk  (14)
+    def stager  (12)
+    def to_gpu  (12)
+    def sample_losses  (8)
+    def set_dropout  (4)
+    def make_opt  (7)
+    def make_muon_opts  (13)
+    def extract_adam_subset  (38)
+    def muon_lr_now  (7)
+    def update_clip  (15)
+    def wsd_level  (10)
+    def total_kl  (2)
+    def expected_dropout  (6)
+    def phase_params  (21)
+    def lr_now  (4)
+    def train_chunk  (59)
+    class Probe  (67)
+    def Probe.__init__  (16)
+    def Probe.hook  (2)
+    def Probe.gate  (14)
+    def Probe.gate.fn  (12)
+    def Probe.act  (5)
+    def Probe.act.fn  (3)
+    def Probe.read  (20)
+    def evaluate  (67)
+    def evaluate.mean_or_nan  (2)
+    def append_csv  (17)
+    def save_ckpt  (10)
+    def save_state_json  (5)
+    def finite_mean  (5)
+    def update_wd  (52)
+    def fmt_time  (3)
+    def count_shards  (2)
+    def make_lineage  (18)
+    def save_lineage_models  (11)
+    def seed_selfplay_buffers  (49)
+    def seed_selfplay_buffers.draw  (6)
+    def main  (558)
+src/chessbot/__init__.py  [51 lines]
+    name lc0_loc
+    name lc0_dir
+    name torch_spec
+    name torch_lib
+    name SF_LOC
+    name LC0_LOC
+    name LC0_WEIGHTS
+    name ENDGAME_LOC
+    name SP_DIR
+    name PX_DIR
+    name MODEL_DIR
+    name CUTECHESS_CLI_LOC
+    name EFFORT_SCALE_TABLE
+    name CTRL_MODEL
+    name WHITE_WINNING_WHITE_MOVE
+    name WHITE_WINNING_BLACK_MOVE
+    name BLACK_WINNING_WHITE_MOVE
+    name BLACK_WINNING_BLACK_MOVE
+    name WHITE_WINS_IN_3_WHITE_MOVE
+    name WHITE_WINS_IN_4_BLACK_MOVE
+    name BLACK_WINS_IN_2_WHITE_MOVE
+    name BLACK_WINS_IN_3_BLACK_MOVE
+    name WHITE_HAS_LOST
+    name BLACK_HAS_LOST
+    name START_POS_FEN
+    name START_POS_KEY
+src/chessbot/config.py  [306 lines]
+    name MCH_K
+    name MCH_P
+    class Config  (296)
+    def Config.__getitem__  (2)
+    def Config.__contains__  (2)
+    def Config.get  (2)
+    def Config.from_json  (7)
+    def Config.from_yaml  (7)
+    def Config.from_dict  (8)
+    def Config.update_via  (14)
+    def Config.to_dict  (6)
+    def Config.update  (14)
+    def Config.update_permissive  (10)
+    def Config.copy  (5)
+src/chessbot/console.py  [53 lines]
+    name lock
+    name held
+    name pending
+    name last
+    def out  (6)
+    def header  (7)
+    def report  (7)
+    def hold  (4)
+    def release  (8)
+src/chessbot/ctrl_data.py  [270 lines]
+    name SCHEMA_VERSION
+    name XC0_EQUIV_RULE
+    name EXPERT_RULE
+    name XC0_EQUIV_VISITS
+    name XC0_EQUIV_Q
+    name XC0_EQUIV_WINDOW
+    name CTRL_SHARD_SIZE
+    name PICK_ORDER
+    def xc0_equiv_set  (13)
+    def expert_set  (6)
+    def build_targets  (15)
+    def restricted_infos  (17)
+    def shard_paths  (6)
+    def read_shard_ids  (16)
+    def iter_shard  (8)
+    class Output  (22)
+    def Output.__init__  (9)
+    def Output.write  (8)
+    def feature_meta  (5)
+    def ensure_buffer  (16)
+    def select_kept  (10)
+    def selfplay_record  (77)
+    def sf_ctrl_evals  (4)
+src/chessbot/effort_scale.py  [29 lines]
+    name Q_EDGES
+    name D_EDGES
+    name PLY_EDGES
+    def phase_of  (5)
+    def band_label  (5)
+    def bin_key  (4)
+src/chessbot/engines.py  [197 lines]
+    def parse_int_safe  (5)
+    def parse_float_safe  (10)
+    class Lc0Parser  (57)
+    def Lc0Parser.__init__  (8)
+    def Lc0Parser.parse_info  (45)
+    def apply_lc0_weights  (3)
+    def lc0_analyze  (26)
+    class Lc0Session  (79)
+    def Lc0Session.__init__  (14)
+    def Lc0Session.pid  (3)
+    def Lc0Session.analyze  (43)
+    def Lc0Session.new_game  (4)
+    def Lc0Session.close  (2)
+    def Lc0Session.__enter__  (2)
+    def Lc0Session.__exit__  (2)
+src/chessbot/eval_metrics.py  [413 lines]
+    name EVAL_CSVS
+    name POLICY_W
+    name VALUE_W
+    name MCH_W
+    name HN_Q
+    name HN_MCH
+    name QUIET_Q
+    name SOURCE_COLORS
+    name SOURCE_ORDER
+    def plot_source  (11)
+    def last_total_samples  (17)
+    def _mch_metrics_block  (34)
+    def _mch_metrics_block.mean_or_nan  (2)
+    def _metrics_block  (41)
+    def _combine_slices  (17)
+    def report_validation  (123)
+    def report_validation._round_val  (4)
+    def report_validation.append_row  (11)
+    def report_validation.build_row  (17)
+    def save_validation_plots  (127)
+    def save_validation_plots.grouped  (20)
+src/chessbot/experimentation/DESIGN.md  [99 lines]
+src/chessbot/experimentation/__init__.py  [0 lines]
+src/chessbot/experimentation/collector.py  [970 lines]
+    name FEATURE_VERSION
+    name CONTINUATION_POLICY
+    name COLLECTIONS_DIR
+    name SEARCH_CONFIG
+    name RUN_KEYS
+    name SF_CACHE
+    name POS_FIELDS
+    name WORKER_TELEMETRY_S
+    name STATUS_EVERY
+    name DEFAULTS
+    def next_teacher_depth  (13)
+    def eval_depth  (3)
+    def keep_deepest  (8)
+    def read_eval_log  (10)
+    def load_sf_cache  (5)
+    def sync_sf_cache  (16)
+    class Teacher  (174)
+    def Teacher.__init__  (17)
+    def Teacher.engine_of  (2)
+    def Teacher.backlog  (2)
+    def Teacher.lookup  (3)
+    def Teacher.seed_corpus  (17)
+    def Teacher.request  (16)
+    def Teacher.flush  (6)
+    def Teacher.take_bundle  (9)
+    def Teacher.baseline  (2)
+    def Teacher.move  (2)
+    def Teacher.drain  (16)
+    def Teacher.close  (6)
+    def Teacher.run  (22)
+    def Teacher.search  (10)
+    def Teacher.run_bundle  (12)
+    class Trajectory  (241)
+    def Trajectory.__init__  (43)
+    def Trajectory.root_n  (2)
+    def Trajectory.snapshot_children  (19)
+    def Trajectory.step  (28)
+    def Trajectory.finish_search  (75)
+    def Trajectory.poll  (4)
+    def Trajectory.end_search  (7)
+    def Trajectory.labels_ready  (5)
+    def Trajectory.record  (45)
+    def worker_main  (106)
+    def build_specs  (33)
+    def check_settings  (4)
+    def git_rev  (9)
+    def done_trajectory_ids  (8)
+    def iter_records  (5)
+    def load_records  (3)
+    def summary_of  (6)
+    class Status  (43)
+    def Status.__init__  (10)
+    def Status.add  (8)
+    def Status.line  (22)
+    def load_net  (9)
+    def load_search  (15)
+    def collection_meta  (16)
+    def run_collection  (88)
+    name code
+    name code
+src/chessbot/experimentation/corpus.py  [391 lines]
+    name RUNS_DIR
+    name CORPUS_DIR
+    name ANALYZE_PKL
+    name DF_ALL_PARQUET
+    name INDEX_FILE
+    name CP_MAX
+    name PEGGED_Q
+    name HIGH_QUANTILE
+    name CPL_QUANTILE
+    name MAX_PER_GAME
+    name REFUT_MIN_SIMS
+    name REFUT_MIN_VISITS
+    name REFUT_MIN_FRAC
+    name REFUT_MAX_VS
+    name REFUT_MIN_PICK_VS
+    name REFUT_MAX_GAMES
+    name N_WORKERS
+    name OVERSAMPLE
+    name RANDOM
+    name MIX
+    name MIX_RANDOM_HARD
+    name PLY_COLS
+    name LOG_FIELDS
+    name HEADER_FIELDS
+    def load_plies  (17)
+    def stratum_masks  (14)
+    def ply_keys  (2)
+    def assign_strata  (12)
+    def sample_capped  (5)
+    def load_headers  (15)
+    def load_log_plies  (6)
+    def position_path  (5)
+    def check_position  (10)
+    def refutation_row  (21)
+    def scan_refutations  (11)
+    def find_refutations  (11)
+    def build_record  (15)
+    def build_game  (23)
+    def build_corpus  (82)
+    def log  (2)
+    name ap
+    name args
+    name mix
+    name _
+    name meta
+src/chessbot/experimentation/ctrl_search.yaml  [47 lines]
+src/chessbot/experimentation/export_controller.py  [216 lines]
+    name OPSET
+    name CHECK_EVERY
+    name PARITY_TRAJ
+    name FIXTURE_TRAJ
+    name PARITY_TOL
+    def folded_linear  (7)
+    class InitGraph  (14)
+    def InitGraph.__init__  (6)
+    def InitGraph.forward  (4)
+    class StepGraph  (36)
+    def StepGraph.__init__  (14)
+    def StepGraph.forward  (16)
+    def export  (57)
+    def run_cached  (14)
+    def parity  (36)
+    name ap
+src/chessbot/experimentation/predict_controller.py  [95 lines]
+    name SPLIT_LABELS
+    def main  (61)
+    def save_tables  (6)
+src/chessbot/experimentation/retrain_sim.py  [449 lines]
+    name RUNS_DIR
+    name OUT_ROOT
+    name RUN
+    name LR_HI
+    name VAL_RECORDS
+    name TEST_RECORDS
+    name HOLDOUT_SHARDS
+    name LOAD_THREADS
+    name EVAL_CHUNK
+    name EVAL_EVERY
+    name PATIENCE
+    name MAX_LOWERINGS
+    name LR_MIN_FRAC
+    name WARMUP_STEPS
+    name MIN_EPOCHS
+    name MAX_EPOCHS
+    name BEST_TOL
+    name LIFETIME_TOL
+    name VAL_SETS
+    def load_shards  (3)
+    def file_stamps  (2)
+    def draw  (27)
+    def holdout_tensors  (9)
+    def set_train_mode  (5)
+    def fp16_model  (7)
+    def evaluate  (20)
+    def restore_opt  (20)
+    class Tracker  (22)
+    def Tracker.__init__  (5)
+    def Tracker.update  (13)
+    def batches  (5)
+    def train_arm  (142)
+    def score_state  (6)
+    def main  (82)
+src/chessbot/experimentation/runner.py  [127 lines]
+    name SERVER_WAIT_S
+    name GOOD_CP
+    name GOOD_ESL
+    class SfEval  (11)
+    def mate_sign  (8)
+    def sf_value  (5)
+    def is_equiv  (9)
+    def sf_eval_from_score  (9)
+    def position_boards  (9)
+    def start_server  (32)
+    class Unpickler  (7)
+    def Unpickler.find_class  (4)
+src/chessbot/experimentation/train_controller.py  [1164 lines]
+    name WIDTH
+    name CONTEXT_DIM
+    name CHECKIN_DIM
+    name HEADS
+    name D6
+    name REF_LR
+    name REF_BATCH
+    name PREFETCH
+    name VAL_SIZE
+    name VAL_BATCH
+    name VAL_SAMPLE
+    name POOL_HIGH
+    name POOL_LOW
+    name META_POS_FIELDS
+    name CONTEXT_NAMES
+    name PROGRESS_COLUMNS
+    name MAX_SIMS
+    name LOAD_PROCS
+    name ACTIVE_HEADS
+    name HOLD_SPARE
+    name DEFAULT_COLLECTIONS
+    name SPECS
+    name FIRE_FLOOR
+    name FIRE_THRESHOLDS
+    name TSL_BARS
+    name PCT
+    name INT
+    name ONE
+    name SIGNED
+    name GATE_FLOORS
+    name GATE_MOVE_COLUMNS
+    name GATE_COST_COLUMNS
+    name FIRE_SIMS_COLUMNS
+    name FIRE_QUALITY_COLUMNS
+    class InputScale  (11)
+    def InputScale.__init__  (4)
+    def InputScale.forward  (2)
+    class SwiGLU  (12)
+    def SwiGLU.__init__  (7)
+    def SwiGLU.forward  (3)
+    class TemporalBlock  (12)
+    def TemporalBlock.__init__  (6)
+    def TemporalBlock.forward  (4)
+    class Controller  (45)
+    def Controller.__init__  (22)
+    def Controller.forward  (18)
+    def load_metadata  (13)
+    def validate_record  (36)
+    def checkin_losses  (12)
+    def trajectory_meta  (14)
+    def compact  (31)
+    def collection_name  (2)
+    def load_collection  (6)
+    def read_shard  (4)
+    def bounded_reads  (12)
+    def hold_out  (23)
+    class TrajectoryPool  (85)
+    def TrajectoryPool.__init__  (12)
+    def TrajectoryPool.stream  (11)
+    def TrajectoryPool.loader  (18)
+    def TrajectoryPool.prefetch  (23)
+    def TrajectoryPool.get  (5)
+    def TrajectoryPool.stop  (2)
+    def batcher_main  (18)
+    class BatchStream  (31)
+    def BatchStream.__init__  (11)
+    def BatchStream.get  (7)
+    def BatchStream.stop  (5)
+    def batch_indices  (6)
+    def pad_arrays  (12)
+    def pad_batch  (4)
+    def batches  (22)
+    def batches.fill  (7)
+    def masked_bce  (14)
+    def auc  (9)
+    def bce_np  (3)
+    def at_sims  (5)
+    def move_loss  (3)
+    def mean  (2)
+    def fire_replay  (52)
+    def xc0_reference  (12)
+    def gate_replay  (47)
+    def full_search_reference  (7)
+    def trajectory_rows  (26)
+    def context_columns  (3)
+    def save_predictions  (4)
+    def report  (47)
+    def print_fire_table  (7)
+    def mask_heads  (7)
+    def predict  (13)
+    def evaluate  (40)
+    def pos_rate  (13)
+    def param_groups  (8)
+    class Tee  (13)
+    def Tee.__init__  (2)
+    def Tee.write  (3)
+    def Tee.flush  (3)
+    def log_console  (5)
+    def set_lr  (3)
+    def main  (218)
+src/chessbot/explore.py  [527 lines]
+    def weight_moving_avg  (24)
+    def weighted_mean  (2)
+    name DEPTH_BAND_COLORS
+    def depth_runs  (11)
+    def draw_depth_bands  (13)
+    def sampleable_cols  (16)
+    def usable_split_cols  (12)
+    name SPLIT_ROUNDING
+    def split_report  (18)
+    def plot_cpl_and_bmr  (46)
+    def col_trend  (69)
+    def col_trend.slope_per_row  (3)
+    def print_trend  (10)
+    def trend_check  (17)
+    def report_cpl_and_bmr  (28)
+    def plot_and_report  (3)
+    def plot_validation_with_elo  (86)
+    def plot_all_time_validation  (109)
+src/chessbot/game_utils.py  [790 lines]
+    def opening_lines  (5)
+    name GameSpec
+    name STARTPOS_FEN
+    name USED_FENS_CAP
+    name DEDUP_TYPES
+    def reconcile_game_boards  (57)
+    def reconcile_game_boards.warn  (4)
+    def random_backrow_fen  (5)
+    def shuffled_backrow_fen  (12)
+    def to_fen_rank  (13)
+    def make_rook_for_piece_and_pawn_fen  (11)
+    def random_piece_training_fen  (53)
+    def get_pre_opened_game  (16)
+    def random_init  (24)
+    def random_board_setup  (97)
+    def random_board_setup.draw_piece_type_and_color  (10)
+    def random_board_setup.place_piece  (13)
+    def make_piece_odds_board  (21)
+    def remove_pawn  (29)
+    def make_b_vs_k_fen  (14)
+    def make_piece_training_board  (44)
+    class UhoPgnSampler  (24)
+    def UhoPgnSampler.__init__  (9)
+    def UhoPgnSampler.sample  (13)
+    def short_fen  (2)
+    name SCENARIO_OVERRIDES
+    name VS_SF_STARTS
+    name VS_LEELA_STARTS
+    def scenario_cfg  (11)
+    name EXPERT_GAME_TYPES
+    class GameGenerator  (254)
+    def GameGenerator.__init__  (18)
+    def GameGenerator.game_types  (6)
+    def GameGenerator.generate  (58)
+    def GameGenerator.new_board  (13)
+    def GameGenerator.next_game  (23)
+    def GameGenerator.generate_dedup  (18)
+    def GameGenerator.vs_stockfish_game  (14)
+    def GameGenerator.vs_leela_game  (14)
+    def GameGenerator.draw_game_type  (7)
+    def GameGenerator.remember_fen  (8)
+    def GameGenerator.validation_games  (64)
+    def GameGenerator.validation_games.try_generate_unique  (11)
+src/chessbot/infer_ort_trt.py  [211 lines]
+    name ENC_DTYPE
+    def remove_stale_engines  (8)
+    def enc_dummy  (3)
+    def make_trt_session  (45)
+    def make_ort_trt_infer  (17)
+    def make_ort_trt_infer.infer  (9)
+    def selfplay_trt_paths  (8)
+    def build_trt  (19)
+    name TRT_BUILD_ATTEMPTS
+    name TRT_RETRY_WAIT_S
+    def gpu_mem_used  (16)
+    def prepare_trt  (34)
+    def recompile_selfplay_trt  (28)
+src/chessbot/infer_server.py  [229 lines]
+    name OUT_NAMES
+    name ORT_DTYPES
+    name REQ
+    name REP
+    def _out_names  (3)
+    def load_sessions  (8)
+    def make_slots  (24)
+    def server_main  (116)
+    def server_main.submit  (7)
+    def server_main.done  (7)
+    def server_main.serve  (25)
+    def server_main.start  (11)
+    def server_main.drop  (12)
+    def make_remote_infer  (32)
+    def make_remote_infer.infer  (15)
+src/chessbot/layout.py  [361 lines]
+    name EPOCHS_PER_RUN
+    name ZSTD_LEVEL
+    name _RUN_INDEX_RE
+    name _RUN_ANALYSIS_RE
+    def run_for_epoch  (11)
+    def write_pkl_zst  (12)
+    def read_pkl_zst  (6)
+    def _atomic_copy  (4)
+    class LineageLayout  (285)
+    def LineageLayout.__init__  (2)
+    def LineageLayout.from_config  (3)
+    def LineageLayout.historic_dir  (3)
+    def LineageLayout.config_yaml  (3)
+    def LineageLayout.opening_counts_file  (3)
+    def LineageLayout.worker_crash_log  (3)
+    def LineageLayout.analyze_pkl  (3)
+    def LineageLayout.models_dir  (3)
+    def LineageLayout.pretrain_model  (3)
+    def LineageLayout.player_model  (3)
+    def LineageLayout.trainer_model  (4)
+    def LineageLayout.swa_state_file  (4)
+    def LineageLayout.player_opt  (3)
+    def LineageLayout.muon_opt  (3)
+    def LineageLayout.wd_state  (3)
+    def LineageLayout.backup_model  (3)
+    def LineageLayout.end_of_last_run_model  (3)
+    def LineageLayout.run_minus5_model  (3)
+    def LineageLayout.buffers_dir  (3)
+    def LineageLayout.primary_buffer_dir  (3)
+    def LineageLayout.replay_buffer_dir  (3)
+    def LineageLayout.last_chance_buffer_dir  (3)
+    def LineageLayout.historic_val_dir  (4)
+    def LineageLayout.live_buffer_file  (3)
+    def LineageLayout.ctrl_buffer_dir  (4)
+    def LineageLayout.staging_dir  (3)
+    def LineageLayout.raw_games_dir  (3)
+    def LineageLayout.game_index_staging_file  (3)
+    def LineageLayout.analysis_staging_dir  (3)
+    def LineageLayout.lc0_backlog_file  (3)
+    def LineageLayout.csv_dir  (3)
+    def LineageLayout.eval_overall_csv  (3)
+    def LineageLayout.eval_historic_csv  (3)
+    def LineageLayout.eval_xc0_csv  (3)
+    def LineageLayout.eval_lc0_csv  (3)
+    def LineageLayout.eval_sf_csv  (3)
+    def LineageLayout.pretrain_progress_csv  (3)
+    def LineageLayout.validation_history_jsonl  (3)
+    def LineageLayout.runs_dir  (3)
+    def LineageLayout.game_indices_dir  (3)
+    def LineageLayout.analysis_dir  (3)
+    def LineageLayout.trt_cache_dir  (3)
+    def LineageLayout.pretrain_dir  (3)
+    def LineageLayout.run_dir  (2)
+    def LineageLayout.run_dir_for_epoch  (2)
+    def LineageLayout.game_index_file  (2)
+    def LineageLayout.game_index_for_epoch  (2)
+    def LineageLayout.analysis_run_file  (2)
+    def LineageLayout.all_analysis_files  (11)
+    def LineageLayout.raw_game_path  (2)
+    def LineageLayout.game_log_path  (2)
+    def LineageLayout.all_game_index_files  (11)
+    def LineageLayout.ensure_dirs  (21)
+    def LineageLayout.rotate_models  (34)
+src/chessbot/lc0_confirm.py  [104 lines]
+    class Lc0Confirmer  (78)
+    def Lc0Confirmer.__init__  (9)
+    def Lc0Confirmer.start  (3)
+    def Lc0Confirmer.submit  (7)
+    def Lc0Confirmer.request  (6)
+    def Lc0Confirmer.run  (8)
+    def Lc0Confirmer.step  (22)
+    def Lc0Confirmer.take_done  (7)
+    def Lc0Confirmer.unfinished_specs  (4)
+    def Lc0Confirmer.n_active  (3)
+src/chessbot/lc0_replay.py  [139 lines]
+    name LC0
+    name LC0_BRP_SCENARIO
+    name LC0_BRP_CONFIG_ENV
+    name VS_LEELA_SECTION
+    name LC0_BRP_PLIES
+    def lc0_config_yaml  (12)
+    def create_lc0_replay_config  (35)
+    def traces_to_startpos  (12)
+    def replay_path  (15)
+    def lc0_replay_spec  (33)
+src/chessbot/lc0_server.py  [211 lines]
+    name LC0_SCENARIO
+    name TEACHER
+    name VS_LEELA
+    name PRIORITY_OVERFILL
+    name IDLE_WAIT
+    name PARK_TARGET_S
+    name PARK_EMA_SPAN
+    name PARK_LEAVES_PER_TASK
+    name PARK_NEAR_FRAC
+    name PARK_SHORT_S
+    name PARK_LONG_S
+    def lc0_mode_configs  (8)
+    class PositionSearch  (27)
+    def PositionSearch.__init__  (7)
+    def PositionSearch.make_move_from_tree  (16)
+    class Lc0Server  (73)
+    def Lc0Server.__init__  (9)
+    def Lc0Server.park_s  (6)
+    def Lc0Server.pull_from_queue  (24)
+    def Lc0Server.add_request  (11)
+    def Lc0Server.finalize_game_data  (8)
+    def Lc0Server.reply  (4)
+    def Lc0Server.drop_caches  (2)
+    def is_searchable  (6)
+    def take  (5)
+    def lc0_server_main  (31)
+src/chessbot/lc0_utils.py  [234 lines]
+    def lc0_table_index  (6)
+    name HistData
+    name PACK_Q
+    class Lc0Board  (89)
+    def Lc0Board.__init__  (5)
+    def Lc0Board.from_fen  (3)
+    def Lc0Board.push_uci  (3)
+    def Lc0Board.push  (3)
+    def Lc0Board.record  (24)
+    def Lc0Board.decode_pieces  (7)
+    def Lc0Board.features  (17)
+    def Lc0Board.policy_indices  (7)
+    def Lc0Board.table_index  (4)
+    def short_fen  (3)
+    def softmax  (3)
+    def lc0_logits_to_xc0_batch  (21)
+    name CASTLE_SWAPS
+    def make_lc0_infer  (27)
+    def make_lc0_infer.infer  (13)
+    def make_lc0_trt_session  (44)
+src/chessbot/looper.py  [925 lines]
+    name now
+    name RATE_EMA_SPAN
+    name LC0_RATE_EMA_SPAN
+    name SPM_EMA_SPAN
+    name RATE_SEED_MPS
+    name RATE_SEED_LPS
+    name CACHE_COUNTERS
+    name COLLECT_DESCENT_CAP
+    name VAL_OVERFILL
+    name REBUILD_NEW_NN_RESUME
+    name SF_EXPLORE_PLIES
+    class CallTotals  (21)
+    def CallTotals.__init__  (2)
+    def CallTotals.reset  (4)
+    def CallTotals.add  (7)
+    def is_validation  (2)
+    class GameLooper  (806)
+    def GameLooper.__init__  (80)
+    def GameLooper.__enter__  (2)
+    def GameLooper.__exit__  (2)
+    def GameLooper.load_tag  (4)
+    def GameLooper.load_reload_model  (10)
+    def GameLooper.load_policy_value_model  (33)
+    def GameLooper.check_for_pause  (25)
+    def GameLooper.take_unpause_epoch  (3)
+    def GameLooper.handle_side_cmd  (9)
+    def GameLooper.pause_wait_and_reload  (42)
+    def GameLooper.drop_caches  (3)
+    def GameLooper.pull_from_queue  (20)
+    def GameLooper.validation_burst  (18)
+    def GameLooper.add_game  (7)
+    def GameLooper.submit_expert  (28)
+    def GameLooper.drain_sf_replies  (21)
+    def GameLooper.drain_lc0_replies  (20)
+    def GameLooper.run  (143)
+    def GameLooper.process_results  (52)
+    def GameLooper.format_and_predict  (28)
+    def GameLooper.finalize_game_data  (67)
+    def GameLooper.maybe_push_telemetry  (140)
+    def GameLooper.update_partial_telemetry  (19)
+    name LOOPER_QUEUES
+    def init_selfplay  (23)
+    def child_looper  (12)
+src/chessbot/mcts_utils.py  [1086 lines]
+    name SEARCH_FIELDS
+    name MOVE_FIELDS
+    name SCOUT_FIELDS
+    name GAME_FIELDS
+    name PROBE_MIN_PLY
+    name PROBE_MAX_Q
+    name PROBE_MAX_D
+    name PROBE_MAX_PIECES
+    name PARENT_MIN_VISITS
+    name PROVEN_STOPS
+    def scout_params  (6)
+    name POLICY_DIM
+    name MAX_LENGTH_ADJ_N
+    name MAX_LENGTH_ADJ_THRESH
+    name TABLEBASE
+    name PV_MAX
+    name EXPERT_CODES
+    name EXPERT_METHODS
+    name LC0_DROP_FIELDS
+    def build_proven_pv_policy  (36)
+    def build_uniform_legal_policy  (7)
+    def build_raw_visits_sparse  (10)
+    def get_tablebase  (10)
+    def scheduled  (11)
+    def micro_batch_for  (6)
+    class MCTSTree  (238)
+    def MCTSTree.__init__  (60)
+    def MCTSTree.best  (66)
+    def MCTSTree.select_xerces_top_move  (7)
+    def MCTSTree.advance  (29)
+    def MCTSTree.move_params  (14)
+    def MCTSTree.effort_scale  (9)
+    def MCTSTree.get_sim_decision_probs  (3)
+    def MCTSTree.set_probe  (12)
+    def MCTSTree.stop_simulating  (21)
+    def MCTSTree.reset_for_new_move  (7)
+    class ChessGame  (693)
+    def ChessGame.__init__  (70)
+    def ChessGame.emit_header  (46)
+    def ChessGame.turn  (4)
+    def ChessGame.is_expert_turn  (2)
+    def ChessGame.is_stockfish_turn  (2)
+    def ChessGame.sync_controller  (10)
+    def ChessGame.probe_eligible  (15)
+    def ChessGame.ctrl_pick  (16)
+    def ChessGame.check_proven_adjudication  (42)
+    def ChessGame.adjudicate_proven_mate  (68)
+    def ChessGame.push_move  (11)
+    def ChessGame.advance_move  (23)
+    def ChessGame.collect_tree_search_data  (155)
+    def ChessGame.pv_dicts  (4)
+    def ChessGame.set_expert_result  (4)
+    def ChessGame.apply_expert_result  (18)
+    def ChessGame.play_lc0_reply  (63)
+    def ChessGame.make_move_from_tree  (11)
+    def ChessGame.check_for_eval_draw  (33)
+    def ChessGame.check_for_terminal  (76)
+src/chessbot/model.py  [1274 lines]
+    name SEQ_LEN
+    name HISTORY_K
+    name VARIANTS
+    def make_rms1d  (18)
+    class make_rms1d.Rms1d  (10)
+    def make_rms1d.Rms1d.__init__  (3)
+    def make_rms1d.Rms1d.forward  (5)
+    def make_l1norm  (18)
+    class make_l1norm.L1Norm  (10)
+    def make_l1norm.L1Norm.__init__  (4)
+    def make_l1norm.L1Norm.forward  (4)
+    def make_l1p5norm  (44)
+    def make_l1p5norm.stats  (6)
+    class make_l1p5norm.L1point5Fn  (17)
+    def make_l1p5norm.L1point5Fn.forward  (5)
+    def make_l1p5norm.L1point5Fn.backward  (10)
+    class make_l1p5norm.L1point5Norm  (11)
+    def make_l1p5norm.L1point5Norm.__init__  (4)
+    def make_l1p5norm.L1point5Norm.forward  (5)
+    name ATTACK_WIDTH
+    name ATK_SCALE_INIT
+    name XC0H_VOCAB
+    name XC0H_DEMB
+    def make_stem_norm  (8)
+    def unpack_bits  (8)
+    def attach_spatial_planes  (20)
+    def spatial_stem_out  (10)
+    def attach_stem  (17)
+    def stem_forward  (23)
+    def attach_xc0h_stem  (51)
+    def xc0h_stem_forward  (34)
+    def build_pt_expandy_swiglu  (535)
+    def build_pt_expandy_swiglu.norm_nchw  (2)
+    class build_pt_expandy_swiglu.GateOut  (29)
+    def build_pt_expandy_swiglu.GateOut.__init__  (7)
+    def build_pt_expandy_swiglu.GateOut.forward  (2)
+    def build_pt_expandy_swiglu.GateOut.project  (4)
+    def build_pt_expandy_swiglu.GateOut._load_from_state_dict  (9)
+    def build_pt_expandy_swiglu.make_act  (3)
+    class build_pt_expandy_swiglu.Attention  (44)
+    def build_pt_expandy_swiglu.Attention.__init__  (17)
+    def build_pt_expandy_swiglu.Attention.forward  (20)
+    class build_pt_expandy_swiglu.Smolgen  (20)
+    def build_pt_expandy_swiglu.Smolgen.__init__  (7)
+    def build_pt_expandy_swiglu.Smolgen.forward  (7)
+    class build_pt_expandy_swiglu.ConvBlock  (12)
+    def build_pt_expandy_swiglu.ConvBlock.__init__  (7)
+    def build_pt_expandy_swiglu.ConvBlock.forward  (3)
+    class build_pt_expandy_swiglu.ExpandyConvBlock  (14)
+    def build_pt_expandy_swiglu.ExpandyConvBlock.__init__  (9)
+    def build_pt_expandy_swiglu.ExpandyConvBlock.forward  (3)
+    class build_pt_expandy_swiglu.GatedExpandyConvBlock  (30)
+    def build_pt_expandy_swiglu.GatedExpandyConvBlock.__init__  (14)
+    def build_pt_expandy_swiglu.GatedExpandyConvBlock.forward  (11)
+    class build_pt_expandy_swiglu.MaxMonitor  (53)
+    def build_pt_expandy_swiglu.MaxMonitor.__init__  (11)
+    def build_pt_expandy_swiglu.MaxMonitor.forward  (15)
+    def build_pt_expandy_swiglu.MaxMonitor.end_step  (8)
+    def build_pt_expandy_swiglu.MaxMonitor.read_reset  (11)
+    class build_pt_expandy_swiglu.TxBlockFF  (20)
+    def build_pt_expandy_swiglu.TxBlockFF.__init__  (11)
+    def build_pt_expandy_swiglu.TxBlockFF.forward  (7)
+    class build_pt_expandy_swiglu.TxBlockFFNSM  (25)
+    def build_pt_expandy_swiglu.TxBlockFFNSM.__init__  (11)
+    def build_pt_expandy_swiglu.TxBlockFFNSM.forward  (9)
+    class build_pt_expandy_swiglu.TxBlockSwiGLU  (22)
+    def build_pt_expandy_swiglu.TxBlockSwiGLU.__init__  (12)
+    def build_pt_expandy_swiglu.TxBlockSwiGLU.forward  (8)
+    class build_pt_expandy_swiglu.TxBlockSwiGLUSM  (29)
+    def build_pt_expandy_swiglu.TxBlockSwiGLUSM.__init__  (12)
+    def build_pt_expandy_swiglu.TxBlockSwiGLUSM.forward  (11)
+    class build_pt_expandy_swiglu.M  (160)
+    def build_pt_expandy_swiglu.M.__init__  (61)
+    def build_pt_expandy_swiglu.M.forward  (47)
+    def build_pt_expandy_swiglu.M.hotspot_monitors  (7)
+    def build_pt_expandy_swiglu.M.set_dropout  (6)
+    def build_pt_expandy_swiglu.M.project_params  (9)
+    def build_pt_expandy_swiglu.M.gate_param_stats  (5)
+    def build_pt_expandy_swiglu.M.set_hotspot_scan  (6)
+    def build_pt_expandy_swiglu.M.hotspot_end_step  (4)
+    def build_pt_expandy_swiglu.M.hotspot_stats  (5)
+    def build_pt_m137_franken  (325)
+    def build_pt_m137_franken.norm_nchw  (2)
+    def build_pt_m137_franken.make_act  (2)
+    class build_pt_m137_franken.Attention  (19)
+    def build_pt_m137_franken.Attention.__init__  (8)
+    def build_pt_m137_franken.Attention.forward  (9)
+    class build_pt_m137_franken.Smolgen  (14)
+    def build_pt_m137_franken.Smolgen.__init__  (7)
+    def build_pt_m137_franken.Smolgen.forward  (5)
+    class build_pt_m137_franken.ConvBlock  (12)
+    def build_pt_m137_franken.ConvBlock.__init__  (7)
+    def build_pt_m137_franken.ConvBlock.forward  (3)
+    class build_pt_m137_franken.GatedExpandyConvBlock  (16)
+    def build_pt_m137_franken.GatedExpandyConvBlock.__init__  (10)
+    def build_pt_m137_franken.GatedExpandyConvBlock.forward  (4)
+    class build_pt_m137_franken.EndSplitGatedConvBlock  (18)
+    def build_pt_m137_franken.EndSplitGatedConvBlock.__init__  (9)
+    def build_pt_m137_franken.EndSplitGatedConvBlock.forward  (4)
+    class build_pt_m137_franken.TxBlock  (37)
+    def build_pt_m137_franken.TxBlock.__init__  (19)
+    def build_pt_m137_franken.TxBlock.forward  (13)
+    class build_pt_m137_franken.M  (131)
+    def build_pt_m137_franken.M.__init__  (45)
+    def build_pt_m137_franken.M._load_from_state_dict  (6)
+    def build_pt_m137_franken.M.trunk_forward  (12)
+    def build_pt_m137_franken.M.value_squares  (4)
+    def build_pt_m137_franken.M.value_map  (13)
+    def build_pt_m137_franken.M.forward  (29)
+    def build_pt_m137_franken.M.set_dropout  (6)
+    def build_pt_m137_franken.M.project_params  (8)
+    name PT_BUILDERS
+src/chessbot/move_scoring.py  [95 lines]
+    class ScoringRules  (10)
+    class MoveScore  (9)
+    class MoveScorer  (40)
+    def MoveScorer.__init__  (2)
+    def MoveScorer.score  (36)
+    def make_scorer  (21)
+src/chessbot/muon.py  [223 lines]
+    name NS_A
+    name NS_B
+    name NS_C
+    def newton_schulz_batched  (17)
+    def _merge_buckets  (22)
+    def _canon_view  (3)
+    class Muon  (124)
+    def Muon.__init__  (20)
+    def Muon._build_plan  (31)
+    def Muon.step  (68)
+    def split_muon_params  (18)
+src/chessbot/opening_counts.py  [253 lines]
+    name TABLE_BITS
+    name TABLE_SIZE
+    name KEY_MASK
+    name REWEIGHT_INELIGIBLE
+    name FRAME_BYTES
+    name COUNTS_DECAY_FACTOR
+    name COUNTS_SAVE_EVERY
+    name MAX_TRACKED_PLY
+    name WEIGHT_BANDS
+    name FLOOR_WEIGHT
+    name BAND_BOUNDS
+    name BAND_WEIGHTS
+    name COUNTS_FILE
+    def absolute_ply  (8)
+    def slot_from_x  (4)
+    def band_weights  (8)
+    class OpeningCounts  (101)
+    def OpeningCounts.__init__  (5)
+    def OpeningCounts.key  (10)
+    def OpeningCounts.bump  (5)
+    def OpeningCounts.weights  (18)
+    def OpeningCounts.decay  (7)
+    def OpeningCounts.occupancy  (2)
+    def OpeningCounts.export_state  (10)
+    def OpeningCounts.import_state  (10)
+    def OpeningCounts.save  (12)
+    def OpeningCounts.load  (10)
+    def reweight_and_rectify  (30)
+    def apply_repeat_weights  (12)
+src/chessbot/plot_utils.py  [922 lines]
+    def moving_average_pd  (3)
+    def plot_training_progress  (378)
+    def plot_training_progress.col_vals  (4)
+    def plot_training_progress.plot_panel  (14)
+    name COMPARE_COLORS
+    name COMPARE_FIGS
+    def compare_series  (7)
+    def plot_source_comparison  (33)
+    name SOURCE_LINE_COLORS
+    name BUFFER_LINE_COLORS
+    name TOTAL_KL_PARTS
+    name BUFFER_PANELS
+    name TIER_LABELS
+    def report_span  (3)
+    def draw_trend  (16)
+    def plot_head_grid  (22)
+    def plot_source_kl  (15)
+    def plot_buffer_ce  (17)
+    def plot_retrain_report  (111)
+    def plot_retrain_report.change  (5)
+    def plot_retrain_report.column  (3)
+    def plot_validation  (116)
+    def plot_lc0_validation  (131)
+    def plot_lc0_validation.scatter_val_vs_target  (7)
+    def plot_lc0_validation.scatter_val_vs_sfcp  (13)
+    def plot_lc0_validation.hist_per_ce  (12)
+    def plot_lc0_validation.bias_bars  (12)
+    def plot_lc0_validation.ce_components  (7)
+src/chessbot/pretrain_data.py  [98 lines]
+    name XC0BPA_WIDTH
+    name PLANES_WIDTH
+    name META
+    name SHARD_SUFFIX
+    name ZSTD_LEVEL
+    name PIECES
+    def mch_target  (6)
+    def new_shard_path  (2)
+    def write_shard  (9)
+    def read_shard  (3)
+    def shard_policy  (3)
+    def frame_bits  (4)
+    def x_to_fen  (31)
+src/chessbot/replay_buffer.py  [506 lines]
+    name LIVE_BUFFER_SIZE
+    name SHARD_SIZE
+    name NO_SWAP_SHARD_PREFIX
+    name PRIMARY_TRIGGER_SHARDS
+    name RETRAIN_PRIMARY_SHARDS
+    name RETRAIN_REPLAY_SHARDS
+    name RETRAIN_LAST_CHANCE_SHARDS
+    name RETRAIN_HOLDOUT_SHARDS
+    name REPLAY_SEED_SHARDS
+    name LAST_CHANCE_SEED_SHARDS
+    name HISTORIC_VAL_SEED_SHARDS
+    name HISTORIC_VAL_DRAW_SHARDS
+    name PRIMARY_SEED_SHARDS
+    name SEED_SOURCE
+    name SF_SOURCE
+    name VAL_XC0_MIN
+    name VAL_LC0_MIN
+    name VAL_SF_MIN
+    name D_SAMPLE_PER_BUFFER
+    name GZIP_LEVEL
+    name POLICY_DIM
+    def new_shard_path  (3)
+    def is_no_swap_shard  (2)
+    def is_lc0_record  (2)
+    def write_pkl_gz_shard  (5)
+    def records_to_v2_shard  (55)
+    def v2_shard_to_records  (25)
+    def write_v2_shard  (4)
+    def sparsify_policy  (11)
+    def is_sparse_policy  (3)
+    def densify_policy  (8)
+    def stack_policies  (16)
+    def normalize_record_arity  (13)
+    def read_pkl_gz_shard  (3)
+    def read_shard  (5)
+    name LIVE_BUFFER_PKL
+    name LIVE_BUFFER_BACKUP_ZST
+    name LIVE_BUFFER_BACKUP_GZ
+    def find_live_buffer  (8)
+    def read_live_buffer  (9)
+    def write_pkl_shard_plain  (7)
+    def sync_live_buffer  (9)
+    def list_shard_files  (7)
+    def sample_files  (5)
+    def sample_records  (6)
+    def sample_retrain_primary  (3)
+    def sample_holdout_primary  (5)
+    def rotate_to_replay  (8)
+    def rotate_to_last_chance  (5)
+    def write_shard_as  (6)
+    def same_sample_format  (3)
+    def pretrain_val_files  (12)
+    def move_files  (8)
+    def discard_files  (3)
+    def seed_replay_buffer  (25)
+    class LiveBuffer  (77)
+    def LiveBuffer.__init__  (13)
+    def LiveBuffer.__len__  (2)
+    def LiveBuffer.append  (3)
+    def LiveBuffer.extend  (3)
+    def LiveBuffer.load_records  (8)
+    def LiveBuffer.take  (8)
+    def LiveBuffer.write_shard  (10)
+    def LiveBuffer.maybe_flush  (7)
+    def LiveBuffer.flush_all_ready  (10)
+src/chessbot/request_router.py  [144 lines]
+    class RequestRouter  (115)
+    def RequestRouter.__init__  (17)
+    def RequestRouter.priority_q  (3)
+    def RequestRouter.normal_q  (3)
+    def RequestRouter.start  (4)
+    def RequestRouter.add_client  (7)
+    def RequestRouter.prune_clients  (9)
+    def RequestRouter.submit  (6)
+    def RequestRouter.forward_requests  (4)
+    def RequestRouter.forward_replies  (10)
+    def RequestRouter.resend_outstanding  (13)
+    def RequestRouter.resend_stale  (12)
+    def RequestRouter.lane_counts  (7)
+    def RequestRouter.ages  (7)
+    def drain  (6)
+src/chessbot/rescore.py  [2253 lines]
+    name RS
+    name LC0_BRP_SHARD_DIR
+    name AUDIT_EMA_SPAN
+    name ESL_ANY_MIN
+    name F_MIN_V
+    name F_MAX_P
+    name LC0_SENT_XC0_WEIGHT
+    name ACCEPT_TSL_GOOD
+    name ACCEPT_KL_FLOOR
+    name ACCEPT_FLOOR
+    name ACCEPT_DRAW_P
+    name ACCEPT_ONE_LEGAL_P
+    name LC0_TEACHER_TOP_K
+    name LC0_TEACHER_PV_K
+    name BLUNDER_STAT_KEYS
+    def is_esl_candidate  (8)
+    def policy_value_miss  (10)
+    name REPORT_EVERY
+    name TREND_SPANS
+    name TSL_MISTAKE
+    name TSL_BLUNDER
+    name ACC_EMA_SPAN
+    name STATS_WINDOW_GAMES
+    name CTRL_WINDOW_GAMES
+    name C
+    name D
+    name d
+    name DECIDED_QD
+    name BUSY_MIN_PLY
+    name BUSY_LEGAL
+    name BUSY_MATERIAL
+    name PIECE_VALUES
+    def ctrl_shaky  (5)
+    def side_moves  (6)
+    def material  (4)
+    class CtrlStats  (80)
+    def CtrlStats.__init__  (22)
+    def CtrlStats.bump  (7)
+    def CtrlStats.add_ctrl  (39)
+    def CtrlStats.add_old  (4)
+    class Trend  (24)
+    def Trend.__init__  (3)
+    def Trend.add  (13)
+    def Trend.value  (3)
+    def set_mate_distance  (6)
+    def merge_mate  (9)
+    def ply_md  (6)
+    def consolidate_mates  (54)
+    def mate_evals  (6)
+    class Rescorer  (1637)
+    def Rescorer.__init__  (101)
+    def Rescorer.close  (9)
+    def Rescorer.__enter__  (2)
+    def Rescorer.__exit__  (3)
+    def Rescorer.training_data_size  (3)
+    def Rescorer.buffered_records  (3)
+    def Rescorer.load_buffered_records  (4)
+    def Rescorer.flush_buffers  (2)
+    def Rescorer.submit  (2)
+    def Rescorer.tick  (24)
+    def Rescorer.init_analyzer  (12)
+    def Rescorer.get_unprocessed  (62)
+    def Rescorer.reset_writer  (2)
+    def Rescorer.ply_x  (6)
+    def Rescorer.track_accepted  (6)
+    def Rescorer.target_kl  (4)
+    def Rescorer.admit  (21)
+    def Rescorer.count_offer  (5)
+    def Rescorer.make_policy_example  (10)
+    def Rescorer.training_data_from_sf  (30)
+    def Rescorer.training_data_from_lc0  (20)
+    def Rescorer.training_data_from_proven_pv  (14)
+    def Rescorer.start_game  (248)
+    def Rescorer.handle_game_results  (69)
+    def Rescorer.queue_lc0_replay  (23)
+    def Rescorer.take_lc0_specs  (5)
+    def Rescorer.ingest_lc0_replay  (40)
+    def Rescorer.submit_lc0_audit  (16)
+    def Rescorer.record_lc0_audit  (31)
+    def Rescorer.add_to_lc0_pretrain_buffer  (11)
+    def Rescorer.add_lc0_replay_training_example  (29)
+    def Rescorer.finalize_game  (354)
+    def Rescorer.record_report_game  (29)
+    def Rescorer.write_ctrl_data  (21)
+    def Rescorer.decide_reviewable  (4)
+    def Rescorer.write_lean_record  (75)
+    def Rescorer.append_final_index  (18)
+    def Rescorer.accumulate_blunder_stats  (30)
+    def Rescorer.accumulate_blunder_stats.bump  (5)
+    def Rescorer.count_lc0_send  (4)
+    def Rescorer.print_blunder_gap  (3)
+    def Rescorer.print_blunder_stats  (31)
+    def Rescorer.print_blunder_stats.avg  (3)
+    def Rescorer.print_blunder_stats.row  (8)
+    def Rescorer.print_ctrl_stats  (65)
+    def Rescorer.print_ctrl_stats.line  (5)
+    def Rescorer.print_ctrl_stats.tsl_line  (8)
+    def Rescorer.print_ctrl_stats.count_line  (3)
+    def Rescorer.push_analyzed  (23)
+    def Rescorer.push_analyzed.run_combine  (5)
+    def Rescorer.trend_lines  (29)
+    def Rescorer.trend_lines.cell  (3)
+    def Rescorer.trend_lines.row  (7)
+    def Rescorer.print_report  (88)
+    def Rescorer.print_report.cols  (4)
+    def Rescorer.print_report.share  (2)
+    def Rescorer.print_report.kept  (3)
+    def Rescorer.print_report.admitted_cells  (3)
+    def Rescorer.print_report.correction_cells  (7)
+    def zero_sample_counts  (6)
+    def update_ema_quantile  (6)
+    def z_to_wdl  (6)
+    def blend_wdl_stm  (5)
+    def sampled_off_pick  (6)
+    def deviation_outcomes  (16)
+    def blunder_cut_outcomes  (16)
+    def blend_wdl  (12)
+    name REVIEW_RATE
+    name SF_POLICY_W_WON
+    name SF_POLICY_W_OTHER
+    name SF_MOVE_SHARE
+    def sf_move_target  (9)
+    def policy_from_raw_visits  (6)
+    def build_policy_sparse  (17)
+    name ANALYSIS_COMBINE_EVERY
+    def combine_analysis_staging  (92)
+    def save_analysis_chunk_simple  (24)
+src/chessbot/retrain_worker.py  [687 lines]
+    name GO_TIMEOUT_S
+    name VAL_CHUNK
+    name MISS_TIERS
+    name MISS_FLOOR
+    name KEEP_WEIGHT_MAX
+    name RETRAIN_SLOTS
+    name PREDICT_AHEAD
+    def tier_names  (8)
+    def infer_ahead  (32)
+    def infer_ahead.run  (6)
+    class ServedModel  (26)
+    def ServedModel.__init__  (4)
+    def ServedModel.to  (3)
+    def ServedModel.eval  (2)
+    def ServedModel.__call__  (8)
+    def predictor  (30)
+    def predictor.predict  (18)
+    def shuffle_rewrite_primary  (9)
+    def miss_tiers  (7)
+    def miss_weights  (5)
+    def validate_slice  (26)
+    def slice_eval_dict  (16)
+    def records_to_arrays  (9)
+    def stream_shards  (28)
+    def stream_shards.reader  (10)
+    def per_shard_quotas  (6)
+    def format_report  (71)
+    def format_report.get  (2)
+    def format_report.change  (3)
+    def format_report.cells  (6)
+    def format_report.pct  (3)
+    def wait_for_go  (7)
+    def run_retrain_worker  (13)
+    def retrain_worker_body  (296)
+src/chessbot/review.py  [2104 lines]
+    name RECENT_GAMES_CAP
+    name LC0_LOG_SPAN
+    name SCOUT_LOG_SPAN
+    name SCOUT_FOUND_EMA_SEED
+    name SCOUT_CALLS_EMA_SEED
+    name SCOUT_US_EMA_SEED
+    name COUNTER_KEYS
+    name ANALYZE_PKL
+    name VISUALS_DIR
+    name DEPTH
+    name EQUIV_RANGE
+    class GameViewer  (1371)
+    def GameViewer.__init__  (23)
+    def GameViewer._normalize  (40)
+    def GameViewer.from_record  (9)
+    def GameViewer.init_from_log  (24)
+    def GameViewer.warmed_boards  (4)
+    def GameViewer.reset  (3)
+    def GameViewer.goto  (8)
+    def GameViewer.turn  (2)
+    def GameViewer.sf_row_for_ply  (7)
+    def GameViewer.run_stockfish_topk  (23)
+    def GameViewer.pv_to_san  (12)
+    def GameViewer.show_sf_overlay  (103)
+    def GameViewer.run_lc0_topk  (5)
+    def GameViewer.show_lc0_overlay  (122)
+    def GameViewer.align_sf_rows_to_json  (22)
+    def GameViewer.next  (6)
+    def GameViewer.prev  (5)
+    def GameViewer.who_moved  (15)
+    def GameViewer.show_board  (4)
+    def GameViewer.to_gif  (31)
+    def GameViewer.node_who_chosen  (20)
+    def GameViewer.show_pv  (27)
+    def GameViewer.print_pv_block  (36)
+    def GameViewer.fpu_q  (9)
+    def GameViewer.print_header  (26)
+    def GameViewer.print_row  (69)
+    def GameViewer.show_moves  (282)
+    def GameViewer.show_moves.flags_for  (18)
+    def GameViewer.show_moves.pov  (4)
+    def GameViewer.show_moves.to_san  (2)
+    def GameViewer.show_visits  (73)
+    def GameViewer.seek_cpl  (14)
+    def GameViewer.seek_kl  (14)
+    def GameViewer.find_sac_ply  (91)
+    def GameViewer.find_sac_ply.material_white  (6)
+    def GameViewer.find_sac_ply.sac_q  (8)
+    def GameViewer.find_sac_ply.nbrq_count  (5)
+    def GameViewer.find_sac_ply.stockfish_moved  (7)
+    def GameViewer.seek_sac  (6)
+    def GameViewer.contains_sac  (5)
+    def GameViewer.show_options  (23)
+    def GameViewer.replay  (94)
+    def GameViewer.temp_for_entropy  (25)
+    def GameViewer.temp_for_entropy.norm_entropy_at  (4)
+    def GameViewer.show_temp  (33)
+    def GameViewer.compute_norm_entropy  (13)
+    def load_game_index  (35)
+    def load_analysis_df  (34)
+    def analyze_with_rank  (66)
+    def analyze_with_sf_core  (83)
+    class RecordKeeper  (444)
+    def RecordKeeper.__init__  (61)
+    def RecordKeeper.ingest_recents  (17)
+    def RecordKeeper.ingest_telemetry  (24)
+    def RecordKeeper.set_idle  (7)
+    def RecordKeeper.idle_s  (4)
+    def RecordKeeper.get_agg_metrics  (51)
+    def RecordKeeper.maybe_log_results  (52)
+    def RecordKeeper.log_lc0_stats  (76)
+    def RecordKeeper.log_lc0_stats.pair  (2)
+    def RecordKeeper.log_lc0_stats.lane  (2)
+    def RecordKeeper.log_loop_stats  (143)
+    def RecordKeeper.log_loop_stats.row  (7)
+src/chessbot/selfplay_runner.py  [1875 lines]
+    name GAME_QUEUE_MIN
+    name GAME_QUEUE_TARGET
+    name SF_QUEUE_TARGET
+    name SF_DEPTH_BANDS
+    name SF_DEPTH_MAX_DROP
+    name SF_DEPTH_COOLDOWN
+    name WORKER_PAUSE_SETTLE_S
+    name RETRAIN_RELEASE_TIMEOUT_S
+    name PX_PAUSE_FLAG
+    name PX_RELEASED_FLAG
+    name PX_HEARTBEAT
+    name PX_EXTERNAL_FLAG
+    name PX_HEARTBEAT_STALE_S
+    name RESPAWN_COOLDOWN_S
+    name STOP_DRAIN_S
+    name WORKER_KINDS
+    name HOLD_KINDS
+    name PAUSE_KINDS
+    name PAUSE_ALIASES
+    name EXTERNAL
+    name RETRAIN
+    name RESPAWN
+    name SERVER_WAIT_S
+    name LC0_BACKLOG_FILE
+    name LC0_REQUEST_TIMEOUT_S
+    name LC0_RUNNER_CLIENT
+    def drain_queue  (9)
+    def pull_pkl  (6)
+    def close_proc  (6)
+    def log_worker_death  (11)
+    def check_and_reap_procs  (34)
+    name HELP_TEXT
+    def parse_kinds_and_dur  (17)
+    def stdin_listener  (98)
+    def stdin_listener.auto_unpause  (5)
+    class Controls  (24)
+    def Controls.__init__  (21)
+    class SelfPlayRunner  (1470)
+    def SelfPlayRunner.__init__  (70)
+    def SelfPlayRunner.is_quick_val  (3)
+    def SelfPlayRunner.setup  (63)
+    def SelfPlayRunner.games_already_completed  (11)
+    def SelfPlayRunner.load_live_buffer  (16)
+    def SelfPlayRunner.save_buffers  (2)
+    def SelfPlayRunner.reload_config  (25)
+    def SelfPlayRunner.spawn_worker  (47)
+    def SelfPlayRunner.sf_owner  (2)
+    def SelfPlayRunner.check_sf_owner  (6)
+    def SelfPlayRunner.sync_sf_depth  (19)
+    def SelfPlayRunner.spawn_lc0_server  (35)
+    def SelfPlayRunner.procs_of  (2)
+    def SelfPlayRunner.lc0_wanted  (2)
+    def SelfPlayRunner.spawn_workers  (33)
+    def SelfPlayRunner.lc0_backlog_path  (2)
+    def SelfPlayRunner.load_lc0_backlog  (10)
+    def SelfPlayRunner.save_lc0_backlog  (11)
+    def SelfPlayRunner.drain_lc0_specs  (22)
+    def SelfPlayRunner.ingest_lc0_chains  (6)
+    def SelfPlayRunner.epoch_budget_reached  (2)
+    def SelfPlayRunner.fleet_wanted  (10)
+    def SelfPlayRunner.maybe_respawn_workers  (34)
+    def SelfPlayRunner.broadcast  (4)
+    def SelfPlayRunner.pause_workers  (17)
+    def SelfPlayRunner.unpause_workers  (14)
+    def SelfPlayRunner.hold  (4)
+    def SelfPlayRunner.release  (4)
+    def SelfPlayRunner.reconcile  (13)
+    def SelfPlayRunner.xc0_idle  (5)
+    def SelfPlayRunner.describe_holds  (2)
+    def SelfPlayRunner.tear_down_fleet  (12)
+    def SelfPlayRunner.respawn_lc0_workers  (24)
+    def SelfPlayRunner.respawn_xc0_workers  (22)
+    def SelfPlayRunner.server_enabled  (2)
+    def SelfPlayRunner.server_load_cmd  (5)
+    def SelfPlayRunner.server_send  (6)
+    def SelfPlayRunner.start_xc0_server  (46)
+    def SelfPlayRunner.stop_xc0_server  (18)
+    def SelfPlayRunner.take_xc0_slot  (13)
+    def SelfPlayRunner.retrain_remote  (7)
+    def SelfPlayRunner.xc0_parked  (3)
+    def SelfPlayRunner.sync_xc0_server  (29)
+    def SelfPlayRunner.wait_xc0_server_released  (12)
+    def SelfPlayRunner.check_xc0_server  (13)
+    def SelfPlayRunner.top_up_queue  (34)
+    def SelfPlayRunner.maybe_start_validation  (50)
+    def SelfPlayRunner.finish_validation_batch  (18)
+    def SelfPlayRunner.close_partial_validation_batch  (13)
+    def SelfPlayRunner.maybe_expire_validation  (7)
+    def SelfPlayRunner.drain_results  (33)
+    def SelfPlayRunner.update_game_index  (13)
+    def SelfPlayRunner.tick_rescorer  (6)
+    def SelfPlayRunner.scale_sf  (5)
+    def SelfPlayRunner.check_retrain  (3)
+    def SelfPlayRunner.maybe_launch_retrain  (40)
+    def SelfPlayRunner.px_path  (3)
+    def SelfPlayRunner.pause_playxerces  (3)
+    def SelfPlayRunner.unpause_playxerces  (5)
+    def SelfPlayRunner.px_external  (2)
+    def SelfPlayRunner.set_px_external  (14)
+    def SelfPlayRunner.playxerces_holds_gpu  (7)
+    def SelfPlayRunner.maybe_send_retrain_go  (27)
+    def SelfPlayRunner.poll_retrain  (88)
+    def SelfPlayRunner.handle_commands  (83)
+    def SelfPlayRunner.full_clear  (15)
+    def SelfPlayRunner.save_training_snapshot  (9)
+    def SelfPlayRunner.run  (42)
+    def SelfPlayRunner.tend_lc0_router  (16)
+    def SelfPlayRunner.initial_fill  (21)
+    def SelfPlayRunner.report  (45)
+    def SelfPlayRunner.shutdown  (30)
+    def SelfPlayRunner.rescore_outstanding  (4)
+    def SelfPlayRunner.drain_rescorer  (19)
+    def SelfPlayRunner.stop_workers  (25)
+    def parse_paths  (17)
+    def run_roundless  (15)
+    def run_runner  (23)
+    def run_runner.on_signal  (3)
+src/chessbot/sf_server.py  [1138 lines]
+    name PV_CONFIRM_ES
+    name PV_SKIP_MAX
+    name DECIDED_TIME_FRAC
+    name BUSY_EXTRA_MS
+    name PAIR_TIME_MULT
+    def sf_wdl_stm  (7)
+    def white_score  (8)
+    def white_mate_sign  (5)
+    class SFRescoreThread  (322)
+    def SFRescoreThread.__init__  (18)
+    def SFRescoreThread.submit_game  (3)
+    def SFRescoreThread.update_config  (3)
+    def SFRescoreThread.start  (3)
+    def SFRescoreThread.close  (11)
+    def SFRescoreThread.search  (79)
+    def SFRescoreThread.search_ctrl  (42)
+    def SFRescoreThread.search_pos  (7)
+    def SFRescoreThread.unsearched  (21)
+    def SFRescoreThread.rescore_game  (77)
+    def SFRescoreThread.rescore_game.on_line  (5)
+    def SFRescoreThread.rescore_game.on_pv  (5)
+    def SFRescoreThread.rescore_game.settle  (27)
+    def SFRescoreThread.run  (38)
+    def SFRescoreThread.run.timed  (4)
+    name PRIO_VAL
+    name PRIO_VS
+    name PRIO_RESCORE
+    name MOVE_TIMEOUT_S
+    name RESCORE_TIMEOUT_S
+    name MAX_RETRIES
+    name PLAY_SCALE_UP_1_BACKLOG
+    name RESCORE_SCALE_UP_1_BACKLOG
+    name SCALE_UP_2_BACKLOG
+    name SCALE_DOWN_BACKLOG
+    name RESCORE_HIGH_WATER
+    name SF_EXPLORE_MULTIPV
+    name SF_EXPLORE_CP_WINDOW
+    name SF_EXPLORE_MIN_LEGAL
+    class SFServer  (703)
+    def SFServer.__init__  (40)
+    def SFServer.add_client  (5)
+    def SFServer.prune_clients  (8)
+    def SFServer.update_config  (4)
+    def SFServer.clear_hash  (5)
+    def SFServer.spawn_worker_locked  (13)
+    def SFServer.reap_retiring_locked  (2)
+    def SFServer.queued_counts_locked  (12)
+    def SFServer.set_rescore_backlog  (5)
+    def SFServer.add_worker  (7)
+    def SFServer.retire_worker  (13)
+    def SFServer.reset_workers  (14)
+    def SFServer.maybe_scale_workers_locked  (39)
+    def SFServer.start  (14)
+    def SFServer.close  (9)
+    def SFServer.submit_move  (26)
+    def SFServer.submit_rescore_game  (27)
+    def SFServer.ingress_moves  (13)
+    def SFServer.ingress_rescore  (14)
+    def SFServer.pop_from_tier_locked  (8)
+    def SFServer.has_queued_locked  (9)
+    def SFServer.pop_next  (61)
+    def SFServer.deliver_reply  (14)
+    def SFServer.touch_in_flight  (6)
+    def SFServer.requeue_or_fail  (55)
+    def SFServer.watchdog_loop  (30)
+    def SFServer.open_engine  (4)
+    def SFServer.close_engine  (6)
+    def SFServer.kill_engine  (7)
+    def SFServer.explore_move  (30)
+    def SFServer.run_move  (19)
+    def SFServer.run_rescore_game  (30)
+    def SFServer.run_rescore_game.timed  (3)
+    def SFServer.make_rescore_helper  (40)
+    class SFServer.make_rescore_helper.PreemptingHelper  (35)
+    def SFServer.make_rescore_helper.PreemptingHelper.serve_val  (17)
+    def SFServer.make_rescore_helper.PreemptingHelper.touch  (4)
+    def SFServer.make_rescore_helper.PreemptingHelper.search  (5)
+    def SFServer.make_rescore_helper.PreemptingHelper.search_ctrl  (5)
+    def SFServer.worker_loop  (47)
+    def SFServer.stats  (13)
+src/chessbot/train_pytorch.py  [1414 lines]
+    def enforce_pytorch_gpu_or_die  (8)
+    name FALLBACK_ARCH
+    name VRAM_CHUNK
+    name RETRAIN_LW_BASE_POLICY
+    name RETRAIN_LW_BASE_VALUE
+    name RETRAIN_LW_TARGET_POLICY_MULT
+    name RETRAIN_LW_TARGET_VALUE_MULT
+    name RETRAIN_LW_EMA_SPAN_STEPS
+    name MAX_GRAD_SCALE
+    name MAX_STEP_RETRIES
+    name INF_LOSS_DIR
+    name MASK_LOGIT
+    name POLICY_W
+    name VALUE_W
+    name MCH_W
+    name MCH_Q_FULL
+    name MCH_W_FLOOR
+    name MCH_W_POW
+    name MCH_MATE_W
+    name RETRAIN_DROPOUT
+    name GATE_LEGAL_POS_W
+    name GATE_SHARE
+    name GATE_W_FLOOR
+    name RETRAIN_SWA_EVERY
+    name RETRAIN_SWA_SPAN
+    name WD_MIN
+    name WD_MAX
+    name WD_ACT_LO
+    name WD_ACT_RELAX
+    name WD_ACT_HI
+    name WD_GN_HI
+    name WD_UP
+    name WD_DOWN
+    name WD_RELAX
+    name WD_SMA_WIN
+    name WD_COOLDOWN_SAMPLES
+    name WD_RELAX_COOLDOWN_SAMPLES
+    class TrunkActProbe  (24)
+    def TrunkActProbe.__init__  (7)
+    def TrunkActProbe._hook  (5)
+    def TrunkActProbe._hook.fn  (3)
+    def TrunkActProbe.read  (7)
+    def measure_trunk_act_max  (23)
+    def load_wd_state  (28)
+    def save_wd_state  (7)
+    def update_retrain_wd  (47)
+    name TIER_CSV
+    name TIER_CHUNK
+    def retrain_lw_state_path  (3)
+    def retrain_lw_ema_update  (5)
+    def retrain_lw_from_state  (12)
+    def shorten_path  (4)
+    def log_policy_mask_status  (22)
+    def companion_pt  (3)
+    def load_pt_model  (33)
+    def save_pt_model  (41)
+    def pt_opt_state_path  (3)
+    def pt_scaler_state_path  (3)
+    def decay_groups  (8)
+    def flat_opt_state  (7)
+    def load_opt_state  (33)
+    def cpu_opt_state  (6)
+    name PLAYER_SPAN
+    def player_state_path  (4)
+    def player_model_path  (4)
+    def update_player_ema  (50)
+    def normalize_bounded_mean  (16)
+    def epoch_batch_count  (4)
+    def write_csv_row  (26)
+    def legal_log_softmax  (3)
+    def unpack_model_out  (5)
+    def mch_targets_and_weights  (16)
+    def mch_bce_per_sample  (9)
+    def prep_eval_set  (13)
+    def x_to_device  (2)
+    def start_pass  (51)
+    def eval_set_losses  (11)
+    def eval_set_ce  (29)
+    def tier_policy_rows  (16)
+    def loss_summary_from_preds  (39)
+    def score_post_eval  (155)
+    def score_post_eval.predict_subset  (50)
+    def score_post_eval.record_pair  (10)
+    def score_post_eval.verdict  (2)
+    def cpu_state  (2)
+    def retrain_pt  (418)
+    def retrain_pt.forward_loss  (16)
+    def retrain_pt.prep_chunk_cpu  (10)
+    def export_ts_to_onnx  (48)
+src/chessbot/utils.py  [1248 lines]
+    name MATE_CP
+    name CLIP_MAX
+    name TANH_MID_CP
+    name EPS
+    def cp_to_value  (7)
+    def cp_to_value_tanh  (6)
+    def expected_score_loss  (5)
+    def scalar_to_wdl  (4)
+    def score_to_value_white  (4)
+    def score_to_value_stm_pov  (3)
+    def score_to_value_stm_pov_tanh  (7)
+    def pov_mate  (4)
+    def proven_mate  (7)
+    def mate_key  (5)
+    def mate_before  (5)
+    def score_clipped  (2)
+    def score_cp_white_pov  (2)
+    def score_cp_stm_pov  (2)
+    def sf_eval  (23)
+    def load_json  (15)
+    def save_pickle_atomic  (12)
+    def rnd  (2)
+    def maybe_random_from_list  (4)
+    def show_board  (6)
+    def mirror_board  (2)
+    def mirror_move  (7)
+    def make_random_move  (10)
+    def softmax  (6)
+    def calc_entropy  (28)
+    def kl_divergence  (8)
+    def blend_to_uniform  (18)
+    def cross_entropy  (8)
+    def kl_divergence_bits  (15)
+    def ensure_df  (5)
+    def plot_sf_simple  (39)
+    def stable_softmax  (6)
+    def batch_policy_metrics_from_priors  (74)
+    def next_model_epoch  (11)
+    def policy_metric_rows  (33)
+    def policy_metric_means  (10)
+    def batch_policy_metrics  (2)
+    def print_validation  (30)
+    def print_validation.pair  (2)
+    def score_game_data  (32)
+    def moving_average_pd  (4)
+    def format_time  (10)
+    def compact_count  (8)
+    def compact_span  (10)
+    def make_jsonable  (35)
+    def find_script  (23)
+    def random_init  (28)
+    def greedy_sf_tree_paths  (107)
+    def greedy_sf_tree_paths.short_fen  (2)
+    def evaluate_game_sf  (113)
+    def evaluate_game_sf._score_pov_cp  (3)
+    def evaluate_game_sf.summary  (9)
+    def evaluate_many_games  (56)
+    def evaluate_many_games.worker  (3)
+    def evaluate_many_games.avg  (2)
+    class RateMeter  (38)
+    def RateMeter.__init__  (7)
+    def RateMeter.tick  (2)
+    def RateMeter.rate  (13)
+    def RateMeter.maybe_report  (12)
+    name SCORE_EMA_SPAN
+    name SCORE_EMA_START
+    def sf_bucket  (4)
+    def accumulate_game_stats  (49)
+    name LOG_WIDTH
+    name QUALITY
+    class ReportRow  (36)
+    def ReportRow.__init__  (4)
+    def ReportRow.add_game  (7)
+    def ReportRow.add_quality  (5)
+    def ReportRow.merge  (9)
+    def ReportRow.mean  (3)
+    def report_row_name  (6)
+    def cell  (5)
+    def print_summary_from_stats  (74)
+    def print_summary_from_stats.line  (10)
+    def print_summary_from_stats.section  (10)
+    def ema_step  (6)
+    def mate_after  (3)
+    def stm_to_white_wdl  (4)
+src/chessbot/validation.py  [265 lines]
+    name VALIDATION_CONFIG_FILENAME
+    name HISTORY_FILENAME
+    name V
+    name DEFAULT_START_DEPTH
+    name SF_TABLE_DEFAULT
+    def create_validation_config  (35)
+    def print_validation_info  (5)
+    def find_last_history_entry_for_run  (16)
+    def continue_depth_from_previous_cfg  (22)
+    def format_and_print_validation_info  (19)
+    def estimate_model_elo  (13)
+    def build_validation_summary_from_rows  (94)
+    def append_validation_summary  (8)
+tests/test_collector.py  [281 lines]
+    name START
+    name MATE_IN_ONE
+    def test_xc0_equiv_set  (7)
+    def ev  (2)
+    def test_expert_set_and_stable_but_bad  (8)
+    def test_missing_teacher_labels_are_masked_not_negative  (6)
+    def test_output_shards_and_resume  (13)
+    class FakeTeacher  (43)
+    def FakeTeacher.__init__  (7)
+    def FakeTeacher.backlog  (2)
+    def FakeTeacher.cached_depth  (2)
+    def FakeTeacher.request  (4)
+    def FakeTeacher.flush  (2)
+    def FakeTeacher.seed_corpus  (2)
+    def FakeTeacher.drain  (8)
+    def FakeTeacher.baseline  (2)
+    def FakeTeacher.move  (2)
+    def fake_nn  (12)
+    def coll  (4)
+    def spec  (6)
+    def run  (16)
+    def cfg  (7)
+    def ctrl_cfg  (8)
+    def check_rows  (11)
+    def test_proven_mate_is_skipped_unlabelled  (5)
+    def test_leader_matches_tree_best  (16)
+    def test_leader_matches_tree_best.spy  (7)
+    def test_exact_checkins_through_cache_hits  (8)
+    def test_teacher_latency_does_not_change_the_draw  (11)
+    def test_record_round_trips  (11)
+    def test_teacher_depth_hysteresis  (13)
+    def test_sf_cache_keeps_deepest  (17)
+tests/test_lineage_layout.py  [811 lines]
+    def _make_cfg  (7)
+    def test_run_for_epoch_boundaries  (8)
+    def test_model_rotation_order  (57)
+    def test_model_rotation_order.write_bytes  (3)
+    def test_model_rotation_order.read_tag  (3)
+    def _dummy_game_state  (42)
+    def test_config_is_pure_pod  (9)
+    def test_rescore_non_monotonic_epochs_and_game_viewer_zst  (33)
+    def test_get_unprocessed_only_reads_needed_runs  (40)
+    def test_get_unprocessed_only_reads_needed_runs.spy_load  (3)
+    def test_validation_history_and_five_eval_csvs  (101)
+    def test_validation_history_and_five_eval_csvs._slice  (33)
+    def test_load_opt_state_pretrain_two_group_and_flat  (56)
+    def test_muon_and_adamw_opt_state_roundtrip_cpu  (62)
+    class test_muon_and_adamw_opt_state_roundtrip_cpu.TinyTrunkModel  (11)
+    def test_muon_and_adamw_opt_state_roundtrip_cpu.TinyTrunkModel.__init__  (6)
+    def test_muon_and_adamw_opt_state_roundtrip_cpu.TinyTrunkModel.forward  (3)
+    def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes  (26)
+    def test_v2_columnar_shards_live_buffer_and_ply_md  (61)
+    def test_holdout_primary_skips_no_swap_and_retrain_csv_dir  (34)
+    def test_three_head_start_pass_and_eval_set_losses_cpu  (52)
+    class test_three_head_start_pass_and_eval_set_losses_cpu.Tiny3Head  (13)
+    def test_three_head_start_pass_and_eval_set_losses_cpu.Tiny3Head.__init__  (7)
+    def test_three_head_start_pass_and_eval_set_losses_cpu.Tiny3Head.forward  (4)
+    def test_pretrain_val_files_reads_existing_only  (29)
+    def test_pretrain_val_files_reads_existing_only._rec  (2)
+    def test_flat_swa_and_three_buffer_rotation  (28)
+    def test_retrain_wd_hysteresis_carryover_and_probe_cpu  (61)
+    class test_retrain_wd_hysteresis_carryover_and_probe_cpu.TinyTrunk  (6)
+    def test_retrain_wd_hysteresis_carryover_and_probe_cpu.TinyTrunk.__init__  (3)
+    def test_retrain_wd_hysteresis_carryover_and_probe_cpu.TinyTrunk.forward  (2)
+    def test_per_run_analysis_parquet_staging_and_loader  (44)
+tests/test_move_scoring.py  [105 lines]
+    name CFG
+    def legacy_loss  (16)
+    name GRID
+    def test_rescore_scorer_matches_the_old_inline_block  (13)
+    def test_lc0_matches_rescore_wherever_the_outcome_is_not_consulted  (8)
+    def test_lc0_caps_a_missed_mate_without_a_game_result  (9)
+    def test_equiv_band_scales_with_the_position_eval  (15)
+    def test_swap_adopts_the_played_move_as_the_bar  (7)
+    def test_unknown_kind_raises  (3)
+tests/test_ply_log.py  [79 lines]
+    name MID
+    name ONE_LEGAL
+    name META
+    def fake_nn  (11)
+    def cfg  (8)
+    def play  (18)
+    def check_ply  (5)
+    def test_forced_move_on_fresh_root  (4)
+    def test_boosted_and_forced_plies  (5)
+tests/test_rescore_math.py  [45 lines]
+    def test_native_stm_wdl_winning_mover  (5)
+    def test_native_stm_wdl_missing_search  (2)
+    def test_blend_wdl_is_stm_pov  (22)
+tests/test_train_controller.py  [172 lines]
+    name spec
+    name T
+    def one_thread  (6)
+    def item  (8)
+    def test_loss_equal_trajectories_and_padding  (12)
+    def test_missing_heads_and_unlabelled_trajectory  (5)
+    def test_prior_is_trajectory_weighted  (2)
+    class Constant  (3)
+    def Constant.forward  (2)
+    def test_evaluation_matches_loss_and_batch_size  (8)
+    def test_causal_prefix_and_right_padding  (13)
+    def test_buckets_use_every_trajectory_once  (6)
+    def test_fire_replay_against_xc0_move  (24)
+    def record  (9)
+    def test_load_collection_and_validation  (9)
+    def test_incompatible_metadata  (4)
+    def test_hold_out_draws_from_whole_shards  (18)

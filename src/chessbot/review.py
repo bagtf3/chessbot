@@ -1923,7 +1923,7 @@ class RecordKeeper(object):
             return f"  {label:<22}{vs:>10}{checks:>18}{per_check:>10}"
 
         lines = [
-            " LC0 ".center(62, "="),
+            " LC0 ".center(LOG_WIDTH, "="),
             "  " + pair("moves/sec", f"{mps:.2f}")
             + pair("moves/hour", f"{mps * 3600:.0f}")
             + pair("active games", f"{active}"),
@@ -1955,7 +1955,7 @@ class RecordKeeper(object):
                          f"{compact_count(self.lc0_confirm_n)} blunders ({pct:.1f}%)")
             lines.append(line)
         if not search_follows:
-            lines.append("=" * 62)
+            lines.append("=" * LOG_WIDTH)
         for line in lines:
             console.out(line.rstrip())
 
@@ -2068,7 +2068,7 @@ class RecordKeeper(object):
                     f"{label:<{lw}}{value}")
             console.out(line.rstrip())
 
-        console.out(" SEARCH ".center(62, "="))
+        console.out(" SEARCH ".center(LOG_WIDTH, "="))
         row(("active", f"{n_active:.0f}"), ("avg_ply", f"{avg_ply:.1f}"),
             ("last50", runtime or "-"))
         row(("sims/move", f"{sims_per_move:.0f}"),
@@ -2101,4 +2101,4 @@ class RecordKeeper(object):
         console.out(f"{'scout':<15}{found:<28}{'nodes/c':<12}{nodes}")
         row(("scout depth", d), ("hit_ply", hp),
             ("max_ply", f"{self.scout_max_ply}"))
-        console.out("=" * 62)
+        console.out("=" * LOG_WIDTH)

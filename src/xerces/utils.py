@@ -5,7 +5,7 @@ import numpy as np
 
 import math, random, time, pickle
 from pathlib import Path
-from time import time as _now
+from time import time as wall_time
 
 import chess
 import chess.engine
@@ -817,7 +817,7 @@ def greedy_sf_tree_paths(n_pos=5000, multipv=4, thresh=90, margin=120):
 
     
 def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=MATE_CP):
-    def _score_pov_cp(pov_score, white_to_move, mate_cp):
+    def score_pov_cp(pov_score, white_to_move, mate_cp):
         s = pov_score.white() if white_to_move else pov_score.black()
         return float(np.clip(s.score(mate_score=mate_cp), -CLIP_MAX, CLIP_MAX))
 
@@ -858,7 +858,7 @@ def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=MATE_CP):
                     info=chess.engine.INFO_SCORE
                 )
                 best_sc = best_info.get("score")
-                best_cp = _score_pov_cp(best_sc, white_to_move, mate_cp)
+                best_cp = score_pov_cp(best_sc, white_to_move, mate_cp)
 
                 played_cp = None
                 if mv is not None and mv in root_for_play.legal_moves:
@@ -867,7 +867,7 @@ def evaluate_game_sf(moves_uci, start_fen=None, depth=8, mate_cp=MATE_CP):
                         root_moves=[mv], info=chess.engine.INFO_SCORE
                     )
                     played_sc = played_info.get("score")
-                    played_cp = _score_pov_cp(played_sc, white_to_move, mate_cp)
+                    played_cp = score_pov_cp(played_sc, white_to_move, mate_cp)
                 else:
                     drops["mv_illegal"] += 1
 
@@ -993,7 +993,7 @@ class RateMeter(object):
     def __init__(self, name, interval_s=120.0):
         self.name = name
         self.interval_s = interval_s
-        self.t0 = _now()
+        self.t0 = wall_time()
         self.t_last = self.t0
         self.total = 0
         self.last_total = 0
@@ -1003,7 +1003,7 @@ class RateMeter(object):
 
     def rate(self):
         # instantaneous rate since last maybe_report (or since start if never called)
-        t = _now()
+        t = wall_time()
         dtime = t - self.t_last
         dtotal = self.total - self.last_total
 
@@ -1016,7 +1016,7 @@ class RateMeter(object):
         return dtotal / dtime
 
     def maybe_report(self, extra=""):
-        t = _now()
+        t = wall_time()
         dt = t - self.t_last
         if dt < self.interval_s:
             return None

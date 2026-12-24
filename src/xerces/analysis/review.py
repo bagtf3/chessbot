@@ -18,7 +18,7 @@ SCOUT_US_EMA_SEED = 38.0
 COUNTER_KEYS = (
     "n_groups", "s_collected", "s_fast", "s_terminals", "s_proven", "s_cached",
     "s_cached_clean", "s_leaves_clean",
-    "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
+    "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
     "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
     "s_scout_found", "s_scout_us", "s_scout_nodes", "s_scout_depth",
     "s_scout_hit_ply", "n_preds",
@@ -81,11 +81,11 @@ class GameViewer:
         else:
             raise Exception("log_path must be json, pkl, pkl.gz, or pkl.zst")
 
-        self.log = GameViewer._normalize(self.log)
+        self.log = GameViewer.normalize_log(self.log)
         self.init_from_log(self.log, sf_df)
 
     @staticmethod
-    def _normalize(log):
+    def normalize_log(log):
         """Convert migrated {header, plies} format to the flat format GameViewer expects."""
         if 'header' not in log or 'plies' not in log:
             return log
@@ -143,7 +143,7 @@ class GameViewer:
         self.game_id = log.get("game_id")
 
         self.sf_rows = None
-        self._sf_by_ply = {}  # maps ply index -> row index into self.sf_rows
+        self.sf_by_ply = {}  # maps ply index -> row index into self.sf_rows
     
         if sf_df is not None and self.game_id is not None:
             try:
@@ -156,7 +156,7 @@ class GameViewer:
                     self.align_sf_rows_to_json()
             except Exception:
                 self.sf_rows = None
-                self._sf_by_ply = {}
+                self.sf_by_ply = {}
 
         self.reset()
 
@@ -182,9 +182,9 @@ class GameViewer:
         return self.board.white_to_move()
     
     def sf_row_for_ply(self, ply):
-        if (not self._sf_by_ply) or (self.sf_rows is None):
+        if (not self.sf_by_ply) or (self.sf_rows is None):
             return None
-        idx = self._sf_by_ply.get(ply)
+        idx = self.sf_by_ply.get(ply)
         if idx is None:
             return None
         return self.sf_rows.iloc[idx]
@@ -460,7 +460,7 @@ class GameViewer:
                 print(f"\nPlayed {upcoming_san} is in lc0 top-5.")
 
     def align_sf_rows_to_json(self):
-        self._sf_by_ply = {}
+        self.sf_by_ply = {}
         if self.sf_rows is None:
             return
     
@@ -479,7 +479,7 @@ class GameViewer:
                     break
     
             if found >= 0:
-                self._sf_by_ply[found] = ridx
+                self.sf_by_ply[found] = ridx
                 j = found + 1  # advance so next DF row maps to a later ply
             # else: no match; leave it unmapped (overlay will skip)
         
@@ -1380,7 +1380,7 @@ class GameViewer:
                 hi = mid
             if abs(val - target_norm_entropy) < 0.05:
                 break
-        self._last_temp_steps = steps
+        self.last_temp_steps = steps
         return best
 
     def show_temp(self, temp, target_entropy=None):
@@ -1409,7 +1409,7 @@ class GameViewer:
         norm_orig, _ = self.compute_norm_entropy(priors)
         norm_temp, _ = self.compute_norm_entropy(p_new)
 
-        steps_str = f"  ({self._last_temp_steps} steps)" if target_entropy is not None else ""
+        steps_str = f"  ({self.last_temp_steps} steps)" if target_entropy is not None else ""
         print(f"\n  T={temp:.4f}  entropy (norm'd): original = {norm_orig:.3f}  temp-scaled = {norm_temp:.3f}{steps_str}")
         print(f"  {'move':<8}  {'prior':>8}  {'temp':>8}  {'delta':>8}")
         order = np.argsort(p_new)[::-1]
@@ -1662,8 +1662,8 @@ class RecordKeeper(object):
     def __init__(self, n_retrains, every_sec=60):
         self.n_retrains = n_retrains
         self.every_sec = every_sec
-        self._last_stats_log = time.time()
-        self._run_start = time.time()
+        self.last_stats_log = time.time()
+        self.run_start = time.time()
         # xc0 idle time (paused or retraining), set by the runner via set_idle
         self.tot_idle_s = 0.0
         self.idle_since = None
@@ -1786,7 +1786,7 @@ class RecordKeeper(object):
             "mps", "lps", "n_active", "n_groups", "s_collected", "s_fast",
             "s_terminals", "s_proven", "s_cached", "s_cached_clean",
             "s_leaves_clean",
-            "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16",
+            "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16",
             "s_blocked", "s_puct", "preds_per_second", "calls_per_s",
 
             "s_must_visit",
@@ -1833,18 +1833,18 @@ class RecordKeeper(object):
     def maybe_log_results(self, window=1500, force=False):
         now = time.time()
         if not force and (console.held
-                          or now - self._last_stats_log < self.every_sec):
+                          or now - self.last_stats_log < self.every_sec):
             return
 
         # span this print covers, read before the stamp moves
-        print_span = now - self._last_stats_log
-        self._last_stats_log = now
+        print_span = now - self.last_stats_log
+        self.last_stats_log = now
 
         # pull stats
         summed, avged = self.get_agg_metrics(print_span)
         avg_moves = (self.total_plies / max(1, self.games_finished))
-        gph =  3600 * self.games_finished / (now - self._run_start)
-        active_s = now - self._run_start - self.idle_s(now)
+        gph =  3600 * self.games_finished / (now - self.run_start)
+        active_s = now - self.run_start - self.idle_s(now)
         gpah = 3600 * self.games_finished / active_s if active_s > 0 else 0.0
 
         console.out()
@@ -1852,7 +1852,7 @@ class RecordKeeper(object):
         
         mps, lps = summed.get("mps", 0), summed.get("lps", 0)
         console.out(f"[speed stats] mps={mps:.1f}  lps={lps:.1f}  gph={gph:.2f}  "
-              f"gpah={gpah:.2f}  uptime={compact_span(now - self._run_start)}")
+              f"gpah={gpah:.2f}  uptime={compact_span(now - self.run_start)}")
 
         console.out(
             f"[game stats]  finished={self.games_finished}  "

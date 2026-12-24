@@ -161,7 +161,7 @@ def clean_trt_cache() -> list[str]:
     return removed
 
 
-def _set_yaml_scalar(text: str, key: str, value: Any) -> str:
+def set_yaml_scalar(text: str, key: str, value: Any) -> str:
     pattern = re.compile(rf"^({re.escape(key)}\s*:).*$", flags=re.MULTILINE)
     replacement = f"{key}: {value}"
     if pattern.search(text):
@@ -179,9 +179,9 @@ def update_validation_depth(depth: int) -> tuple[int, int, int]:
     sf_elo = int(row["elo"])
 
     text = VALIDATION_YAML.read_text(encoding="utf-8")
-    text = _set_yaml_scalar(text, "sf_validation_depth", sf_depth)
-    text = _set_yaml_scalar(text, "sf_elo", sf_elo)
-    text = _set_yaml_scalar(text, "sf_index", sf_idx)
+    text = set_yaml_scalar(text, "sf_validation_depth", sf_depth)
+    text = set_yaml_scalar(text, "sf_elo", sf_elo)
+    text = set_yaml_scalar(text, "sf_index", sf_idx)
 
     tmp_path = VALIDATION_YAML.with_suffix(".yaml.tmp")
     tmp_path.write_text(text, encoding="utf-8")
@@ -234,7 +234,7 @@ def record_result(row: dict[str, Any]) -> None:
     os.replace(str(tmp_csv), str(RESULTS_CSV))
 
 
-def _move_dir_contents(src_dir: Path, dst_dir: Path) -> int:
+def move_dir_contents(src_dir: Path, dst_dir: Path) -> int:
     moved = 0
     if not src_dir.exists():
         return moved
@@ -264,7 +264,7 @@ def archive_rung_outputs(label: str) -> dict[str, int]:
         Path("staging") / "raw_games",
     ]
     for rel in subdirs:
-        counts[rel.as_posix()] = _move_dir_contents(ELO_TEST_DIR / rel, dest_root / rel)
+        counts[rel.as_posix()] = move_dir_contents(ELO_TEST_DIR / rel, dest_root / rel)
 
     # Also move staging/game_index_staging.json if present so the next rung starts clean.
     staging_idx = ELO_TEST_DIR / "staging" / "game_index_staging.json"
@@ -275,7 +275,7 @@ def archive_rung_outputs(label: str) -> dict[str, int]:
         counts["staging/game_index_staging.json"] = 1
 
     # Move validation_history.jsonl (and any other files in csv/) to archive/csv/.
-    counts["csv"] = _move_dir_contents(ELO_TEST_DIR / "csv", dest_root / "csv")
+    counts["csv"] = move_dir_contents(ELO_TEST_DIR / "csv", dest_root / "csv")
     return counts
 
 

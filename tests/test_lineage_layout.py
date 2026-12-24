@@ -25,7 +25,7 @@ from xerces.analysis.validation import (
 )
 
 
-def _make_cfg(tmp_path):
+def make_cfg(tmp_path):
     cfg = Config()
     cfg.selfplay_dir = str(tmp_path)
     cfg.run_tag = "test_lineage"
@@ -103,7 +103,7 @@ def test_model_rotation_order(tmp_path):
     assert read_tag(layout.pretrain_model) == "pretrain"
 
 
-def _dummy_game_state(layout, gid, epoch, reviewable=True):
+def dummy_game_state(layout, gid, epoch, reviewable=True):
     raw_pkl = layout.raw_game_path(gid)
     with open(raw_pkl, "wb") as f:
         pickle.dump({"stub": True}, f)
@@ -159,14 +159,14 @@ def test_config_is_pure_pod(tmp_path):
 
 
 def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
-    cfg, layout = _make_cfg(tmp_path)
+    cfg, layout = make_cfg(tmp_path)
     rs = Rescorer(cfg, queue.Queue(), queue.Queue())
-    rs.decide_reviewable = lambda _scen: True
+    rs.decide_reviewable = lambda scen: True
 
     epochs = [7, 11, 61, 20, 9, 10, 11, 8]
     for i, ep in enumerate(epochs):
         gid = f"g{i}_e{ep}"
-        gs = _dummy_game_state(layout, gid, ep)
+        gs = dummy_game_state(layout, gid, ep)
         rs.write_lean_record(gs, {})
         expected_run = run_for_epoch(ep)
         zst_path = layout.game_log_path(gid, ep)
@@ -194,13 +194,13 @@ def test_rescore_non_monotonic_epochs_and_game_viewer_zst(tmp_path):
 
 
 def test_get_unprocessed_only_reads_needed_runs(tmp_path):
-    cfg, layout = _make_cfg(tmp_path)
+    cfg, layout = make_cfg(tmp_path)
     rs = Rescorer(cfg, queue.Queue(), queue.Queue())
-    rs.decide_reviewable = lambda _scen: False
+    rs.decide_reviewable = lambda scen: False
 
     # Already-completed games in run0 and run6
-    rs.write_lean_record(_dummy_game_state(layout, "done_r0", 8), {})
-    rs.write_lean_record(_dummy_game_state(layout, "done_r6", 61), {})
+    rs.write_lean_record(dummy_game_state(layout, "done_r0", 8), {})
+    rs.write_lean_record(dummy_game_state(layout, "done_r6", 61), {})
 
     # Two surviving raw pkls: done_r0 (already in run0 index!) and todo_r1 (epoch 12 -> run1)
     for gid in ("done_r0", "todo_r1"):
@@ -236,7 +236,7 @@ def test_get_unprocessed_only_reads_needed_runs(tmp_path):
 
 
 def test_validation_history_and_five_eval_csvs(tmp_path):
-    cfg, layout = _make_cfg(tmp_path)
+    cfg, layout = make_cfg(tmp_path)
     append_validation_summary(layout.root, {"model_epoch": 0, "depth": 10, "score": 0.55})
     assert os.path.exists(layout.validation_history_jsonl)
     last = find_last_history_entry_for_run(layout.root)
@@ -251,7 +251,7 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
     assert next_model_epoch(layout.eval_overall_csv) == 0
     assert last_total_samples(layout.csv_dir) == 204800
 
-    def _slice(n, src):
+    def make_slice(n, src):
         if n == 0:
             return {
                 "wdl_pred": np.zeros((0, 3), dtype=np.float32),
@@ -287,10 +287,10 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
 
     # Epoch 0: xc0 + historic present, lc0 + sf empty -> only xc0, historic, overall written
     slices0 = {
-        "xc0": _slice(4, "xc0"),
-        "historic": _slice(2, "seed"),
-        "lc0": _slice(0, "lc0"),
-        "sf": _slice(0, "sf"),
+        "xc0": make_slice(4, "xc0"),
+        "historic": make_slice(2, "seed"),
+        "lc0": make_slice(0, "lc0"),
+        "sf": make_slice(0, "sf"),
     }
     report_validation(
         0, layout.csv_dir, slices0,
@@ -322,10 +322,10 @@ def test_validation_history_and_five_eval_csvs(tmp_path):
 
     # Epoch 1: historic empty -> eval_historic.csv must NOT get a new row
     slices1 = {
-        "xc0": _slice(3, "xc0"),
-        "historic": _slice(0, "seed"),
-        "lc0": _slice(2, "lc0_eval"),
-        "sf": _slice(0, "sf"),
+        "xc0": make_slice(3, "xc0"),
+        "historic": make_slice(0, "seed"),
+        "lc0": make_slice(2, "lc0_eval"),
+        "sf": make_slice(0, "sf"),
     }
     report_validation(
         1, layout.csv_dir, slices1,
@@ -562,7 +562,7 @@ def test_holdout_primary_skips_no_swap_and_retrain_csv_dir(tmp_path):
     )
     from xerces.training.train_pytorch import write_csv_row
 
-    cfg, layout = _make_cfg(tmp_path)
+    cfg, layout = make_cfg(tmp_path)
     x = np.zeros(1349, dtype=np.uint8)
     pol = np.zeros(1858, dtype=np.float32)
     pol[5] = 1.0
@@ -648,7 +648,7 @@ def test_pretrain_val_files_reads_existing_only(tmp_path):
         write_v2_shard,
     )
 
-    _, layout = _make_cfg(tmp_path)
+    _, layout = make_cfg(tmp_path)
     val_dir = tmp_path / "pretrain_val"
     val_dir.mkdir()
     x = np.zeros(1349, dtype=np.uint8)
@@ -656,13 +656,13 @@ def test_pretrain_val_files_reads_existing_only(tmp_path):
     pol[5] = 1.0
     sp = sparsify_policy(pol)
 
-    def _rec(tag):
+    def make_rec(tag):
         return (x, None, sp, np.array([0.5, 0.3, 0.2], np.float32), 1.0, 1.0, tag, 0)
 
     vf = []
     for i in range(2):
         p = str(val_dir / f"val_{i}.pkl.zst")
-        write_v2_shard([_rec("historic_seeded")] * 4, p)
+        write_v2_shard([make_rec("historic_seeded")] * 4, p)
         vf.append(p)
 
     os.makedirs(layout.pretrain_dir, exist_ok=True)
@@ -686,7 +686,7 @@ def test_flat_swa_and_three_buffer_rotation(tmp_path):
     assert RETRAIN_SWA_EVERY * RETRAIN_SWA_SPAN == 2_048_000
 
     # 3-buffer rotation: primary -> replay -> last_chance -> discard (strips no-swap-)
-    _, layout = _make_cfg(tmp_path)
+    _, layout = make_cfg(tmp_path)
     p_file = os.path.join(layout.primary_buffer_dir, "s1.pkl.zst")
     ns_file = os.path.join(layout.primary_buffer_dir, "no-swap-s4.pkl.zst")
     r_file = os.path.join(layout.replay_buffer_dir, "s2.pkl.zst")
@@ -712,7 +712,7 @@ def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
         update_retrain_wd,
     )
 
-    _, layout = _make_cfg(tmp_path)
+    _, layout = make_cfg(tmp_path)
     os.makedirs(layout.pretrain_dir, exist_ok=True)
     with open(os.path.join(layout.pretrain_dir, "run_state.json"), "w", encoding="utf-8") as f:
         json.dump({
@@ -769,7 +769,7 @@ def test_per_run_analysis_parquet_staging_and_loader(tmp_path):
     from xerces.analysis.rescore import combine_analysis_staging, save_analysis_chunk_simple
     from xerces.analysis.review import load_analysis_df
 
-    _, layout = _make_cfg(tmp_path)
+    _, layout = make_cfg(tmp_path)
     df0 = pd.DataFrame({
         "game_id": ["g1", "g1", "g2"],
         "move_num": [0, 1, 0],

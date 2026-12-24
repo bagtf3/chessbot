@@ -61,7 +61,7 @@ def last_total_samples(csv_dir):
     return best
 
 
-def _mch_metrics_block(mch_pred, wdl_true, md_true):
+def mch_metrics_block(mch_pred, wdl_true, md_true):
     """MCH validation metrics matching scripts/train/pretrain_v2.py exactly."""
     from xerces.training.train_pytorch import mch_targets_and_weights
 
@@ -97,7 +97,7 @@ def _mch_metrics_block(mch_pred, wdl_true, md_true):
     }
 
 
-def _metrics_block(g):
+def metrics_block(g):
     if not g or not len(g['wdl_pred']):
         return None
     eps = 1e-7
@@ -133,14 +133,14 @@ def _metrics_block(g):
     mch_pred = g.get('mch_pred')
     md_true = g.get('md_true')
     if mch_pred is not None and md_true is not None and len(mch_pred) == len(pp):
-        out.update(_mch_metrics_block(mch_pred, pt, md_true))
+        out.update(mch_metrics_block(mch_pred, pt, md_true))
         out['val_loss'] = POLICY_W * out['policy_ce'] + VALUE_W * ce + MCH_W * out['mch_ce']
     else:
         out['val_loss'] = POLICY_W * out['policy_ce'] + VALUE_W * ce
     return out
 
 
-def _combine_slices(parts):
+def combine_slices(parts):
     if not parts:
         return None
     combined = {
@@ -215,7 +215,7 @@ def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
         'avg_top_prob_target': 'avg_top_prob_target',
     }
 
-    def _round_val(v):
+    def round_val(v):
         if isinstance(v, (float, np.floating)):
             return round(float(v), 6) if np.isfinite(v) else np.nan
         return v
@@ -243,16 +243,16 @@ def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
         if include_extras and train_stats:
             for k, v in train_stats.items():
                 col = 'grad_norm_mean' if k == 'gn_mean' else k
-                row[col] = _round_val(v)
+                row[col] = round_val(v)
         if block:
             for k, col in col_map.items():
                 if k in block:
-                    row[col] = _round_val(block[k])
+                    row[col] = round_val(block[k])
         return row
 
     # 1. Per-source CSVs: write only when n_val meets that source's floor
     for src_key in ("historic", "xc0", "lc0", "sf"):
-        block = _metrics_block(by_source[src_key])
+        block = metrics_block(by_source[src_key])
         floor = int(min_counts.get(src_key, 1))
         if block and block['n_val'] >= floor:
             append_row(os.path.join(csv_dir, EVAL_CSVS[src_key]),
@@ -260,15 +260,15 @@ def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
 
     # 2. Overall eval_overall.csv: 1 guaranteed row per selfplay retrain
     if overall_slice is not None and len(overall_slice['wdl_pred']):
-        overall_block = _metrics_block(overall_slice)
+        overall_block = metrics_block(overall_slice)
         plot_parts = [overall_slice]
         if by_source["historic"] is not None and len(by_source["historic"]['wdl_pred']):
             plot_parts.append(by_source["historic"])
-        plot_src = _combine_slices(plot_parts)
+        plot_src = combine_slices(plot_parts)
     else:
         parts = [g for g in by_source.values() if g is not None and len(g['wdl_pred'])]
-        plot_src = _combine_slices(parts)
-        overall_block = _metrics_block(plot_src) if plot_src is not None else None
+        plot_src = combine_slices(parts)
+        overall_block = metrics_block(plot_src) if plot_src is not None else None
     append_row(os.path.join(csv_dir, EVAL_CSVS["overall"]),
                build_row(overall_block, include_extras=True))
 

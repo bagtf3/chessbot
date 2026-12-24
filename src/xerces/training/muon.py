@@ -48,7 +48,7 @@ def newton_schulz_batched(G: torch.Tensor, steps: int = 5, eps: float = 1e-7):
     return X.to(G.dtype)
 
 
-def _merge_buckets(shapes):
+def merge_buckets(shapes):
     """Map each canonical ``(r, c)`` (with ``r <= c``) to a merged bucket ``(R, C)``
     via zero-padding so tiny/nearby groups don't pay separate CUDA launch overhead
     without doubling FLOPs on large groups."""
@@ -72,7 +72,7 @@ def _merge_buckets(shapes):
     return mapping
 
 
-def _canon_view(t: torch.Tensor, rows: int, cols: int, trans: bool) -> torch.Tensor:
+def canon_view(t: torch.Tensor, rows: int, cols: int, trans: bool) -> torch.Tensor:
     v = t.view(rows, cols)
     return v.transpose(0, 1) if trans else v
 
@@ -99,19 +99,19 @@ class Muon(torch.optim.Optimizer):
             rms_scale=rms_scale,
         )
         super().__init__(params, defaults)
-        self._plan = None  # cached bucket plan + pre-allocated zero-padded buffers
+        self.plan = None  # cached bucket plan + pre-allocated zero-padded buffers
 
-    def _build_plan(self, params):
+    def build_plan(self, params):
         canon = []
         for idx, p in enumerate(params):
             rows = p.shape[0]
             cols = p.numel() // rows
             trans = rows > cols
             r, c = (cols, rows) if trans else (rows, cols)
-            p_view = _canon_view(p, rows, cols, trans)
+            p_view = canon_view(p, rows, cols, trans)
             canon.append((idx, p, p_view, rows, cols, trans, r, c))
 
-        bmap = _merge_buckets([(r, c) for *_, r, c in canon])
+        bmap = merge_buckets([(r, c) for *_, r, c in canon])
         by_bucket = defaultdict(list)
         for item in canon:
             r, c = item[6], item[7]
@@ -167,9 +167,9 @@ class Muon(torch.optim.Optimizer):
                 continue
 
             plan_key = tuple(id(p) for p in params)
-            if self._plan is None or getattr(self, "_plan_key", None) != plan_key:
-                self._plan = self._build_plan(params)
-                self._plan_key = plan_key
+            if self.plan is None or getattr(self, "built_key", None) != plan_key:
+                self.plan = self.build_plan(params)
+                self.built_key = plan_key
 
             # 1. Momentum buffer update: B = beta * B + G
             torch._foreach_mul_(bufs, beta)
@@ -183,10 +183,10 @@ class Muon(torch.optim.Optimizer):
                 updates_in = bufs
 
             # 3. Pre-allocated bucket copy -> batched fp16 NS -> zero-copy _foreach_add_
-            for b in self._plan:
+            for b in self.plan:
                 buf = b["buf"]
                 src_views = [
-                    _canon_view(updates_in[idx], rows, cols, trans)
+                    canon_view(updates_in[idx], rows, cols, trans)
                     for idx, _, _, rows, cols, trans, _, _ in b["items"]
                 ]
                 torch._foreach_copy_(b["dst_views"], src_views)

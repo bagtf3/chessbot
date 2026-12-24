@@ -109,7 +109,7 @@ def build_real_infer(cfg):
         # benchmark baseline only, not a selfplay backend
         from xerces.layout import LineageLayout
         from xerces.training.train_pytorch import load_pt_model
-        model, _arch = load_pt_model(LineageLayout.from_config(cfg).player_model)
+        model = load_pt_model(LineageLayout.from_config(cfg).player_model)[0]
         infer = make_pt_infer(model)
     else:
         raise ValueError(f"unsupported backend: {cfg.inference_backend!r}")
@@ -180,7 +180,7 @@ def run_position(cfg, fen, n_sims, infer_fn, batch, rebuild=False):
     if rebuild:
         # caches are warm now; advance and time re-reaching the same sim count.
         # this is the number the C++ rebuild-path work actually moves.
-        mv, _method, _alt = tree.best()
+        mv = tree.best()[0]
         if mv is not None:
             tree.advance(board, mv)
             tree.reset_for_new_move()

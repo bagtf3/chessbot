@@ -128,15 +128,15 @@ class Lc0Session:
         if cfg:
             base_cfg.update(cfg)
         self.eng.configure(base_cfg)
-        self._parser = Lc0Parser()
+        self.parser = Lc0Parser()
         try:
-            self._pid = self.eng._process.pid
+            self.engine_pid = self.eng._process.pid
         except Exception:
-            self._pid = None
+            self.engine_pid = None
 
     @property
     def pid(self):
-        return self._pid
+        return self.engine_pid
 
     def analyze(self, board, nodes):
         """Analyze board for given node budget.
@@ -152,7 +152,7 @@ class Lc0Session:
 
         with self.eng.analysis(board, limit, info=chess.engine.INFO_ALL) as an:
             for info in an:
-                rows = self._parser.parse_info(info)
+                rows = self.parser.parse_info(info)
                 for r in rows:
                     last_by_move[r["move"]] = r
                 if info.get("pv") or info.get("wdl") or info.get("score"):

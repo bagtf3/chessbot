@@ -35,7 +35,7 @@ import numpy as np
 
 from xerces.config import Config
 from xerces.training.eval_metrics import (
-    MCH_W, POLICY_W, VALUE_W, _combine_slices, _metrics_block,
+    MCH_W, POLICY_W, VALUE_W, combine_slices, metrics_block,
     last_total_samples, report_validation,
 )
 from xerces.inference.infer_server import make_remote_infer
@@ -523,8 +523,8 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     torch.cuda.empty_cache()
 
     # Build validation slices: B -> historic, A.1 -> overall + per-source
-    overall_a1 = _combine_slices(a1_slices)
-    val = {"historic": _combine_slices(b_slices)}
+    overall_a1 = combine_slices(a1_slices)
+    val = {"historic": combine_slices(b_slices)}
     if overall_a1 is not None:
         src_arr = overall_a1["source"]
         val["xc0"] = slice_eval_dict(
@@ -536,8 +536,8 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     del b_slices, a1_slices
 
     # Set C before-metrics from its upfront pass
-    c_combined = _combine_slices(c_slices)
-    c_blk = _metrics_block(c_combined) if c_combined is not None else None
+    c_combined = combine_slices(c_slices)
+    c_blk = metrics_block(c_combined) if c_combined is not None else None
     holdout_pack = None
     if c_X and c_blk is not None:
         holdout_pack = {

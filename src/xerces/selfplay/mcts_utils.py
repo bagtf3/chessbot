@@ -3,7 +3,7 @@ import math
 import os
 import random
 import uuid
-from time import time as _now
+from time import time as wall_time
 
 import chess, chess.syzygy
 import numpy as np
@@ -160,7 +160,7 @@ class MCTSTree(fasttree):
         self.root_board_fen = board.fen()
         self.n_plies = board.history_size()
 
-        self._move_started_at = _now()
+        self.move_started_at = wall_time()
         self.sims_completed_this_move = 0
 
         self.n_moves_played = 0
@@ -383,14 +383,14 @@ class MCTSTree(fasttree):
         self.sims_completed_this_move = 0
         self.rb_prior_sims = 0
         self.rb_new_since = 0
-        self._move_started_at = _now()
+        self.move_started_at = wall_time()
         self.sim_stop_reason = ""
 
 
 class ChessGame(object):
     def __init__(self, spec):
         self.game_id = str(uuid.uuid4())
-        self.started_at = _now()
+        self.started_at = wall_time()
 
         self.config = spec.cfg
         self.init_fen = spec.fen
@@ -427,7 +427,7 @@ class ChessGame(object):
         # scenario overrides are already applied to the spec's cfg
         self.tree = MCTSTree(self.board, self.config)
         self.sync_controller()
-        self._prev_scout = {"calls": 0, "nodes": 0, "wins": 0, "losses": 0, "ms": 0.0}
+        self.prev_scout = {"calls": 0, "nodes": 0, "wins": 0, "losses": 0, "ms": 0.0}
         self.tree_data = {}
         self.moves_played = []
         self.recents = []
@@ -465,7 +465,7 @@ class ChessGame(object):
         mem_summary alone is the index row. Called at game end, so outcome,
         history, and timing are final. model_epoch and game_end come from looper."""
         cfg = self.config
-        game_end = _now()
+        game_end = wall_time()
         
         mem_summary = {
             "ts": self.started_at,
@@ -719,11 +719,11 @@ class ChessGame(object):
         c_puct = sp["c_puct"]
 
         # timing
-        start = self.tree._move_started_at
+        start = self.tree.move_started_at
         if start is None:
-            start = _now()
-            self.tree._move_started_at = start
-        elapsed = _now() - start
+            start = wall_time()
+            self.tree.move_started_at = start
+        elapsed = wall_time() - start
     
         # C++ summaries
         avg_depth, max_depth = self.tree.depth_stats()
@@ -819,7 +819,7 @@ class ChessGame(object):
 
         # per-ply mate scout delta (reviewable logs only)
         cur_sc = self.tree.get_scout_stats()
-        prev_sc = self._prev_scout
+        prev_sc = self.prev_scout
         d_calls = int(cur_sc["calls"] - prev_sc["calls"])
         if d_calls > 0:
             data["scout"] = {
@@ -829,7 +829,7 @@ class ChessGame(object):
                 "nodes": int(cur_sc["nodes"] - prev_sc["nodes"]),
                 "ms": rnd(cur_sc["ms"] - prev_sc["ms"], 3),
             }
-        self._prev_scout = cur_sc
+        self.prev_scout = cur_sc
 
         # sumN for U term
         sumN = max(1, root.N)
@@ -900,7 +900,7 @@ class ChessGame(object):
         position, so rescore scores lc0's target against xc0's net with the
         code it runs on every xc0 ply."""
         mv = lc0["move_played"]
-        start = self.tree._move_started_at
+        start = self.tree.move_started_at
         self.collect_tree_search_data(mv, method, xc0_move)
         own = self.tree_data.get(self.plies)
 
@@ -910,7 +910,7 @@ class ChessGame(object):
         rec.update(move_played=mv, xc0_move=xc0_move, sel_method=method,
                    stop_reason=self.tree.sim_stop_reason,
                    time=(own["time"] if own is not None
-                         else rnd(_now() - start, 3) if start is not None else None),
+                         else rnd(wall_time() - start, 3) if start is not None else None),
                    expert_move_time=lc0.get("time"))
         if own is not None:
             for k in ("root_wdl_nn", "root_mch_nn", "root_mch", "xc0bpa"):

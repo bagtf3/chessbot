@@ -29,8 +29,8 @@ import zstandard as zstd
 
 EPOCHS_PER_RUN = 10
 ZSTD_LEVEL = 3
-_RUN_INDEX_RE = re.compile(r"^game_index_run(\d+)\.json$")
-_RUN_ANALYSIS_RE = re.compile(r"^df_run(\d+)\.parquet$")
+RUN_INDEX_RE = re.compile(r"^game_index_run(\d+)\.json$")
+RUN_ANALYSIS_RE = re.compile(r"^df_run(\d+)\.parquet$")
 
 
 def run_for_epoch(epoch: int) -> int:
@@ -68,7 +68,7 @@ def read_pkl_zst(path: str):
             return pickle.load(fh)
 
 
-def _atomic_copy(src: str, dst: str) -> None:
+def atomic_copy(src: str, dst: str) -> None:
     tmp = dst + ".tmp"
     shutil.copy2(src, tmp)
     os.replace(tmp, dst)
@@ -279,7 +279,7 @@ class LineageLayout:
             return []
         found = []
         for name in os.listdir(self.analysis_dir):
-            m = _RUN_ANALYSIS_RE.match(name)
+            m = RUN_ANALYSIS_RE.match(name)
             if m:
                 found.append((int(m.group(1)), os.path.join(self.analysis_dir, name)))
         found.sort(key=lambda t: t[0])
@@ -297,7 +297,7 @@ class LineageLayout:
             return []
         found = []
         for name in os.listdir(self.game_indices_dir):
-            m = _RUN_INDEX_RE.match(name)
+            m = RUN_INDEX_RE.match(name)
             if m:
                 found.append((int(m.group(1)), os.path.join(self.game_indices_dir, name)))
         found.sort(key=lambda t: t[0])
@@ -347,11 +347,11 @@ class LineageLayout:
         os.makedirs(self.models_dir, exist_ok=True)
         e = int(epoch)
         if e > 0 and e % 50 == 0 and os.path.exists(self.backup_model):
-            _atomic_copy(self.backup_model, self.run_minus5_model)
+            atomic_copy(self.backup_model, self.run_minus5_model)
         if e > 0 and e % 10 == 0 and os.path.exists(self.trainer_model):
-            _atomic_copy(self.trainer_model, self.end_of_last_run_model)
+            atomic_copy(self.trainer_model, self.end_of_last_run_model)
         if os.path.exists(self.trainer_model):
-            _atomic_copy(self.trainer_model, self.backup_model)
+            atomic_copy(self.trainer_model, self.backup_model)
         os.replace(tmp_trainer_path, self.trainer_model)
         if tmp_player_path and os.path.exists(tmp_player_path):
             os.replace(tmp_player_path, self.player_model)

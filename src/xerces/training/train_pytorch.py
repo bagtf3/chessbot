@@ -58,10 +58,10 @@ class TrunkActProbe:
         trunk = ([(f"c{i}", b) for i, b in enumerate(getattr(model, "convs", []))]
                  + [(f"t{i}", b) for i, b in enumerate(getattr(model, "blocks", []))])
         for name, blk in trunk:
-            self.handles.append(blk.register_forward_hook(self._hook(name)))
+            self.handles.append(blk.register_forward_hook(self.make_hook(name)))
 
-    def _hook(self, name):
-        def fn(_mod, _inp, out):
+    def make_hook(self, name):
+        def fn(mod, inp, out):
             v = out.detach().abs().amax().float()
             self.acts[name] = torch.maximum(self.acts[name], v) if name in self.acts else v
         return fn

@@ -31,10 +31,6 @@ RATE_SEED_LPS = 37962.5
 # priors-cache fields that accumulate in C++ rather than reading as a gauge
 CACHE_COUNTERS = ("queries", "hits", "evictions", "trunc_hits", "invariant_fails")
 
-# keep equal to cfg.tree_descent_cap: one leaf per descent, so a call that
-# returns this many leaves was cut off by the cap
-COLLECT_DESCENT_CAP = 1000
-
 # one paired_validation spec pulls up to this many in a burst, over
 # games_at_once if need be, so a batch starts at once instead of trickling in
 # as selfplay games finish
@@ -50,7 +46,7 @@ class CallTotals:
     """Running column sums of the per-call rows from process_results, plus the
     number of calls, so a telemetry push never has to convert every row."""
 
-    N_COLS = 27
+    N_COLS = 26
 
     def __init__(self):
         self.reset()
@@ -608,14 +604,14 @@ class GameLooper(object):
         leafs_clean = nn + nt + nc_clean
 
         fastpaths = nt + nc
-        f_stop = int(n_leafs >= COLLECT_DESCENT_CAP)
-        # came back with fewer new leaves than asked: blocked or early stop
-        short = int(not f_stop and nn < asked)
+        # came back with fewer new leaves than asked: blocked, early stop or
+        # the descent cap
+        short = int(nn < asked)
 
         # the call's step in mbs_schedule: 2 or less, 4, 8, 16 and up
         step = [sched <= 2, 2 < sched <= 4, 4 < sched <= 8, sched > 8]
         counts.add((
-            nn, fastpaths, nt, nc, f_stop, short,
+            nn, fastpaths, nt, nc, short,
             bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, sn, sd, shp, *map(int, step),
             nc_clean, leafs_clean, res.count_proven,
         ), scout_max_ply=smp)
@@ -735,7 +731,7 @@ class GameLooper(object):
 
         col = counts.cols
 
-        (s_collected, s_fast, s_terminals, s_cached, s_fast_stops,
+        (s_collected, s_fast, s_terminals, s_cached,
          s_short, s_blocked, s_puct, s_must_visit, s_skipped,
          s_pruned, s_penalty, s_depth, s_sharp, s_scout, s_scout_found, s_scout_us,
          s_scout_nodes, s_scout_depth, s_scout_hit_ply,
@@ -800,7 +796,6 @@ class GameLooper(object):
             "s_cached": s_cached,
             "s_cached_clean": s_cached_clean,
             "s_leaves_clean": s_leaves_clean,
-            "s_fast_stops": s_fast_stops,
             "s_short": s_short,
             "s_mbs2": s_mbs2, "s_mbs4": s_mbs4, "s_mbs8": s_mbs8, "s_mbs16": s_mbs16,
 

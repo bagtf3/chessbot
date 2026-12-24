@@ -36,7 +36,7 @@ REQ = struct.Struct("<II")
 REP = struct.Struct("<I")
 
 
-def _out_names(sess):
+def output_names(sess):
     names = [o.name for o in sess.get_outputs()]
     return ["policy_logits", "value_out", "mch_out"] if "mch_out" in names else ["policy_logits", "value_out"]
 
@@ -47,7 +47,7 @@ def load_sessions(cmd, spec):
                 for _ in range(spec["n_threads"])]
     dummy = enc_dummy(spec["max_bs"])
     for sess in sessions:
-        sess.run(_out_names(sess), {"enc_in": dummy})
+        sess.run(output_names(sess), {"enc_in": dummy})
     return sessions
 
 
@@ -112,7 +112,7 @@ def server_main(spec, first_load, reqs, reps, ctrl, ready_q, ready_ev,
                     return
                 i, seq, n = job
                 s = slots[i]
-                run_names = _out_names(sess)
+                run_names = output_names(sess)
                 res = sess.run(run_names, {"enc_in": s["enc"][:n]})
                 s["pol"][:n] = res[0]
                 s["wdl"][:n] = res[1]

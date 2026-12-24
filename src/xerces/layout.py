@@ -88,7 +88,7 @@ class LineageLayout:
     def historic_dir(self) -> str:
         return os.getenv("BOOTSTRAP_PKL_GZ", "")
 
-    # --- Top-level files ---
+    # Top-level files
     @property
     def config_yaml(self) -> str:
         return os.path.join(self.root, "config.yaml")
@@ -105,7 +105,7 @@ class LineageLayout:
     def analyze_pkl(self) -> str:
         return os.path.join(self.root, "analyze_results_combined.pkl")
 
-    # --- Models (fixed names, rotated in place) ---
+    # Models (fixed names, rotated in place)
     @property
     def models_dir(self) -> str:
         return os.path.join(self.root, "models")
@@ -152,7 +152,7 @@ class LineageLayout:
     def run_minus5_model(self) -> str:
         return os.path.join(self.models_dir, "run_minus5.pt")
 
-    # --- Buffers (one continuous set across all runs) ---
+    # Buffers (one continuous set across all runs)
     @property
     def buffers_dir(self) -> str:
         return os.path.join(self.root, "buffers")
@@ -183,7 +183,7 @@ class LineageLayout:
         """Search-controller trajectory shards labelled by rescore."""
         return os.path.join(self.buffers_dir, "ctrl")
 
-    # --- Staging (single inbox / scratch area for the whole lineage) ---
+    # Staging (single inbox / scratch area for the whole lineage)
     @property
     def staging_dir(self) -> str:
         return os.path.join(self.root, "staging")
@@ -204,7 +204,7 @@ class LineageLayout:
     def lc0_backlog_file(self) -> str:
         return os.path.join(self.staging_dir, "lc0_backlog.pkl")
 
-    # --- CSV & Validation ---
+    # CSV & Validation
     @property
     def csv_dir(self) -> str:
         return os.path.join(self.root, "csv")
@@ -237,7 +237,7 @@ class LineageLayout:
     def validation_history_jsonl(self) -> str:
         return os.path.join(self.csv_dir, "validation_history.jsonl")
 
-    # --- Per-run game logs & indices ---
+    # Per-run game logs & indices
     @property
     def runs_dir(self) -> str:
         return os.path.join(self.root, "runs")

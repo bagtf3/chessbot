@@ -774,9 +774,8 @@ class SelfPlayRunner:
     def maybe_respawn_workers(self):
         """Backfill the fleet after a crash.
 
-        Rounds used to hide worker deaths by rebuilding the fleet at every
-        boundary. Roundless nothing does, so without this a 50k-game run
-        degrades 3 -> 2 -> 1 and then exits with budget left.
+        Nothing else replaces a dead worker: without this a long run loses
+        them one by one and exits with budget left.
         """
         if not self.fleet_wanted():
             return 0

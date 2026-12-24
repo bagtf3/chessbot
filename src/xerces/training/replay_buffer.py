@@ -2,33 +2,23 @@
 data pipeline.
 
 Record schema (used uniformly regardless of source file format):
-    (x, mask, policy, Y, vwht, pwht, source)
+    (x, mask, policy, Y, vwht, pwht, source, md)
 - x: board encoding array (int, model-input token sequence)
-- mask: always None. Records written before the sparse-policy change carry a
-  1858-element list of 0/1 legal flags here; nothing reads it. The slot is
-  kept so tuple arity stays 7 and no element is renumbered.
-- policy: either a dense float32[1858] (old records) or a sparse (int16
-  indices, float32 values) pair. At ~1.5% density the sparse form is what makes shards cheap to write and
-  cheap to unpickle. Detect per record with is_sparse_policy; densify at the
-  point of use with densify_policy / stack_policies. Both forms are
-  supported indefinitely -- there is no migration pass, and a single shard
-  can hold a mix, because run_selfplay reloads remaining_untrained straight
-  into the live buffer without normalising. Never densify inside read_shard:
-  records staying sparse through the read is the whole point. Primary shards
-  self-convert as shuffle_rewrite_primary rewrites them each retrain;
-  replay and historic simply age out.
+- mask: None. The slot keeps the other positions fixed; nothing reads it.
+- policy: a sparse (int16 indices, float32 values) pair, or a dense
+  float32[1858]. One shard can hold both. Detect per record with
+  is_sparse_policy; densify at the point of use with densify_policy /
+  stack_policies, never inside read_shard.
 - Y: float32[3] WDL target
 - vwht, pwht: value/policy sample weights
 - source: provenance tag string for real selfplay data; None for old
-  untagged historic records; SEED_SOURCE for the bootstrap-seeded primary/
-  remaining_untrained records (see seed_selfplay_buffers), which do carry
-  one. For validation grouping (eval_metrics.plot_source) SEED_SOURCE and None
+  untagged historic records; SEED_SOURCE for the bootstrap-seeded records
+  (see seed_selfplay_buffers). For validation grouping (eval_metrics.plot_source) SEED_SOURCE and None
   both map to "historic" -- they are pretrain-distribution records, not
-  selfplay output. Anything starting with "lc0" maps to "lc0"; the
-  lc0_pv/lc0_blunder/lc0_enrich distinction survives only in the
-  print_sample_stats counters. SF_SOURCE marks Stockfish-played plies from
+  selfplay output. Anything starting with "lc0" maps to "lc0". SF_SOURCE marks Stockfish-played plies from
   vs_stockfish games: they train with the xc0 records but stay out of the
   xc0 primary validation slice.
+- md: signed STM mate distance in plies, 0 when no mate is known
 """
 import gzip
 import os
@@ -458,8 +448,7 @@ class LiveBuffer:
         self.keys.extend(keys if keys is not None else [None] * len(records))
 
     def load_records(self, records, key=None):
-        """Replace the pool wholesale. Used by the state-reload and
-        remaining_untrained paths, whose records outlive the key list; None
+        """Replace the pool wholesale, for records reloaded from disk; None
         keys make maybe_flush re-derive each slot from the record's own x, so a
         restart weights its carryover identically to records that never left
         memory."""
@@ -488,8 +477,8 @@ class LiveBuffer:
 
     def maybe_flush(self):
         """Write one shard if at capacity. Returns the written path, or
-        None if not yet full. Call in a loop if bulk-loading (e.g. from
-        remaining_untrained.pkl) could fill more than one shard at once."""
+        None if not yet full. Call in a loop if bulk-loading
+        could fill more than one shard at once."""
         if len(self.records) < self.capacity:
             return None
         return self.write_shard(*self.take(self.shard_size))

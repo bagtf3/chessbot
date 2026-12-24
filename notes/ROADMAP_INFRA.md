@@ -203,10 +203,8 @@ and `explore_new_layout.py`.
   positions into more than one of `fit_checkin`, `historic_val`, and
   `primary`. Partition val shards disjointly before the next fresh pretrain
   seeding.
-- **Dead code & broken legacy scripts**: remove unused helpers in
-  `train_pytorch.py` (`cpu_opt_state`, `cpu_state`, `shorten_path`) and fix or delete
-  `scripts/run_validation_only.py` if it references removed config/csv
-  constants.
+- **Broken legacy scripts**: fix or delete `scripts/run_validation_only.py` if it
+  references removed config/csv constants.
 - **cp1252 safety**: replace the non-ASCII `+-` glyph in
   `pretrain_v2_wsd_swa_experiment.py:1305` print.
 

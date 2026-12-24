@@ -115,8 +115,6 @@ ACC_EMA_SPAN = 20000
 # accumulators reset on print, so this is the cadence and the window both
 STATS_WINDOW_GAMES = 200
 CTRL_WINDOW_GAMES = 100
-# SF rescore search caps. cfg.rescore_movetime_ms is the tunable budget; the
-# catch-up trim and the depth backstop stay fixed so there is one knob.
 
 C = 0.9699
 D = d = np.arctanh(0.5)
@@ -405,10 +403,8 @@ class Rescorer(object):
         self.sf_depth_count = 0
         self.current_movetime_ms = 0
 
-        # search controller, xc0's own moves only; printed and dropped every
-        # CTRL_WINDOW_GAMES games
-        # running sums since this process started; printed every
-        # CTRL_WINDOW_GAMES games
+        # search controller, xc0's own moves only: running sums since this
+        # process started, printed every CTRL_WINDOW_GAMES games
         self.ctrl_acc = CtrlStats()
         self.ctrl_games = 0
 
@@ -616,7 +612,8 @@ class Rescorer(object):
         return float(kl_divergence(Y, nn)) if nn is not None else 0.0
 
     def admit(self, entry, okey, tsl, klv, klp, shaky, is_draw, n_legal):
-        """The one way into live_buffer. Returns True if the sample was taken."""
+        """Acceptance sampling into live_buffer; a proven mate always gets in.
+        lc0 teacher samples skip this. Returns True if the sample was taken."""
         if entry[7] != 0:
             self.live_buffer.append(entry, okey)
             return True
@@ -751,8 +748,8 @@ class Rescorer(object):
         skip_all_training = is_validation_game
 
         # snapshot config fields so hot-reloads don't affect an in-flight game.
-        # prior_clip_max and the KL boosts are read live instead: a reload of
-        # those applies to every target built from then on.
+        # prior_clip_max is read live instead: a reload applies to every target
+        # built from then on.
         game_cfg = SimpleNamespace(
             rescore_equiv_min=cfg.rescore_equiv_min,
             rescore_equiv_max=cfg.rescore_equiv_max,
@@ -1618,7 +1615,7 @@ class Rescorer(object):
     def write_lean_record(self, game_state, cpl_by_ply, reviewable=None):
         """Transform the fat {header, plies} into the on-disk retrain-ready
         record: STM-POV lean plies (+ fat extras when reviewable), write
-        <game_id>.pkl.gz, append the final game_index row, drop the looper .pkl."""
+        <game_id>.pkl.zst, append the final game_index row, drop the looper .pkl."""
         header = dict(game_state['header'])
         plies_in = game_state['plies']
         if reviewable is None:
@@ -2228,7 +2225,7 @@ def combine_analysis_staging(run_dir):
 def save_analysis_chunk_simple(run_dir, batch):
     """
     Build a combined-style object for `batch` (list of analysis_out dicts)
-    and write it as one pickle into run_dir/analysis_staging/ with a unique
+    and write it as one pickle into staging/analysis_staging/ with a unique
     filename. No tmp file, no exceptions swallowed.
     """
     staging = LineageLayout(run_dir).analysis_staging_dir

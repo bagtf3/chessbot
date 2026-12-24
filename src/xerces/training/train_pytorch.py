@@ -10,16 +10,6 @@ from xerces.training.pretrain_data import XC0BPA_WIDTH
 from xerces.training.replay_buffer import POLICY_DIM, stack_policies
 
 
-def enforce_pytorch_gpu_or_die(max_tries=5, sleep_s=1.0):
-    import time
-    for _ in range(max_tries):
-        if torch.cuda.is_available():
-            print(f"[pytorch] GPU: {torch.cuda.get_device_name(0)}")
-            return
-        time.sleep(sleep_s)
-    raise RuntimeError("PyTorch sees no CUDA GPU. Refusing to run on CPU.")
-
-
 FALLBACK_ARCH = "m137_4g10t_d256s"
 
 # TEMPORARY cap on how many records retrain_pt puts on the GPU at once.
@@ -29,11 +19,8 @@ VRAM_CHUNK = 5120
 # GradScaler start and ceiling: one notch below this model's known overflow
 # point, so the scaler's growth never probes into an overflow-skipped step
 MAX_GRAD_SCALE = 3 * 2 ** 15
-# a non-finite grad norm with a finite loss halves the scale and reruns the
-# step, up to this many times; past that, or with a non-finite loss, the
-# update is skipped
-MAX_STEP_RETRIES = 4
-# a batch with a non-finite loss is saved here (in the run dir) and skipped
+# folder named in the overflow report. A non-finite step is skipped; its batch
+# is not saved.
 INF_LOSS_DIR = "inf_loss_batches"
 
 # Policy CE is masked to legal moves (legal = policy target > 0; every legal
@@ -206,12 +193,6 @@ TIER_CSV             = "tier_tracking.csv"
 TIER_CHUNK           = 2048
 
 
-def shorten_path(p):
-    parts = p.replace("\\", "/").split("/")
-    idx = next((i for i, x in enumerate(parts) if x == "selfplay_runs"), None)
-    return "/".join(parts[idx:]) if idx is not None else p
-
-
 def log_policy_mask_status(model):
     ph = getattr(model, "policy_head", None)
     buf = getattr(ph, "sometimes_legal", None) if ph is not None else None
@@ -236,30 +217,9 @@ def log_policy_mask_status(model):
         print(f"[load_pt_model] policy_head.sometimes_legal: WARN expected 1858 got {n}")
 
 
-def companion_pt(ts_path: str) -> str:
-    """Return the state_dict companion path for a .ts file."""
-    return ts_path[:-3] + ".pt"
-
-
 def load_pt_model(path, log_params=False):
-    """Returns (model, arch_or_None).
-    .ts path: loads ScriptModule directly (no architecture dependency).
-              arch read from companion .pt metadata if present.
-    .pt path: loads state_dict checkpoint and rebuilds the model from its arch name.
-    """
-    if path.endswith(".ts"):
-        pt_path = companion_pt(path)
-        if os.path.exists(pt_path):
-            meta = torch.load(pt_path, map_location="cpu")
-            if isinstance(meta, dict) and "model" in meta:
-                from xerces.models.registry import build_model
-                arch = meta.get("arch", FALLBACK_ARCH)
-                model = build_model(arch, log_params=log_params)
-                model.load_state_dict(meta["model"], strict=False)
-                log_policy_mask_status(model)
-                return model, arch
-        # fallback: ScriptModule (inference only, no backprop)
-        return torch.jit.load(path, map_location="cpu"), None
+    """Load a .pt checkpoint and rebuild the model from its arch name. Returns
+    (model, arch)."""
     from xerces.models.registry import build_model
     obj = torch.load(path, map_location="cpu")
     if isinstance(obj, dict) and "model" in obj:
@@ -276,39 +236,8 @@ def load_pt_model(path, log_params=False):
     raise ValueError(f"[pytorch] unrecognized checkpoint format in {path}")
 
 
-def save_pt_model(model, path, arch=None, opt=None, trace=True, quiet=False):
-    """Save model.
-    .ts path: TorchScript trace for inference + companion .pt state_dict for training.
-    .pt path: state_dict dict only.
-
-    trace=False writes only the companion. Nothing reads the trace on the
-    selfplay path: export_to_onnx loads the .pt. The model is moved and halved
-    either way, so the companion is byte-identical to the traced case.
-    """
-    if path.endswith(".ts"):
-        trace_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        use_fp16 = trace_device.type == "cuda"
-        trace_model = model.to(trace_device).half().eval() if use_fp16 else model.to(trace_device).eval()
-        if not trace:
-            pt_path = companion_pt(path)
-            torch.save({"model": model.state_dict(), "arch": arch}, pt_path)
-            if not quiet:
-                print(f"[pytorch] weights saved -> {os.path.basename(pt_path)}")
-            return
-        if isinstance(trace_model, torch.jit.ScriptModule):
-            torch.jit.save(trace_model, path)
-        else:
-            dummy = torch.zeros(1, XC0BPA_WIDTH, dtype=torch.uint8,
-                                device=trace_device)
-            with torch.no_grad():
-                traced = torch.jit.trace(trace_model, dummy)
-            torch.jit.save(traced, path)
-        print(f"[pytorch] TorchScript saved -> {os.path.basename(path)}")
-        pt_path = companion_pt(path)
-        payload = {"model": model.state_dict(), "arch": arch}
-        torch.save(payload, pt_path)
-        print(f"[pytorch] companion weights saved -> {os.path.basename(pt_path)}")
-        return
+def save_pt_model(model, path, arch=None, opt=None, quiet=False):
+    """Write the state_dict and arch name, plus the optimizer state if given."""
     payload = {"model": model.state_dict(), "arch": arch}
     if opt is not None:
         payload["opt"] = opt.state_dict()
@@ -380,14 +309,6 @@ def load_opt_state(model, opt, sd, device):
                 param_state[k] = v.to(device)
         if 'step' in param_state:   # fused Adam wants step as fp32
             param_state['step'] = param_state['step'].float()
-
-
-def cpu_opt_state(model, opt):
-    """A CPU copy of flat_opt_state, kept beside a weights snapshot."""
-    sd = flat_opt_state(model, opt)
-    state = {k: {kk: (v.detach().to("cpu", copy=True) if torch.is_tensor(v) else v)
-                 for kk, v in ps.items()} for k, ps in sd["state"].items()}
-    return {"state": state, "param_groups": [dict(g) for g in sd["param_groups"]]}
 
 
 def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
@@ -815,10 +736,6 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
     return stats, tier_rows
 
 
-def cpu_state(model):
-    return {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
-
-
 def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                label="", timings=None, model=None, arch=None,
                post_eval=None, md=None):
@@ -1176,8 +1093,8 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         tmp_player = layout.player_model + ".tmp"
         tmp_opt = layout.player_opt + ".tmp"
         tmp_muon_opt = (layout.muon_opt + ".tmp") if muon_opt is not None else None
-        save_pt_model(model, tmp_trainer, arch, trace=False, quiet=True)
-        save_pt_model(swa_model, tmp_player, arch, trace=False, quiet=True)
+        save_pt_model(model, tmp_trainer, arch, quiet=True)
+        save_pt_model(swa_model, tmp_player, arch, quiet=True)
         torch.save(opt_state_to_save, tmp_opt)
         if tmp_muon_opt is not None:
             torch.save(muon_opt.state_dict(), tmp_muon_opt)
@@ -1191,15 +1108,13 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         torch.save(opt_state_to_save, opt_state_path)
         if muon_opt is not None:
             torch.save(muon_opt.state_dict(), muon_opt_path)
-        weights_path = companion_pt(model_path) if model_path.endswith(".ts") \
-            else model_path
-        bak_path = weights_path[:-3] + "_backup.pt"
-        if os.path.exists(weights_path):
+        bak_path = os.path.splitext(model_path)[0] + "_backup.pt"
+        if os.path.exists(model_path):
             try:
-                os.replace(weights_path, bak_path)
+                os.replace(model_path, bak_path)
             except Exception as e:
                 print(f"{tag} failed to backup existing model:", e)
-        save_pt_model(swa_model, model_path, arch, trace=False, quiet=True)
+        save_pt_model(swa_model, model_path, arch, quiet=True)
     if overflows:
         inf = [b for b, _, ok, _ in overflows if not ok]
         print(f"{tag} overflow {len(overflows)}: "

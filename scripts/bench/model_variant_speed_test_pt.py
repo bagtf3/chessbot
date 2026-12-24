@@ -62,9 +62,7 @@ def parse_args():
     return p.parse_args()
 
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 def random_rows(batch_size):
     """(B, 1349) uint8 in the pyfastchess xc0-bpa layout: packed bit planes,
@@ -181,9 +179,7 @@ def display_cached_result(label, cached, batch_sizes):
     return out
 
 
-# ---------------------------------------------------------------------------
 # Inference wrappers
-# ---------------------------------------------------------------------------
 
 def make_pt_eager_infer(model, device):
     model = model.half().to(device).eval()
@@ -320,9 +316,7 @@ def make_trt_infer(onnx_path, cache_dir, max_bs=512):
     return infer, session
 
 
-# ---------------------------------------------------------------------------
 # Speed test
-# ---------------------------------------------------------------------------
 
 def speed_test(label, infer_fn, batch_sizes):
     print(f"\n  {'-'*56}")
@@ -346,9 +340,7 @@ def speed_test(label, infer_fn, batch_sizes):
     return results
 
 
-# ---------------------------------------------------------------------------
 # Main
-# ---------------------------------------------------------------------------
 
 def print_summary_table(all_results, batch_sizes):
     TABLE_BS = sorted(batch_sizes)

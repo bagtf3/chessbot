@@ -71,7 +71,7 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
         ax.legend(fontsize=8)
         return ma
 
-    # ---- figure 1: 2x2 ----
+    # figure 1: 2x2
     fig, axes = plt.subplots(2, 2, figsize=(12, 8))
     if title:
         fig.suptitle(title, fontsize=12)
@@ -128,7 +128,7 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
 
     plt.tight_layout()
 
-    # ---- figure 2: 2x3 ----
+    # figure 2: 2x3
     fig2, axs2d = plt.subplots(2, 3, figsize=(15, 8))
     if title:
         fig2.suptitle(title, fontsize=12)
@@ -257,7 +257,7 @@ def plot_training_progress(metrics_history, epoch=None, ma_max=50, hide_first=10
 
     plt.tight_layout()
 
-    # ---- figure 3 (optional): MCH health, before->after C & D, vitals ----
+    # figure 3 (optional): MCH health, before->after C & D, vitals
     has_fig3 = any(
         c in df.columns and not df[c].isna().all()
         for c in ("mch_hn_fp", "holdout_after_loss", "d_primary_after_loss",

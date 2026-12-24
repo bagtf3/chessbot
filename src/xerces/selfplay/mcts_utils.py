@@ -120,11 +120,7 @@ def build_raw_visits_sparse(board, ucis, visits):
 
 
 def get_tablebase():
-    """Open the syzygy tablebase once per process and reuse the handle.
-
-    It used to be opened and closed inside the per-ply terminal check, which
-    reopened the tablebase files on every probe.
-    """
+    """Open the syzygy tablebase once per process and reuse the handle."""
     global TABLEBASE
     if TABLEBASE is None and ENDGAME_LOC and os.path.isdir(ENDGAME_LOC):
         TABLEBASE = chess.syzygy.open_tablebase(ENDGAME_LOC)

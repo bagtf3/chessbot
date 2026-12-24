@@ -169,7 +169,7 @@ def opening_key(board, ply_from_start):
     return int(board.hash() & FREQ_MASK)
 
 
-# ---- sources (main) ----
+# sources (main)
 
 def lc0_tag(path):
     return "lc0_" + os.path.basename(path).replace(".tar", "").split("--")[-1]
@@ -295,7 +295,7 @@ def round_robin(iters, size):
         yield bundle
 
 
-# ---- worker ----
+# worker
 
 class SFChecker(threading.Thread):
     """One SF engine per worker, async. A job is one game's tail: per ply its
@@ -483,7 +483,7 @@ class Worker:
         self.sf.in_q.put(None)
         self.send_block(final=True)
 
-    # ---- lc0 ----
+    # lc0
 
     def lc0_game(self, ref, src):
         if isinstance(ref, tuple):
@@ -561,7 +561,7 @@ class Worker:
         self.stats["lc0_games"] += 1
         self.stats["lc0_plies"] += len(samples)
 
-    # ---- xc0 ----
+    # xc0
 
     def xc0_game(self, ref, src):
         import pickle
@@ -737,7 +737,7 @@ def worker_main(wid, src_ids, work_q, result_q, teacher_q):
         os._exit(code)
 
 
-# ---- teacher (one bt4 forward pass per position, no search) ----
+# teacher (one bt4 forward pass per position, no search)
 
 def teacher_cache():
     """The builder's TRT cache, seeded with the shared cache's bt4 ONNX, engine
@@ -825,7 +825,7 @@ class Teacher:
             self.proc.terminate()
 
 
-# ---- main: acceptance, buffer, writers ----
+# main: acceptance, buffer, writers
 
 class Acceptor:
     def __init__(self, src_names):

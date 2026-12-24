@@ -360,9 +360,8 @@ def hold_out(files, sizes, spare, rng, procs):
 
 
 class TrajectoryPool:
-    """Async draining shuffle buffer over the training shards, after
-    bootstrap_model_async_sparse_pkl's AsyncShardPool. Loader processes read
-    shards, in a fresh random order every pass, into a pool topped up to
+    """Async draining shuffle buffer over the training shards. Loader processes
+    read shards, in a fresh random order every pass, into a pool topped up to
     POOL_HIGH whenever it drains below POOL_LOW; extra trajectories (held-out
     shard leftovers) join every pass. A prefetch thread draws each batch at
     random from the pool and removes it, so a pass serves every trajectory

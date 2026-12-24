@@ -1,8 +1,7 @@
 """Single owner of the centipawn-loss rules.
 
-The rescorer, the teacher audit and the blunder pool each used to compute
-their own loss, so their CPL numbers were never comparable. A scorer is built
-per call site from one ScoringRules, which is what keeps them in step.
+A scorer is built per call site from one ScoringRules, which keeps every CPL
+number comparable.
 """
 from dataclasses import dataclass
 

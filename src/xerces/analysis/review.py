@@ -16,7 +16,7 @@ SCOUT_US_EMA_SEED = 38.0
 # per-window counts, as opposed to the rates and gauges alongside them in the
 # telemetry dict. Only these get scaled onto the print's span.
 COUNTER_KEYS = (
-    "n_groups", "s_collected", "s_fast", "s_terminals", "s_cached",
+    "n_groups", "s_collected", "s_fast", "s_terminals", "s_proven", "s_cached",
     "s_cached_clean", "s_leaves_clean",
     "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16", "s_blocked", "s_puct", "s_must_visit",
     "s_skipped", "s_pruned", "s_penalty", "s_depth", "s_sharp", "s_scout",
@@ -1784,7 +1784,8 @@ class RecordKeeper(object):
 
         to_sum = [
             "mps", "lps", "n_active", "n_groups", "s_collected", "s_fast",
-            "s_terminals", "s_cached", "s_cached_clean", "s_leaves_clean",
+            "s_terminals", "s_proven", "s_cached", "s_cached_clean",
+            "s_leaves_clean",
             "s_fast_stops", "s_short", "s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16",
             "s_blocked", "s_puct", "preds_per_second", "calls_per_s",
 
@@ -1966,10 +1967,10 @@ class RecordKeeper(object):
 
         s_collected = summed.get("s_collected", 0)
         s_terminals = summed.get("s_terminals", 0)
+        s_proven = summed.get("s_proven", 0)
         s_cached = summed.get("s_cached", 0)
         s_cached_clean = summed.get("s_cached_clean", 0)
         s_leaves_clean = summed.get("s_leaves_clean", 0)
-        s_short = summed.get("s_short", 0)
         s_blocked = summed.get("s_blocked", 0)
         s_puct = summed.get("s_puct", 0)
         s_depth = summed.get("s_depth", 0)
@@ -1993,9 +1994,10 @@ class RecordKeeper(object):
             pct_cached_overall = 100.0 * s_cached_clean / s_leaves_clean
         else:
             pct_cached_overall = 100.0 * s_cached / max(1, total_overall)
-        pct_term_overall = 100.0 * s_terminals / max(1, total_overall)
+        # s_terminals includes the proven ones; the two print separately
+        term_pct = 100.0 * (s_terminals - s_proven) / max(1, total_overall)
+        proven_pct = 100.0 * s_proven / max(1, total_overall)
 
-        short_pct = 100.0 * s_short / n_groups
         mbs_pct = [100.0 * summed.get(k, 0) / n_groups
                    for k in ("s_mbs2", "s_mbs4", "s_mbs8", "s_mbs16")]
         n_preds = summed.get("n_preds", 0)
@@ -2071,34 +2073,34 @@ class RecordKeeper(object):
         console.out(" SEARCH ".center(LOG_WIDTH, "="))
         row(("active", f"{n_active:.0f}"), ("avg_ply", f"{avg_ply:.1f}"),
             ("last50", runtime or "-"))
-        row(("sims/move", f"{sims_per_move:.0f}"),
+        row(("games/pass", f"{games_per_pass:.1f}"),
+            ("sims/move", f"{sims_per_move:.0f}"),
             ("new/move", f"{new_per_move:.0f} ({new_per_sim:.2f})"))
         row(("preds/s", f"{realized_preds_per_sec:.0f}"),
             ("ideal", f"{preds_per_sec:.0f}"), ("duty", f"{duty_cycle * 100:.1f}%"))
         row(("fill", f"{apl:.1f}"), ("wait", f"{pred_wait:.3f}s"),
             ("gap", f"{infer_gap:.3f}s"))
         console.out("")
-        row(("puct evals", compact_count(s_puct)),
-            ("evals/leaf", f"{puct_per_leaf:.0f}"), ("depth", f"{avg_depth:.1f}"))
         row(("leaves", compact_count(total_overall)),
             ("new leaves", compact_count(s_collected)),
             ("cached", f"{pct_cached_overall:.1f}%"))
-        console.out(f"{'calls/s':<15}{summed.get('calls_per_s', 0.0):<7.0f}"
-                    f"{'games/pass':<12}{games_per_pass:<9.1f}"
-                    f"got/req {avg_new:.2f}/{avged['mbs']:.2f}")
-        row(("short", f"{short_pct:.1f}%"), ("blocked", f"{blocked_pct:.1f}%"),
-            ("terminal", f"{pct_term_overall:.1f}%"))
+        row(("puct evals", compact_count(s_puct)),
+            ("evals/leaf", f"{puct_per_leaf:.0f}"), ("depth", f"{avg_depth:.1f}"))
+        row(("calls/s", f"{summed.get('calls_per_s', 0.0):.0f}"), ("", ""),
+            ("got/req", f"{avg_new:.2f}/{avged['mbs']:.2f}"))
         # % of calls at each mbs_schedule step (leaves asked): 2, 4, 8, 16+
         steps = "/".join(f"{x:.0f}" for x in mbs_pct)
         console.out(f"{'mbs':<15}{'2/4/8/16':<12}{steps}")
         console.out("")
         row(("avoid", f"{avoided_r:.2f}"), ("avoid/leaf", f"{avoid_per_leaf:.0f}"),
             ("skip/prune", f"{skip_to_prune:.0f}"))
-        row(("must_visit", f"{must_pct:.1f}%"), ("sharp boost", f"{sharp_pct:.1f}%"))
-        # EMAs over prints: mates found/scout calls, found %, us per call
-        found = (f"{compact_count(found_ema)}/{compact_count(calls_ema)} "
-                 f"{found_pct:.1f}%  {self.scout_us_ema:.0f}us")
-        console.out(f"{'scout':<15}{found:<28}{'nodes/c':<12}{nodes}")
+        row(("must_visit", f"{must_pct:.1f}%"), ("M boost", f"{sharp_pct:.1f}%"))
+        # proven: nodes with a proven result used as exact leaves
+        row(("blocked", f"{blocked_pct:.1f}%"), ("terminal", f"{term_pct:.1f}%"),
+            ("proven", f"{proven_pct:.1f}%"))
         row(("scout depth", d), ("hit_ply", hp),
             ("max_ply", f"{self.scout_max_ply}"))
+        # EMAs over prints: calls, % that found a mate, us and nodes per call
+        row(("scout tries", compact_count(calls_ema)), ("hit rate", f"{found_pct:.1f}%"),
+            ("time/nodes", f"{self.scout_us_ema:.0f}us/{nodes}"))
         console.out("=" * LOG_WIDTH)

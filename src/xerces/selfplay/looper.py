@@ -50,7 +50,7 @@ class CallTotals:
     """Running column sums of the per-call rows from process_results, plus the
     number of calls, so a telemetry push never has to convert every row."""
 
-    N_COLS = 26
+    N_COLS = 27
 
     def __init__(self):
         self.reset()
@@ -617,7 +617,7 @@ class GameLooper(object):
         counts.add((
             nn, fastpaths, nt, nc, f_stop, short,
             bl, pu, mv, sk, pr, pen, dp, sh, sc, sf, su, sn, sd, shp, *map(int, step),
-            nc_clean, leafs_clean,
+            nc_clean, leafs_clean, res.count_proven,
         ), scout_max_ply=smp)
 
         return nn, n_leafs
@@ -740,7 +740,7 @@ class GameLooper(object):
          s_pruned, s_penalty, s_depth, s_sharp, s_scout, s_scout_found, s_scout_us,
          s_scout_nodes, s_scout_depth, s_scout_hit_ply,
          s_mbs2, s_mbs4, s_mbs8, s_mbs16,
-         s_cached_clean, s_leaves_clean) = (int(v) for v in col)
+         s_cached_clean, s_leaves_clean, s_proven) = (int(v) for v in col)
 
         win_moves = self.win_moves
         win_final_sims = self.win_final_sims
@@ -796,6 +796,7 @@ class GameLooper(object):
             "s_collected": s_collected,
             "s_fast": s_fast,
             "s_terminals": s_terminals,
+            "s_proven": s_proven,
             "s_cached": s_cached,
             "s_cached_clean": s_cached_clean,
             "s_leaves_clean": s_leaves_clean,

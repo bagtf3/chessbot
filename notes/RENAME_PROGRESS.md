@@ -112,8 +112,6 @@ only its imports checked.
 - `tests/test_ply_log.py`: one test failed once in step 2. It plays random moves and
   a game can end by checkmate before the ply it expects. That is the likely cause,
   not a proven one. The random seed is now fixed.
-- The `GATE_*` constants in `training/train_pytorch.py` were kept for `retrain_sim`
-  and have no user left.
 - `refactor/inventory_before.txt` lists the MD files at their old paths.
 - `xerces_training` has one unpushed commit (`4cc98e9`). Code not copied:
   `chunkparser`, `shufflebuffer`, `jsonparser`, `pretrain`, `train_model`, the rest
@@ -121,7 +119,9 @@ only its imports checked.
 
 ## Next
 1. Confirm one full retrain: report printed, new weights loaded, games resumed.
-2. Merge `pre-rename` into `dev` in both repos.
-3. Step 6: rename the GitHub repo, then let the main repo take over the `repos\xerces`
+2. With selfplay down, merge `retrain-cleanup` into `pre-rename`: retrain cleanup and the
+   rescore split. CPU tested only.
+3. Merge `pre-rename` into `dev` in both repos.
+4. Step 6: rename the GitHub repo, then let the main repo take over the `repos\xerces`
    name with selfplay down. `.claude/` has to be carried over; git does not track it.
-4. Step 7: docs. In progress.
+5. Step 7: docs. In progress.

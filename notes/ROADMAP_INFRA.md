@@ -222,8 +222,6 @@ and `explore_new_layout.py`.
 - **One trainer module** for pretrain (`scripts/train/pretrain_v2.py`) and
   retrain (`train_pytorch.py`). They duplicate checkpoint load, LR
   schedules and densify helpers.
-- **Split `rescore.py`**: SF analysis client, targets + admission, game
-  finalize + records, reports.
 - **`RecordKeeper`** moves out of `review.py` into a telemetry module next to
   `console.py`; `review.py` keeps only the viewer.
 - **`selfplay_runner.py`**: commands in their own module with one state
@@ -234,9 +232,8 @@ and `explore_new_layout.py`.
   introspection.
 - **`utils.py`** (grab bag): spread into the modules that use it.
 - **Dedupe**: `random_init` and `short_fen`; the mate helpers and the
-  WDL/score conversions split between `utils.py` and `rescore.py` go into
-  one small scoring module. `combine_analysis_staging` (rescore and
-  review) goes away with the scored-game store.
+  WDL/score conversions split between `utils.py` and `targets.py` go into
+  one small scoring module. `combine_analysis_staging` (`game_records.py`) goes away with the scored-game store.
 - **Prod vs experimental** (not decided): production = core + ctrl + sticky
   bounds/scout + sharp + contempt; `experimentation/` and the `sampleable`
   sweep machinery are the experimental side. Either two builds, or one

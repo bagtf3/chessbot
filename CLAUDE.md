@@ -26,7 +26,9 @@ Start Claude Code from the parent directory (`C:\Users\Bryan\repos\`) to access 
 ## Key Files
 - `src/xerces/selfplay/mcts_utils.py` — `MCTSTree` (wraps C++) and `ChessGame`
 - `src/xerces/selfplay/looper.py` — `GameLooper`, batched inference
-- `src/xerces/analysis/rescore.py` — post-hoc SF analysis, training data prep, rescoring
+- `src/xerces/analysis/rescore.py` — `Rescorer`: finished games through SF to samples and records
+- `src/xerces/analysis/` rescore parts — `targets.py`, `mates.py`, `admission.py`,
+  `lc0_corrections.py`, `game_records.py`, `rescore_report.py`
 - `src/xerces/analysis/review.py` — `GameViewer`, `RecordKeeper`, lc0 review tools
 - `src/xerces/config.py` — `Config` class (yaml/json/dict loadable)
 - `src/xerces/models/` — one file per kept model, shared parts in `helpers.py`,

@@ -1,6 +1,5 @@
-"""Search-controller collector: decision rules, continuation draws, targets,
-output, and exact check-ins on real trees driven by a fake NN and teacher."""
-import hashlib
+"""Search-controller collector: targets, output, and exact check-ins on
+real trees driven by a fake NN and teacher."""
 import os
 import pickle
 
@@ -9,74 +8,13 @@ import pytest
 import pyfastchess
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
 
+from chessbot import CTRL_MODEL
 from chessbot.config import Config
 from chessbot.experimentation import collector as C
 from chessbot.experimentation.runner import SfEval
 
-PROBS = {"full": 0.25, "stop": 0.25, "random": 0.5}
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 MATE_IN_ONE = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
-
-
-class FixedRng:
-    def __init__(self, *values):
-        self.values = list(values)
-
-    def random(self):
-        return self.values.pop(0)
-
-
-def test_dominance_strict_boundary():
-    eq = C.dominance([600, 300, 0], 901, 1201, 800)
-    assert eq["gap"] == eq["remaining"] == 300 and not eq["locked"]
-    assert C.dominance([601, 300, 0], 902, 1201, 800)["locked"]
-
-
-def test_dominance_needs_more_than_min_decision():
-    assert not C.dominance([800, 0], 800, 801, 800)["locked"]
-    assert C.dominance([801, 0], 801, 801, 800)["locked"]
-
-
-def test_dominance_unvisited_runner_up():
-    p = C.dominance([500, 0, 0], 501, 1000, 400)
-    assert p["runner_up_n"] == 0 and p["gap"] == 500 and p["locked"]
-
-
-def test_dominance_single_visited_child_of_many():
-    assert not C.dominance([300, 0, 0, 0], 301, 700, 200)["locked"]
-
-
-def test_continuation_branches():
-    assert C.sample_continuation(FixedRng(0.1, 0.9), 5, PROBS) == ("full", "full", 5)
-    assert C.sample_continuation(FixedRng(0.3, 0.9), 5, PROBS) == ("stop", "stop", 0)
-    drawn, eff, k = C.sample_continuation(FixedRng(0.7, 0.0), 5, PROBS)
-    assert (drawn, eff, k) == ("random", "random", 1)
-    assert C.sample_continuation(FixedRng(0.7, 0.999), 5, PROBS)[2] == 4
-
-
-def test_continuation_short_remainders():
-    assert C.sample_continuation(FixedRng(0.1, 0.5), 0, PROBS) == ("full", "stop", 0)
-    assert C.sample_continuation(FixedRng(0.7, 0.2), 1, PROBS) == ("random", "stop", 0)
-    assert C.sample_continuation(FixedRng(0.7, 0.8), 1, PROBS) == ("random", "full", 1)
-    assert C.sample_continuation(FixedRng(0.7, 0.99), 2, PROBS) == ("random", "random", 1)
-
-
-def test_random_endpoints_strictly_intermediate():
-    rng = np.random.default_rng(0)
-    seen = set()
-    for _ in range(2000):
-        drawn, eff, k = C.sample_continuation(rng, 6, PROBS)
-        if eff == "random":
-            seen.add(k)
-    assert seen == {1, 2, 3, 4, 5}
-
-
-def test_trajectory_rng_reproducible():
-    a = C.trajectory_rng(1, "c26k_close:42").random(4)
-    b = C.trajectory_rng(1, "c26k_close:42").random(4)
-    c = C.trajectory_rng(1, "c26k_close:43").random(4)
-    d = C.trajectory_rng(2, "c26k_close:42").random(4)
-    assert np.array_equal(a, b) and not np.array_equal(a, c) and not np.array_equal(a, d)
 
 
 def test_xc0_equiv_set():
@@ -186,7 +124,6 @@ def fake_nn(forest):
 
 def coll(**kw):
     out = dict(C.DEFAULTS)
-    out.update({"initial_budget": 1000, "min_decision_visits": 400, "global_cap": 4000})
     out.update(kw)
     return out
 
@@ -202,7 +139,7 @@ def spec(fen, tid="t0"):
 def run(trajs, teacher, forest, mbs=16, loops=200000):
     counts = {"cached": 0, "terminal": 0}
     for _ in range(loops):
-        if all(t.state == "finished" for t in trajs):
+        if all(t.state in ("finished", "skipped") for t in trajs):
             return counts
         teacher.drain()
         for t in trajs:
@@ -226,77 +163,62 @@ def cfg():
     return c
 
 
+@pytest.fixture
+def ctrl_cfg(cfg):
+    """The collection search config with its controller loaded, small budget."""
+    if not CTRL_MODEL or not os.path.isdir(CTRL_MODEL):
+        pytest.skip("no search controller on this machine")
+    c, _ = C.load_search()
+    c.update({"sims_ceiling": 1000, "ctrl_min_stop": 400, "effort_alpha": 0})
+    return c
+
+
 def check_rows(rec, interval=100):
     n = rec["root_visits"]
+    assert len(n) > 1
     assert np.array_equal(n, interval * np.arange(1, len(n) + 1))
     t = len(n)
     for name in ("checkins", "completed_backups", "stage_id", "child_n",
                  "child_n_done", "child_q", "targets", "target_valid"):
         assert len(rec[name]) == t, name
-    assert rec["checkins"].shape == (t, 64) and rec["context"].shape == (48,)
-    assert np.allclose(rec["checkins"][:, 0] * 40, np.arange(1, t + 1))
+    assert rec["checkins"].shape == (t, len(C.CHECK_IN_FEATURE_NAMES))
+    assert rec["context"].shape == (
+        len(C.NN_FEATURE_NAMES) + len(C.BOARD_FEATURE_NAMES),)
 
 
-def test_exact_checkins_through_terminal_runs(cfg):
+def test_proven_mate_is_skipped_unlabelled(cfg):
     teacher, forest = FakeTeacher(), MCTSForest()
     tr = C.Trajectory(spec(MATE_IN_ONE), cfg, coll(), teacher, forest)
-    counts = run([tr], teacher, forest)
-    rec = tr.record()
-    assert counts["terminal"] > 0
-    check_rows(rec)
+    run([tr], teacher, forest)
+    assert tr.state == "skipped" and tr.tree is None and not teacher.evals
 
 
-def test_exact_checkins_through_cache_hits(cfg):
+def test_leader_matches_tree_best(ctrl_cfg):
     teacher, forest = FakeTeacher(), MCTSForest()
-    first = C.Trajectory(spec(START, "a"), cfg, coll(), teacher, forest)
+    tr = C.Trajectory(spec(START), ctrl_cfg, coll(), teacher, forest)
+    leaders = []
+    orig = tr.snapshot_children
+
+    def spy(root_n):
+        ns = [d.N for d in tr.tree.root_child_details()]
+        assert ns == sorted(ns, reverse=True)
+        orig(root_n)
+        # the C++ most-visited pick; the Python wrapper's best() samples
+        leaders.append((tr.snaps[root_n]["move"],
+                        pyfastchess.MCTSTree.best(tr.tree)[0]))
+    tr.snapshot_children = spy
+    run([tr], teacher, forest)
+    assert len(leaders) > 1 and all(a == b for a, b in leaders)
+
+
+def test_exact_checkins_through_cache_hits(ctrl_cfg):
+    teacher, forest = FakeTeacher(), MCTSForest()
+    first = C.Trajectory(spec(START, "a"), ctrl_cfg, coll(), teacher, forest)
     run([first], teacher, forest)
-    second = C.Trajectory(spec(START, "b"), cfg, coll(), teacher, forest)
+    second = C.Trajectory(spec(START, "b"), ctrl_cfg, coll(), teacher, forest)
     counts = run([second], teacher, forest)
     assert counts["cached"] > 0
     check_rows(second.record())
-
-
-def test_leader_matches_tree_best(cfg):
-    teacher, forest = FakeTeacher(), MCTSForest()
-    tr = C.Trajectory(spec(START), cfg, coll(), teacher, forest)
-    leaders = []
-    orig = tr.on_checkin
-
-    def spy(root_n):
-        details = tr.tree.root_child_details()
-        ns = [d.N for d in details]
-        assert ns == sorted(ns, reverse=True)
-        # the C++ most-visited pick; the Python wrapper's best() samples
-        leaders.append((details[0].uci, pyfastchess.MCTSTree.best(tr.tree)[0]))
-        orig(root_n)
-    tr.on_checkin = spy
-    run([tr], teacher, forest)
-    assert leaders and all(a == b for a, b in leaders)
-
-
-def test_disapproval_extends_stages_to_global_cap(cfg):
-    teacher, forest = FakeTeacher(good=lambda uci: False), MCTSForest()
-    tr = C.Trajectory(spec(START), cfg,
-                      coll(initial_budget=300, min_decision_visits=100, global_cap=1200),
-                      teacher, forest)
-    run([tr], teacher, forest)
-    rec = tr.record()
-    check_rows(rec)
-    assert rec["end_reason"] == "global_cap" and rec["final_sims"] == 1200
-    assert [s["ceiling"] for s in rec["stages"]] == [300, 600, 1200]
-    assert [s["start_sims"] for s in rec["stages"]] == [100, 400, 700]
-    for s in rec["stages"]:
-        ref = s["reference"]
-        assert s["approved"] is False and ref["sims"] <= s["ceiling"]
-        assert rec["checkpoint_move"][ref["checkin"]] == ref["winner"]
-        assert rec["root_visits"][ref["checkin"]] == ref["sims"]
-    assert list(rec["root_visits"]).count(300) == 1
-    assert list(rec["root_visits"]).count(600) == 1
-    for sid, s in enumerate(rec["stages"]):
-        rows = rec["stage_id"] == sid
-        assert rec["root_visits"][rows].min() == s["start_sims"]
-        assert rec["root_visits"][rows].max() == s["ceiling"]
-    assert rec["continuation"] is None
 
 
 def test_teacher_latency_does_not_change_the_draw(cfg):
@@ -312,9 +234,9 @@ def test_teacher_latency_does_not_change_the_draw(cfg):
     assert ends[0] == ends[1]
 
 
-def test_record_round_trips(cfg, tmp_path):
+def test_record_round_trips(ctrl_cfg, tmp_path):
     teacher, forest = FakeTeacher(good=lambda uci: uci.startswith("e")), MCTSForest()
-    tr = C.Trajectory(spec(START), cfg, coll(), teacher, forest)
+    tr = C.Trajectory(spec(START), ctrl_cfg, coll(), teacher, forest)
     run([tr], teacher, forest)
     out = C.Output(str(tmp_path), 10, "w0")
     out.write(tr.record())

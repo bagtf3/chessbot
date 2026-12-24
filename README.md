@@ -75,7 +75,6 @@ Re-run Stockfish on any position during game review via `sf <depth>`.
 
 # Quick Start
 
-    python scripts/init_new_run.py ...          # create a run dir and config
     python scripts/run_selfplay.py <run_tag>    # self-play + retrain loop
     python scripts/run_validation_only.py ...   # validation games only
 

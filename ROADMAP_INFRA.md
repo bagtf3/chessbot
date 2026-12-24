@@ -100,15 +100,6 @@ engines and the legacy `SFRescoreThread` pool:
 
 ## Retrain
 
-### Multi-epoch retraining with patience: DONE
-
-In `train_pytorch.py`: held-out shard scored every `EVAL_EVERY` batches,
-`PATIENCE` fails drop the LR (at most `LR_DROPS`), then stop; at least 1
-epoch, cap `MAX_EPOCHS`. Past epoch 1 a best needs `FIT_MIN_GAIN` on the
-tracked sets and a tightening held-out threshold.
-- Follow-up: tune the gates (`FIT_MIN_GAIN`, `HELD_TOL`, `HELD_TIGHTEN`)
-  from `patience_tracking.csv`.
-
 ### Robust worker -> runner messaging
 - Today the worker reports once, in `retrain_done`; a hard death (OOM
   kill, CUDA segfault, terminate) skips the crash wrapper and the runner
@@ -214,11 +205,10 @@ and `explore_new_layout.py`.
   seeding.
 - **Dead code & broken legacy scripts**: remove unused helpers in
   `train_pytorch.py` (`update_player_ema`, `player_state_path`,
-  `player_model_path`, `print_patience_header/row`, `cpu_opt_state`,
-  `cpu_state`, `retrain_lw_ema_update`, `shorten_path`, dead
-  `patience_eval_batches`) and fix or delete broken scripts referencing
-  removed config/csv constants (`scripts/init_new_run.py`,
-  `scripts/run_validation_only.py`, `scripts/bench/speedtest/bench.py`).
+  `player_model_path`, `cpu_opt_state`, `cpu_state`,
+  `retrain_lw_ema_update`, `shorten_path`) and fix or delete
+  `scripts/run_validation_only.py` if it references removed config/csv
+  constants.
 - **cp1252 safety**: replace the non-ASCII `+-` glyph in
   `pretrain_v2_wsd_swa_experiment.py:1305` print.
 

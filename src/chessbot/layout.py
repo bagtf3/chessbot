@@ -11,7 +11,7 @@ One folder per model lineage under selfplay_dir/<lineage>/:
                     lc0_backlog.pkl
     csv/            eval_overall.csv, eval_historic.csv, eval_xc0.csv,
                     eval_lc0.csv, eval_sf.csv, pretrain_progress.csv,
-                    patience_tracking.csv, tier_tracking.csv,
+                    tier_tracking.csv,
                     validation_history.jsonl, validation_latest.png
     runs/           run0/, run1/, ...   (lean & reviewable .pkl.zst game logs only)
     game_indices/   game_index_run0.json, game_index_run1.json, ...

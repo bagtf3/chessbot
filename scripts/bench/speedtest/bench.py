@@ -17,10 +17,12 @@ import psutil
 
 from pyfastchess import Board as fastboard
 from pyfastchess import MCTSForest, raw_cache_bulk_insert_np
+from pyfastchess import load_search_controller, search_controller_loaded
 from pyfastchess import priors_cache_clear, raw_cache_clear
 
+from chessbot import CTRL_MODEL
 from chessbot.config import Config
-from chessbot.mcts_utils import ChessGame, MCTSTree
+from chessbot.mcts_utils import ChessGame, MCTSTree, micro_batch_for
 
 from chessbot.game_utils import GameSpec
 
@@ -73,24 +75,42 @@ POOL_POLICY, POOL_WDL = build_pool()
 def stub_infer(keys_np, enc_np):
     """Deterministic fake eval derived only from the position zobrist."""
     idx = (keys_np.astype(U64) & POOL_MASK).astype(np.intp)
-    return POOL_POLICY[idx], POOL_WDL[idx]
+    return POOL_POLICY[idx], POOL_WDL[idx], np.zeros(len(idx), dtype=np.float32)
+
+
+def make_pt_infer(model):
+    """fwd((enc_np,)) -> (policy logits, wdl probs, mch), all float32 numpy.
+    fp16 on the GPU, fp32 on the CPU."""
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[bench] pt_eager on {device}")
+    model = model.to(device).eval()
+    if device == "cuda":
+        model = model.half()
+
+    def fwd(pair):
+        with torch.no_grad():
+            logits, value, mch = model(torch.from_numpy(pair[0]).to(device))
+        wdl = torch.softmax(value.float(), dim=-1)
+        return (logits.float().cpu().numpy(), wdl.cpu().numpy(),
+                mch.float().reshape(-1).cpu().numpy())
+
+    return fwd
 
 
 def build_real_infer(cfg):
     if cfg.inference_backend == "ort_trt":
-        from chessbot.infer_ort_trt import make_ort_trt_infer
+        from chessbot.infer_ort_trt import make_ort_trt_infer, selfplay_trt_paths
+        trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
         _, infer = make_ort_trt_infer(
-            cfg.model_path, cfg.trt_model_name, cfg.trt_cache,
-            cfg.macro_batch, encoding_type=cfg.encoding_type)
+            onnx_path, model_name, trt_dir, cfg.macro_batch)
     elif cfg.inference_backend == "pt_eager":
-        # eager is no longer a selfplay backend, but it stays here as a
-        # benchmark baseline. Load through load_pt_model rather than
-        # jit.load: retrain stopped writing the .ts, so the weights live in
-        # the companion .pt now.
-        from chessbot.train_pytorch import load_pt_model, make_pt_infer
-        model, _arch = load_pt_model(cfg.model_path)
-        _, infer = make_pt_infer(
-            model, max_bs=cfg.macro_batch, encoding_type=cfg.encoding_type)
+        # benchmark baseline only, not a selfplay backend
+        from chessbot.layout import LineageLayout
+        from chessbot.train_pytorch import load_pt_model
+        model, _arch = load_pt_model(LineageLayout.from_config(cfg).player_model)
+        infer = make_pt_infer(model)
     else:
         raise ValueError(f"unsupported backend: {cfg.inference_backend!r}")
 
@@ -129,11 +149,11 @@ def search(tree, forest, cfg, infer_fn, n_sims, batch, max_fastpath=1024):
         pruned += res.total_pruned
         tree.sims_completed_this_move += got
 
-        keys_np, enc_np = forest.get_all_history_tokens()
+        keys_np, enc_np = forest.get_all_leaf_rows()
         for i in range(0, len(keys_np), cfg.macro_batch):
             k = keys_np[i:i + cfg.macro_batch]
-            policy, wdl = infer_fn(k, enc_np[i:i + cfg.macro_batch])
-            raw_cache_bulk_insert_np(k, wdl, policy)
+            policy, wdl, mch = infer_fn(k, enc_np[i:i + cfg.macro_batch])
+            raw_cache_bulk_insert_np(k, wdl, policy, mch)
 
     return {
         "wall_s": time.perf_counter() - t0,
@@ -150,6 +170,7 @@ def run_position(cfg, fen, n_sims, infer_fn, batch, rebuild=False):
 
     board = fastboard(fen)
     tree = MCTSTree(board, cfg)
+    tree.set_params(sims_max=n_sims)
     forest = MCTSForest()
     forest.add_tree(tree)
 
@@ -163,6 +184,7 @@ def run_position(cfg, fen, n_sims, infer_fn, batch, rebuild=False):
         if mv is not None:
             tree.advance(board, mv)
             tree.reset_for_new_move()
+            tree.set_params(sims_max=n_sims)
             tree.sims_completed_this_move = 0
             warm = search(tree, forest, cfg, infer_fn, n_sims, batch)
             out["rebuild_wall_s"] = warm["wall_s"]
@@ -212,6 +234,9 @@ def run_loop_bench(fixtures, cfg, infer_fn, n_games=None, max_plies=300,
     priors_cache_clear()
     raw_cache_clear()
 
+    if cfg.ctrl_enable and not search_controller_loaded():
+        load_search_controller(CTRL_MODEL)
+
     macro = macro_batch or cfg.macro_batch
     n_games = n_games or len(fixtures)
     fixtures = fixtures[:n_games]
@@ -259,18 +284,18 @@ def run_loop_bench(fixtures, cfg, infer_fn, n_games=None, max_plies=300,
                     still_active.append(g)
                 continue
 
-            res = g.tree.collect_many_leaves(cfg.micro_batch, 1024)
+            res = g.tree.collect_many_leaves(micro_batch_for(g.tree, cfg), 1024)
             got = res.count_new + res.count_cached + res.count_terminal
             g.tree.sims_completed_this_move += got
             still_active.append(g)
 
         active = still_active
 
-        keys_np, enc_np = forest.get_all_history_tokens()
+        keys_np, enc_np = forest.get_all_leaf_rows()
         for i in range(0, len(keys_np), macro):
             k = keys_np[i:i + macro]
-            policy, wdl = infer_fn(k, enc_np[i:i + macro])
-            raw_cache_bulk_insert_np(k, wdl, policy)
+            policy, wdl, mch = infer_fn(k, enc_np[i:i + macro])
+            raw_cache_bulk_insert_np(k, wdl, policy, mch)
 
     wall = time.perf_counter() - t0
     result = {
@@ -437,6 +462,7 @@ def run_bench(fixtures, n_sims=2000, batch=32, backend="stub", cfg=None,
     ~2%, so one sweep cannot resolve the ~2% changes we are chasing.
     """
     cfg = bench_config(cfg)
+    cfg.ctrl_enable = False   # a controller stop would unpin the sims
     infer_fn = stub_infer if backend == "stub" else build_real_infer(cfg)
     proc = psutil.Process()
 

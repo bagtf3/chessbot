@@ -40,10 +40,10 @@ shards, 107.9M positions). Built as a new script, renamed later. Reference:
 - No gate loss.
 
 ### MCH target
-- Hill function, k = 5, p = 3:
-  `target = sign(md) / (1 + (|md| / 5) ^ 3)`
-  (M1 0.99, M3 0.82, M5 0.50, M8 0.20, M10 0.11, M15 0.04)
-- `pretrain_data.MCH_K` goes 6 -> 5.
+- Hill function, k = 7, p = 3:
+  `target = sign(md) / (1 + (|md| / 7) ^ 3)`
+  (M1 1.00, M3 0.93, M5 0.73, M7 0.50, M10 0.26, M15 0.09)
+- k and p are `MCH_K` and `MCH_P` in `chessbot/config.py`.
 - Signs checked: shard md and WDL are both STM-POV; the head is
   `tanh(V_SCALE * sum of gated per-square logits)`, no bias, no flip, so +1 =
   STM mates.

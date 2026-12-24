@@ -25,8 +25,8 @@ One position:
   side to move mates in that many moves. Below 0: it gets mated. 0: no proven
   mate.
 - MCH target, computed on the fly (`pretrain_data.mch_target`): a signed Hill
-  function, `sign(md) / (1 + (|md| / 6) ^ 3)`. 0 = no mate, +-0.5 at M6,
-  +-0.89 at M3, under 0.06 past M15. The tanh MCH head trains with binary CE
+  function, `sign(md) / (1 + (|md| / 7) ^ 3)`. 0 = no mate, +-0.5 at M7,
+  +-0.93 at M3, under 0.1 past M14. The tanh MCH head trains with binary CE
   of `(mch + 1) / 2` against `(target + 1) / 2`, in fp32 with p clamped; with
   the pre-tanh logit z, the equivalent is BCE-with-logits on `2z`.
 

@@ -71,7 +71,7 @@ GATE_SHARE       = 0.05
 GATE_W_FLOOR     = 5.0
 
 # Macro-epoch WSD + SWA schedule (10 epochs per macro-epoch = 1 SF validation cycle).
-# Straight 1-pass fit per retrain (no per-retrain patience / LR drops):
+# Straight 1-pass fit per retrain:
 #   pos 1..2  (ep 0..1, 10..11, ...): linear rewarm  (floor -> 0.6*peak -> peak)
 # Flat-LR selfplay retrain + SWA player dragger:
 #   - 1 constant LR (cfg.learning_rate), never changes.
@@ -515,33 +515,6 @@ def update_player_ema(model_path, run_dir, model, arch, seed_state=None,
     return out_path
 
 
-def print_patience_header(tag):
-    print(f"{tag} {'b':>4}  {'ep':>4}  {'repl':>6}   {'prim':>6}   {'held':>6}   "
-          f"{'thresh':>6}  {'best':>6}  {'z':>5}  {'action':<6}  lr")
-
-
-def print_patience_row(tag, nb, ep, means, best, z, thresh, action, lr, marks=None):
-    """One check-in row of the patience table; None prints blank and an
-    unscored tracked set prints -. marks maps a means key to the + or - shown
-    after its loss."""
-    marks = marks or {}
-
-    def cell(v, w, spec):
-        return ("" if v is None else format(v, spec)).rjust(w)
-
-    def loss(k, spec):
-        v = means.get(k)
-        return ("-" if v is None else format(v, spec)).rjust(6) + marks.get(k, " ")
-    # an eval that also forced the LR drop prints its action with ** after
-    # the LR
-    drop = action.endswith("+drop")
-    action = action.removesuffix("+drop")
-    print(f"{tag} {nb:>4}  {ep:>4.2f}  {loss('replay_loss', '.3f')}  "
-          f"{loss('primary_loss', '.3f')}  {loss('loss', '.4f')}  "
-          f"{cell(thresh, 6, '.4f')}  {cell(best, 6, '.3f')}  {cell(z, 5, '+.2f')}  "
-          f"{action:<6}  {lr:.1e}{'**' if drop else ''}")
-
-
 def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
     """Pin a weight array to mean == target while holding hard bounds [lo, hi].
 
@@ -564,13 +537,6 @@ def epoch_batch_count(n, batch_size):
     """Batches in one pass: VRAM_CHUNK chunks, each split into batches."""
     return sum(-(-min(VRAM_CHUNK, n - s) // batch_size)
                for s in range(0, n, VRAM_CHUNK))
-
-
-def patience_eval_batches(epoch_batches):
-    """Batch counts at which the held-out shard is scored: every EVAL_EVERY,
-    plus the end of epoch 1."""
-    total = epoch_batches * MAX_EPOCHS
-    return sorted(set(range(EVAL_EVERY, total + 1, EVAL_EVERY)) | {epoch_batches})
 
 
 def write_csv_row(cfg, name, row):

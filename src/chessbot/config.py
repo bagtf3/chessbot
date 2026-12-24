@@ -5,7 +5,7 @@ import yaml, json
 
 # MCH target: signed Hill function of the mate distance; MCH_K is the
 # half-strength distance, MCH_P the Hill coefficient
-MCH_K = 6.0
+MCH_K = 7.0
 MCH_P = 3.0
 
 class Config(object):

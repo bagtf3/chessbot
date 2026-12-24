@@ -760,7 +760,7 @@ def test_retrain_wd_hysteresis_carryover_and_probe_cpu(tmp_path):
         m.blocks[0].weight.fill_(0.0)
         m.blocks[0].bias.fill_(42.5)
     act_max = measure_trunk_act_max(
-        m, np.zeros((4, 1349), dtype=np.uint8), "xc0-bpa", batch_size=2, device="cpu"
+        m, np.zeros((4, 1349), dtype=np.uint8), batch_size=2, device="cpu"
     )
     assert act_max == pytest.approx(42.5)
 

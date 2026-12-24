@@ -1889,7 +1889,7 @@ class RecordKeeper(object):
         checks, counted in positions; the audit scores lc0 and xc0 on the same
         positions."""
         if self.lc0_paused:
-            console.out(" LC0 (paused) ".center(62, "="))
+            console.out(" LC0 (paused) ".center(LOG_WIDTH, "="))
             return
         fresh = [i for i in self.lc0_telemetry.values()
                  if i.get("ts", 0) >= time.time() - 180]

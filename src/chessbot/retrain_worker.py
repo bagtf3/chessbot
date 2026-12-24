@@ -48,7 +48,7 @@ from chessbot.replay_buffer import (
     sample_holdout_primary, sample_retrain_primary, stack_policies,
     write_shard_as,
 )
-from chessbot.utils import policy_metric_rows
+from chessbot.utils import LOG_WIDTH, policy_metric_rows
 
 # above the runner's RETRAIN_RELEASE_TIMEOUT_S so main's go normally wins
 GO_TIMEOUT_S = 120.0
@@ -321,7 +321,7 @@ def format_report(epoch, stats, report, pred_s, total_s):
     title = f" RETRAIN  epoch {epoch} "
     lines = [
         "",
-        title.center(62, "="),
+        title.center(LOG_WIDTH, "="),
         f"{report['opt']}    lr {get('lr'):.1e}    wd {get('wd'):.4f}    "
         f"scale {get('amp_scale'):.0f}",
         "loaded: " + (", ".join(report["loaded"]) or "nothing"),
@@ -360,7 +360,7 @@ def format_report(epoch, stats, report, pred_s, total_s):
         "",
         f"TIME    predict {pred_s:.0f}s    train {get('fit_s'):.0f}s "
         f"({get('fit_samp_s'):.0f}/s)    total {total_s:.0f}s",
-        "=" * 62,
+        "=" * LOG_WIDTH,
     ]
     return "\n".join(lines)
 

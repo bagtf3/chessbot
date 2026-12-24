@@ -60,10 +60,11 @@ LC0_DROP_FIELDS = ("ctrl", "ctrl_sum", "ctrl_pick", "ctrl_min_stop",
                    "proven_pv", "proven_winner", "proven_by")
 
 
-def build_proven_pv_policy(board, co_mates, pv_uci, prior_clip_max):
+def build_proven_pv_policy(board, co_mates, pv_uci, pv_plies, prior_clip_max):
     """Build sparse [(policy_idx, prob), ...] for an attacker ply on a proven PV.
 
-    Weights all proven winning moves in co_mates by 1 / (1 + 0.5 * (plies - p_min)),
+    Weights all proven winning moves in co_mates, and pv_uci at pv_plies from mate
+    when it is not among them, by 1 / (1 + 0.5 * (plies - p_min)),
     allocates 0.95 total mass to proven mates (1.0 if all legal moves mate) and
     0.05 uniformly over remaining legal moves, then clips via blend_to_uniform.
     """
@@ -76,7 +77,7 @@ def build_proven_pv_policy(board, co_mates, pv_uci, prior_clip_max):
         if u in idx_map:
             mate_map[u] = min(int(p), mate_map.get(u, 10**9))
     if pv_uci in idx_map and pv_uci not in mate_map:
-        mate_map[pv_uci] = 1
+        mate_map[pv_uci] = pv_plies
 
     probs = np.zeros(len(lms), dtype=np.float64)
     if not mate_map:
@@ -642,7 +643,7 @@ class ChessGame(object):
                     pwht = 1.0 if attacker else 0.0
                     sparse_pol = (
                         build_proven_pv_policy(
-                            self.board, step.get("co_mates"), mv, cfg.prior_clip_max
+                            self.board, step.get("co_mates"), mv, rem, cfg.prior_clip_max
                         )
                         if attacker
                         else build_uniform_legal_policy(self.board)

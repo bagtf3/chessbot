@@ -24,7 +24,7 @@ from collections import deque
 from xerces import PX_DIR, SP_DIR, console
 from xerces.config import Config
 from xerces.inference.infer_ort_trt import prepare_trt, selfplay_trt_paths
-from xerces.selfplay.game_utils import GameGenerator
+from xerces.selfplay.game_utils import GameGenerator, GameSpec
 from xerces.inference.infer_server import server_main
 from xerces.layout import LineageLayout
 from xerces.selfplay.looper import child_looper
@@ -710,15 +710,18 @@ class SelfPlayRunner:
             return
         with open(path, "rb") as f:
             specs = pickle.load(f)
+        self.lc0_hold.extend(GameSpec(**s, cfg=self.lc0_cfg) for s in specs)
         os.remove(path)
-        self.lc0_hold.extend(specs)
         console.out(f"[runner] reloaded {len(specs)} lc0 probes from "
               f"{LC0_BACKLOG_FILE}", flush=True)
 
     def save_lc0_backlog(self):
         """Held probes and unfinished chains, after the lc0 server has
-        exited. A chain cut short starts over from ply 0 next time."""
-        specs = self.lc0_hold + self.lc0_confirmer.unfinished_specs()
+        exited. A chain cut short starts over from ply 0 next time. Plain
+        dicts, so the file does not depend on where our classes live; the
+        config is the current one at load."""
+        specs = [{"fen": s.fen, "moves": s.moves, "meta": s.meta}
+                 for s in self.lc0_hold + self.lc0_confirmer.unfinished_specs()]
         if not specs:
             return
         with open(self.lc0_backlog_path(), "wb") as f:

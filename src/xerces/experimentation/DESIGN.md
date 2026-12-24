@@ -14,7 +14,6 @@ experimentation/
   train_controller.py    fit the controller to one or more collections
   export_controller.py   export a checkpoint for pyfastchess's C++ runtime
   predict_controller.py  run a checkpoint over collections, fire/gate tables
-  retrain_sim.py         read-only retrain simulation
   runner.py              SF-label helpers (SfEval, is_equiv) and start_server
 ```
 

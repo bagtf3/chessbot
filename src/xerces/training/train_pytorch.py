@@ -26,24 +26,6 @@ FALLBACK_ARCH = "m137_4g10t_d256s"
 # Remove once retrain moves to a streaming loader.
 VRAM_CHUNK = 5120
 
-# Dynamic LW, the pretrain LW-twiddle recipe.
-# RETRAIN_LW_BASE_POLICY / RETRAIN_LW_BASE_VALUE set the policy:value RATIO.
-# Both weights are then multiplied by one shared scale so the weighted total
-# matches RETRAIN_LW_TARGET_POLICY_MULT * policy_ce_hat +
-# RETRAIN_LW_TARGET_VALUE_MULT * value_ce_hat: the TARGET mults pin the overall
-# loss LEVEL while the BASE ratio is moved (e.g. annealed toward even).
-# When the TARGET mults equal the BASE values the scale is 1 and this is a
-# plain fixed-weight loss. Under Adam only the ratio changes the update; the
-# shared scale mostly shifts how often clip_norm bites.
-# *_ce_hat are EMAs of the raw per-cycle CEs. Retrain cycles run a variable
-# number of steps, so the EMA alpha is steps / RETRAIN_LW_EMA_SPAN_STEPS,
-# capped at 1, keeping the pretrain span measured in steps.
-RETRAIN_LW_BASE_POLICY        = 1.0
-RETRAIN_LW_BASE_VALUE         = 1.0
-RETRAIN_LW_TARGET_POLICY_MULT = 1.0
-RETRAIN_LW_TARGET_VALUE_MULT  = 1.0
-RETRAIN_LW_EMA_SPAN_STEPS     = 400
-
 # GradScaler start and ceiling: one notch below this model's known overflow
 # point, so the scaler's growth never probes into an overflow-skipped step
 MAX_GRAD_SCALE = 3 * 2 ** 15
@@ -55,8 +37,7 @@ MAX_STEP_RETRIES = 4
 INF_LOSS_DIR = "inf_loss_batches"
 
 # Policy CE is masked to legal moves (legal = policy target > 0; every legal
-# move carries a 1-visit floor). The smartgate has no loss of its own. The
-# GATE_* constants are the retired illegality BCE, kept for retrain_sim.
+# move carries a 1-visit floor).
 MASK_LOGIT = -1e4
 POLICY_W = 1.0
 VALUE_W  = 1.0
@@ -66,20 +47,9 @@ MCH_W_FLOOR = 0.02
 MCH_W_POW = 6
 MCH_MATE_W = 3.0
 RETRAIN_DROPOUT = 0.01
-GATE_LEGAL_POS_W = 5.0
-GATE_SHARE       = 0.05
-GATE_W_FLOOR     = 5.0
 
-# Macro-epoch WSD + SWA schedule (10 epochs per macro-epoch = 1 SF validation cycle).
-# Straight 1-pass fit per retrain:
-#   pos 1..2  (ep 0..1, 10..11, ...): linear rewarm  (floor -> 0.6*peak -> peak)
-# Flat-LR selfplay retrain + SWA player dragger:
-#   - 1 constant LR (cfg.learning_rate), never changes.
-#   - SWA player (models/player.pt) updates every 40,960 samples with span 50
-#     (50 * 40,960 = 2.05M sample window).
-#   - Backups rotate models/trainer.pt; models/player.pt is the single live SWA player.
 RETRAIN_SWA_EVERY    = 40_960
-RETRAIN_SWA_SPAN     = 50      # 50 * 40,960 = 2.05M sample window
+RETRAIN_SWA_SPAN     = 50
 
 # WD hysteresis controller (matches pretrain_v2_wsd_swa_experiment.py; carries over
 # pretrain WD and rolling activation / grad-norm windows into selfplay RL).
@@ -236,32 +206,6 @@ TIER_CSV             = "tier_tracking.csv"
 TIER_CHUNK           = 2048
 
 
-def retrain_lw_state_path(model_path: str, run_dir: str) -> str:
-    stem = os.path.splitext(os.path.basename(model_path))[0]
-    return os.path.join(run_dir, "train_ckpts", stem + "_lw_state.pt")
-
-
-def retrain_lw_ema_update(ema, raw, steps: int):
-    if ema is None:
-        return raw
-    alpha = min(1.0, steps / RETRAIN_LW_EMA_SPAN_STEPS)
-    return (1.0 - alpha) * ema + alpha * raw
-
-
-def retrain_lw_from_state(lw_state: dict):
-    policy_ce_hat = lw_state.get("policy_ce_hat")
-    value_ce_hat  = lw_state.get("value_ce_hat")
-    if policy_ce_hat is None or value_ce_hat is None:
-        return RETRAIN_LW_BASE_POLICY, RETRAIN_LW_BASE_VALUE
-    current_total = RETRAIN_LW_BASE_POLICY * policy_ce_hat + RETRAIN_LW_BASE_VALUE * value_ce_hat
-    target_total = (
-        RETRAIN_LW_TARGET_POLICY_MULT * policy_ce_hat
-        + RETRAIN_LW_TARGET_VALUE_MULT * value_ce_hat
-    )
-    scale = target_total / current_total
-    return scale * RETRAIN_LW_BASE_POLICY, scale * RETRAIN_LW_BASE_VALUE
-
-
 def shorten_path(p):
     parts = p.replace("\\", "/").split("/")
     idx = next((i for i, x in enumerate(parts) if x == "selfplay_runs"), None)
@@ -338,9 +282,7 @@ def save_pt_model(model, path, arch=None, opt=None, trace=True, quiet=False):
     .pt path: state_dict dict only.
 
     trace=False writes only the companion. Nothing reads the trace on the
-    selfplay path: pt_eager inference is retired and export_ts_to_onnx loads
-    companion_pt() instead, because TorchScript cannot export
-    aten::_native_multi_head_attention. The model is still moved and halved
+    selfplay path: export_to_onnx loads the .pt. The model is moved and halved
     either way, so the companion is byte-identical to the traced case.
     """
     if path.endswith(".ts"):
@@ -446,73 +388,6 @@ def cpu_opt_state(model, opt):
     state = {k: {kk: (v.detach().to("cpu", copy=True) if torch.is_tensor(v) else v)
                  for kk, v in ps.items()} for k, ps in sd["state"].items()}
     return {"state": state, "param_groups": [dict(g) for g in sd["param_groups"]]}
-
-
-PLAYER_SPAN = 7
-
-
-def player_state_path(model_path: str, run_dir: str) -> str:
-    """float32 EMA accumulator for the played model."""
-    stem = os.path.splitext(os.path.basename(model_path))[0]
-    return os.path.join(run_dir, "train_ckpts", stem + "_player_state.pt")
-
-
-def player_model_path(model_path: str) -> str:
-    """{run}_model.ts (trainer) -> {run}_model_player.ts (played)"""
-    root, ext = os.path.splitext(model_path)
-    return root + "_player" + ext
-
-
-def update_player_ema(model_path, run_dir, model, arch, seed_state=None,
-                      span=PLAYER_SPAN):
-    """Fold the freshly trained weights into the played model's EMA.
-
-    Two lineages. The trainer is model_path: retrain always resumes from it
-    and the optimizer state stays paired with it, so nothing here feeds back
-    into training. This writes a separate _player file that selfplay plays.
-
-    Kept in float32 on disk. The model is fp16 and repeated 2/3:1/3 blending
-    at half precision drifts, so the accumulator carries the extra bits and
-    only the exported model is cast back down.
-    """
-    if arch is None:
-        print("[swa] no arch on the loaded model, skipping EMA export")
-        return None
-
-    alpha = 2.0 / (span + 1.0)
-    new = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-
-    path = player_state_path(model_path, run_dir)
-    if os.path.exists(path):
-        ema = torch.load(path, map_location="cpu")
-        src = "stored"
-    else:
-        base = seed_state if seed_state is not None else new
-        ema = {k: v.detach().cpu().float() for k, v in base.items()}
-        src = "seeded from pre-retrain weights"
-
-    out = {}
-    for k, v in new.items():
-        # index buffers such as sl_idx are not weights -- carry, never average
-        if v.dtype.is_floating_point and k in ema:
-            out[k] = (1.0 - alpha) * ema[k] + alpha * v.float()
-        else:
-            out[k] = v.clone()
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    torch.save(out, path)
-
-    # Only the companion .pt is written. export_ts_to_onnx never opens the
-    # trace -- it loads companion_pt(ts_path) and rebuilds an eager fp16 model,
-    # because TorchScript export chokes on aten::_native_multi_head_attention.
-    # So tracing a _player.ts would cost a CUDA trace and 39 MB for nothing.
-    played = {k: (v.half() if v.dtype.is_floating_point else v)
-              for k, v in out.items()}
-    out_path = companion_pt(player_model_path(model_path))
-    torch.save({"model": played, "arch": arch}, out_path)
-    print(f"[swa] EMA{span} alpha={alpha:.3f} ({src}) -> "
-          f"{os.path.basename(out_path)}")
-    return out_path
 
 
 def normalize_bounded_mean(x, lo=0.05, hi=3.0, target=1.0, iters=100, tol=1e-9):
@@ -947,14 +822,13 @@ def cpu_state(model):
 def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                label="", timings=None, model=None, arch=None,
                post_eval=None, md=None):
-    """Straight 1-pass Macro-WSD + SWA retrain.
+    """One pass over the drawn records at a flat cfg.learning_rate.
 
-    Steps trainer.pt (falling back to player.pt on epoch 0) for one full pass
-    under macro_epoch_lr, updates the fp32 SWA shadow every RETRAIN_SWA_EVERY
-    samples (fixed RETRAIN_SWA_SPAN), scores checkin/tiers on the SWA player,
-    and atomically rotates player.pt + player_opt.pt. At the end of each
-    10-epoch macro-epoch (pos == 10), snaps trainer.pt <- swa_player so the
-    next cycle launches from the validated floor."""
+    Trains trainer.pt (player.pt when there is no trainer yet) and drags the SWA
+    player behind it: every RETRAIN_SWA_EVERY samples, at the next optimizer
+    step, the player moves toward the trainer with span RETRAIN_SWA_SPAN. Scores
+    post_eval on the player, updates the weight decay controller, then rotates
+    trainer.pt, player.pt and the optimizer states. Returns the stats dict."""
     import copy
     from xerces.layout import LineageLayout
     if timings is None:
@@ -1239,11 +1113,11 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
                     accum_val_t.zero_()
                     accum_mch_t.zero_()
 
-                if swa_accum >= RETRAIN_SWA_EVERY:
-                    with torch.no_grad():
-                        torch._foreach_lerp_(swa_params, model_params, swa_alpha)
-                    swa_accum -= RETRAIN_SWA_EVERY
-                    swa_updates += 1
+                    if swa_accum >= RETRAIN_SWA_EVERY:
+                        with torch.no_grad():
+                            torch._foreach_lerp_(swa_params, model_params, swa_alpha)
+                        swa_accum -= RETRAIN_SWA_EVERY
+                        swa_updates += 1
 
     gn = np.array(grad_norms)
     epoch_losses = [{
@@ -1364,20 +1238,17 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
     return out_stats
 
 
-def export_ts_to_onnx(ts_path, onnx_path):
+def export_to_onnx(pt_path, onnx_path):
     """
-    Export model to ONNX with dynamic batch axis.
-    Loads from companion .pt as an eager fp32 model — TorchScript export fails
-    because aten::_native_multi_head_attention is not ONNX-exportable. fp32 is
-    required: fp16 graph weights make TRT run the wide policy bmm in fp16, which
-    overflows and collapses the policy. Precision is chosen at engine build.
-    Tries dynamo first; falls back to legacy opset-18.
+    Export a .pt checkpoint to ONNX with a dynamic batch axis, from an eager
+    fp32 model. fp32 is required: fp16 graph weights make TRT run the wide
+    policy bmm in fp16, which overflows and collapses the policy. Precision is
+    chosen at engine build.
     """
     import onnx
     from onnx import shape_inference as onnx_si
     from xerces.models.registry import build_model
 
-    pt_path = companion_pt(ts_path)
     ckpt = torch.load(pt_path, map_location='cuda')
     arch = ckpt.get('arch', FALLBACK_ARCH)
     model = build_model(arch).cuda().eval()

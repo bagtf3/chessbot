@@ -204,9 +204,7 @@ and `explore_new_layout.py`.
   `primary`. Partition val shards disjointly before the next fresh pretrain
   seeding.
 - **Dead code & broken legacy scripts**: remove unused helpers in
-  `train_pytorch.py` (`update_player_ema`, `player_state_path`,
-  `player_model_path`, `cpu_opt_state`, `cpu_state`,
-  `retrain_lw_ema_update`, `shorten_path`) and fix or delete
+  `train_pytorch.py` (`cpu_opt_state`, `cpu_state`, `shorten_path`) and fix or delete
   `scripts/run_validation_only.py` if it references removed config/csv
   constants.
 - **cp1252 safety**: replace the non-ASCII `+-` glyph in

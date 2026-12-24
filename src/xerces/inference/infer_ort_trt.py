@@ -105,11 +105,11 @@ def selfplay_trt_paths(cfg):
 def build_trt(src_path, onnx_path, trt_dir, model_name, macro_batch):
     """Export src_path to ONNX and compile its TRT engine. Deletes stale
     .engine files but preserves .profile and .timing for fast recompile."""
-    from xerces.training.train_pytorch import export_ts_to_onnx
+    from xerces.training.train_pytorch import export_to_onnx
 
     print(f'[trt] exporting {os.path.basename(src_path)} -> '
           f'{os.path.basename(onnx_path)}', flush=True)
-    export_ts_to_onnx(src_path, onnx_path)
+    export_to_onnx(src_path, onnx_path)
 
     remove_stale_engines(trt_dir, model_name, 'trt')
 
@@ -179,33 +179,3 @@ def prepare_trt(cfg, trt_dir, model_name):
     cfg.trt_model_name = model_name
     cfg.trt_cache = trt_dir
     return cfg
-
-
-def recompile_selfplay_trt(cfg):
-    """
-    Re-export ONNX from the freshly trained model and compile a new TRT engine,
-    reusing cached .timing and .profile for fast compile. Called from retrain_worker
-    after training so workers pick up the new weights on unpause.
-    Returns elapsed seconds.
-    """
-    from xerces.layout import LineageLayout
-    from xerces.training.train_pytorch import export_ts_to_onnx
-
-    trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
-    os.makedirs(trt_dir, exist_ok=True)
-
-    t0 = time.time()
-    print('[retrain] exporting ONNX for TRT recompile...')
-    export_ts_to_onnx(LineageLayout.from_config(cfg).player_model, onnx_path)
-
-    remove_stale_engines(trt_dir, model_name, 'retrain')
-
-    print('[retrain] compiling TRT engine...')
-    sess = make_trt_session(onnx_path, model_name, trt_dir, cfg.macro_batch)
-    dummy = enc_dummy(cfg.macro_batch)
-    sess.run([o.name for o in sess.get_outputs()], {'enc_in': dummy})
-    del sess
-    gc.collect()
-    elapsed = time.time() - t0
-    print(f'[retrain] TRT engine ready ({elapsed:.0f}s)')
-    return elapsed

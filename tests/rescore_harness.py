@@ -165,11 +165,10 @@ def run(root):
 
     out["live_buffer"] = [digest(r) for r in rs.live_buffer.records]
     out["live_keys"] = digest([None if k is None else int(k) for k in rs.live_buffer.keys])
-    out["lc0_pretrain"] = [digest(r) for r in rs.lc0_pretrain_buffer]
     counts = rs.opening_counts
     out["opening_counts"] = digest([counts.counts, counts.n_bumps, counts.n_decays])
     for name in ("sample_counts", "sample_counts_window", "acc_ema", "lc0_audit_ema",
-                 "total_blunder", "window_blunder"):
+                 "total_blunder"):
         out[name] = {k: repr(v) for k, v in getattr(rs, name).items()}
     out["counters"] = {k: repr(getattr(rs, k)) for k in (
         "kl_q50", "kl_q80", "kl_value_q50", "kl_value_q80", "lc0_audit_n", "lc0_confirm_n",

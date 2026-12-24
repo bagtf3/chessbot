@@ -20,16 +20,15 @@ from xerces.selfplay.ctrl_data import (
     CTRL_SHARD_SIZE, Output, ensure_buffer, select_kept, selfplay_record)
 from xerces.utils import (
     score_cp_stm_pov, score_cp_white_pov, rnd, kl_divergence, cross_entropy,
-    scalar_to_wdl, cp_to_value_tanh, expected_score_loss, pov_mate, mate_key,
-    mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, save_pickle_atomic, blend_to_uniform,
+    scalar_to_wdl, cp_to_value_tanh, expected_score_loss,
+    mate_before, mate_after, stm_to_white_wdl, ema_step, load_json, blend_to_uniform,
     QUALITY, ReportRow, report_row_name, LOG_WIDTH,
 )
 from xerces.training.replay_buffer import (
-    LiveBuffer, SF_SOURCE, SHARD_SIZE, sparsify_policy,
-    new_shard_path, write_v2_shard,
+    LiveBuffer, SF_SOURCE, sparsify_policy,
 )
 from xerces.training.opening_counts import (
-    COUNTS_FILE, REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
+    REWEIGHT_INELIGIBLE, OpeningCounts, band_weights,
 )
 
 from xerces.lc0.replay import (
@@ -44,7 +43,6 @@ from xerces.layout import LineageLayout, run_for_epoch, write_pkl_zst
 from xerces.analysis.review import load_game_index, ANALYZE_PKL
 
 RS = "[rescore]"
-LC0_BRP_SHARD_DIR = os.environ.get("LC0_BRP_SHARD_PATH", "")
 # lc0 audit smoothing, counted in scored positions
 AUDIT_EMA_SPAN = 2000
 # blunder rule: a rescore_esl_blunder slip in a game the mover lost or drew,
@@ -111,13 +109,8 @@ TSL_MISTAKE = 50
 TSL_BLUNDER = 120
 # per-ply EMA span for the trend table's acc row (admitted xc0 plies)
 ACC_EMA_SPAN = 20000
-# stop/blunder stat blocks print every N analyzed games; their window
-# accumulators reset on print, so this is the cadence and the window both
-STATS_WINDOW_GAMES = 200
+# the controller block prints every N analyzed games
 CTRL_WINDOW_GAMES = 100
-
-C = 0.9699
-D = d = np.arctanh(0.5)
 
 # SF time tier of a position (budgets in sf_server): "decided" when the
 # search's |Q| or D is above DECIDED_QD, else "busy" from BUSY_MIN_PLY on
@@ -361,7 +354,6 @@ class Rescorer(object):
         self.layout.ensure_dirs()
         # controller trajectory shards, opened on the first game that has one
         self.ctrl_out = None
-        self.ctrl_records = 0
         self.opening_counts = OpeningCounts(self.layout.opening_counts_file)
         loaded = self.opening_counts.load()
         n = self.opening_counts.occupancy()
@@ -393,12 +385,10 @@ class Rescorer(object):
         self.sf_compute_count = 0
         self.sf_call_count = 0
         self.sf_rerun_count = 0
-        self.sf_skipped = 0
         # positions skipped along a PV, of all positions rescored: run total
         # and the REPORT_EVERY window
         self.pv_skips = self.pv_skips_window = 0
         self.sf_positions = self.sf_positions_window = 0
-        self.n_sf_workers = cfg.rescore_n_sf_workers
         self.sf_depth_sum = 0
         self.sf_depth_count = 0
         self.current_movetime_ms = 0
@@ -410,7 +400,6 @@ class Rescorer(object):
 
         zero_blunder = lambda: {'n': 0, 'cpl': 0.0, 'lc0': 0}
         self.total_blunder = {st: zero_blunder() for st in BLUNDER_STAT_KEYS}
-        self.window_blunder = {st: zero_blunder() for st in BLUNDER_STAT_KEYS}
 
         self.sample_counts = zero_sample_counts()
         self.sample_counts_window = zero_sample_counts()
@@ -418,8 +407,7 @@ class Rescorer(object):
         self.scorer = make_scorer('rescore', cfg)
         self.lc0_scorer = make_scorer('lc0', cfg)
 
-        # TEMPORARY lc0 audit: teacher output sent through SF to score it.
-        # Remove this and its call sites once lc0 quality is trusted.
+        # lc0 audit: teacher output sent through SF to score it
         self.lc0_audit = {}
         self.lc0_audit_n = 0
         # EMA rather than a lifetime mean: a mid-run change to the sims budget
@@ -445,10 +433,6 @@ class Rescorer(object):
         # turns queue_lc0_replay into a no-op.
         self.lc0_pending = []
         self.lc0_cfg = None
-
-        # fills from lc0 replays whose ply0 clears the SF audit; flushed to a
-        # shard at SHARD_SIZE, for the next pretraining run, not selfplay training
-        self.lc0_pretrain_buffer = []
 
         self.init_analyzer()
 
@@ -885,7 +869,6 @@ class Rescorer(object):
                 xerces_uci = visits[0][0]
 
             lms = b_fast.legal_moves()
-            idx_map = dict(zip(lms, b_fast.moves_to_indices(lms)))
             x = self.ply_x(tr, b_fast)
             # short_fen still needed for the lc0 waypoint FEN check
             short_fen = b_fast.fen(include_counters=False)
@@ -912,7 +895,6 @@ class Rescorer(object):
                 'visits': visits,
                 'lms': lms,
                 'x': x,
-                'idx_map': idx_map,
                 'okey': self.opening_counts.key(b_fast, x),
                 'skip_training': skip_all_training,
                 'xerces_uci': xerces_uci,
@@ -968,7 +950,7 @@ class Rescorer(object):
             self.finalize_game(self.pending.pop(gid))
 
     def handle_game_results(self, gid, results):
-        # TEMPORARY lc0 audit, never enters self.pending
+        # an lc0 audit never enters self.pending
         if gid in self.lc0_audit:
             self.record_lc0_audit(gid, results)
             return
@@ -993,8 +975,6 @@ class Rescorer(object):
             played_cp  = r['played_cp']
             played_abs = r['played_abs']
 
-            if r.get('skipped'):
-                self.sf_skipped += 1
             self.sf_compute_time  += r['elapsed']
             self.sf_compute_count += 1
             ds = r.get('depths') or []
@@ -1083,16 +1063,12 @@ class Rescorer(object):
         tree_data = meta.get('tree_search_data') or {}
         n = 0
         audit = []
-        records = []
         for k, mv in enumerate(meta.get('moves_played') or []):
             # collect_tree_search_data runs before plies is bumped, so the
             # search at moves_played[k] is stored under k, not k + 1
             tr = tree_data.get(k, tree_data.get(str(k)))
             if tr:
-                rec = self.add_lc0_replay_training_example(board, tr)
-                if rec:
-                    n += 1
-                    records.append(rec)
+                n += self.add_lc0_replay_training_example(board, tr)
                 # only ply 0 is audited; the continuations go in untested
                 cm = tr.get('candidate_moves') or [] if k == 0 else []
                 if cm:
@@ -1101,16 +1077,16 @@ class Rescorer(object):
             board.push_uci(mv)
 
         self.submit_lc0_audit(
-            meta.get('game_id'), audit, meta.get('xc0_cpl'), records,
+            meta.get('game_id'), audit, meta.get('xc0_cpl'),
             meta.get('xc0_tsl'), meta.get('stream') != 'teacher')
 
         self.sample_counts['lc0_samples'] += n
         self.sample_counts_window['lc0_samples'] += n
         return n
 
-    def submit_lc0_audit(self, game_id, positions, xc0_cpl=None, records=None,
+    def submit_lc0_audit(self, game_id, positions, xc0_cpl=None,
                          xc0_tsl=None, blunder=False):
-        """TEMPORARY. Score the teacher's own moves with SF, same budget and
+        """Score the teacher's own moves with SF, same budget and
         throttle as normal rescoring. Prefixed gid so it cannot collide with
         a real game in self.pending."""
         if not positions:
@@ -1120,13 +1096,12 @@ class Rescorer(object):
             'xc0_cpl': xc0_cpl,
             'xc0_tsl': xc0_tsl,
             'ucis': {k: uci for k, _, uci in positions},
-            'records': records or [],
             'blunder': blunder,
         }
         self.game_q.put((gid, positions, {}))
 
     def record_lc0_audit(self, gid, results):
-        """TEMPORARY. Only ply 0 is submitted: it is the escalated blunder and
+        """Only ply 0 is submitted: it is the escalated blunder and
         the only ply xc0 also answered. Scored under normal rescoring rules."""
         info = self.lc0_audit.pop(gid, None) or {}
         ucis = info.get('ucis') or {}
@@ -1154,20 +1129,6 @@ class Rescorer(object):
                 if info.get('blunder'):
                     self.lc0_confirm_n += 1
                     self.lc0_confirm_ok += ok
-                if ok:
-                    self.add_to_lc0_pretrain_buffer(info.get('records'))
-
-    def add_to_lc0_pretrain_buffer(self, records):
-        """Ply0-confirmed lc0 replays, set aside for the next deep pretrain --
-        not mixed into live_buffer or any other buffer, not trained on now."""
-        if not records or not LC0_BRP_SHARD_DIR:
-            return
-        self.lc0_pretrain_buffer.extend(records)
-        while len(self.lc0_pretrain_buffer) >= SHARD_SIZE:
-            shard, self.lc0_pretrain_buffer = (
-                self.lc0_pretrain_buffer[:SHARD_SIZE], self.lc0_pretrain_buffer[SHARD_SIZE:])
-            os.makedirs(LC0_BRP_SHARD_DIR, exist_ok=True)
-            write_v2_shard(shard, new_shard_path(LC0_BRP_SHARD_DIR))
 
     def add_lc0_replay_training_example(self, board, tr):
         """Teacher visits to policy: 1-visit floor on every legal move, then the
@@ -1197,7 +1158,7 @@ class Rescorer(object):
         record = (board.encode("xc0-bpa"), None, sparsify_policy(policy),
                   Y, 1.0, 1.0, 'lc0', ply_md(tr))
         self.live_buffer.append(record, REWEIGHT_INELIGIBLE)
-        return record
+        return True
 
     def finalize_game(self, game_state):
         if self.start_time is None:
@@ -1245,7 +1206,6 @@ class Rescorer(object):
             best_uci, best_cp = ms.best_uci, ms.best_cp
             if ms.swapped:
                 best_abs = played_abs
-            EQUIV = ms.equiv
             missed_mate = ms.missed_mate
             loss_this = ms.loss
             cpl_s += loss_this
@@ -1331,8 +1291,6 @@ class Rescorer(object):
             self.kl_q50 = update_ema_quantile(self.kl_q50, kl, 0.5, self.config.kl_quantile_lr)
             self.kl_q80 = update_ema_quantile(self.kl_q80, kl, 0.8, self.config.kl_quantile_lr)
 
-            # build policy from precomputed board state
-            idx_map = ply['idx_map']
             policy = np.zeros(1858, dtype=np.float32)
             for idx, prob in tr['policy']:
                 policy[idx] = prob
@@ -1346,12 +1304,7 @@ class Rescorer(object):
                 'to_teacher':      to_teacher,
                 'loss':            loss_this,
                 'orig_cpl':        loss_this,
-                'equiv':           EQUIV,
-                'best_uci':        best_uci,
-                'best_cp':         best_cp,
                 'lms':             lms,
-                'idx_map':         idx_map,
-                'is_blunder':      is_blunder,
                 'stat_keys':       stat_keys,
                 'esl':             esl,
                 'kl':              kl,
@@ -1545,10 +1498,6 @@ class Rescorer(object):
             self.ctrl_games += 1
             if self.ctrl_games % CTRL_WINDOW_GAMES == 0:
                 console.report(self.print_ctrl_stats)
-        # blunder types report, silenced
-        # if (self.games_processed % STATS_WINDOW_GAMES == 0
-        #         and self.games_processed % REPORT_EVERY != 0):
-        #     console.report(self.print_blunder_gap)
         if len(self.analyzed_results) >= cfg.rescore_analyze_batch:
             self.push_analyzed()
         if self.games_processed % REPORT_EVERY == 0:
@@ -1605,7 +1554,6 @@ class Rescorer(object):
                                       st['parentQ_white'], st['parent_p_draw'])
                 if rec is not None:
                     self.ctrl_out.write(rec)
-                    self.ctrl_records += 1
 
     def decide_reviewable(self, scenario):
         """Keep the fat record for review. Later this may fold in KL/CPL/RMS(Q)
@@ -1714,9 +1662,8 @@ class Rescorer(object):
 
         def bump(key, value):
             keys.append(key)
-            for acc in (self.total_blunder, self.window_blunder):
-                acc[key]['n'] += 1
-                acc[key]['cpl'] += value
+            self.total_blunder[key]['n'] += 1
+            self.total_blunder[key]['cpl'] += value
 
         bump('total', cpl)
         if missed_mate:
@@ -1739,45 +1686,8 @@ class Rescorer(object):
         return keys
 
     def count_lc0_send(self, keys):
-        for acc in (self.total_blunder, self.window_blunder):
-            for key in keys:
-                acc[key]['lc0'] += 1
-
-    def print_blunder_gap(self):
-        console.out()
-        self.print_blunder_stats()
-
-    def print_blunder_stats(self):
-        acc = self.window_blunder
-        cfg = self.config
-
-        def avg(k):
-            n = acc[k]['n']
-            return acc[k]['cpl'] / n if n else float('nan')
-
-        total_n = acc['total']['n']
-
-        def row(label, k):
-            n = acc[k]['n']
-            if n == 0:
-                return
-            pct = n / total_n if total_n else 0.0
-            lc0 = acc[k]['lc0']
-            console.out(f"  {label:<20}{n:>7}{pct:>9.2%}{avg(k):>9.2f}"
-                        f"{f'{lc0} ({lc0 / n:.1%})':>15}")
-
-        title = f"blunder types (last {STATS_WINDOW_GAMES})"
-        console.out(f"{title:<24}{'n':>5}{'share':>9}{'cpl':>9}{'lc0':>15}")
-        row("total", "total")
-        row(f"ESL {cfg.rescore_esl_inaccuracy:.2f}"
-            f"-{cfg.rescore_esl_blunder:.2f}", "inaccuracy")
-        row(f"ESL >= {cfg.rescore_esl_blunder:.2f}", "blunder")
-        row(f"ESL >= {cfg.rescore_esl_blunder:.2f}, not won", "blunder_lost")
-        row(f"ESL >= {ESL_ANY_MIN:.2f}", "blunder_any")
-        row("F", "F")
-
-        for k in BLUNDER_STAT_KEYS:
-            self.window_blunder[k] = {'n': 0, 'cpl': 0.0, 'lc0': 0}
+        for key in keys:
+            self.total_blunder[key]['lc0'] += 1
 
     def print_ctrl_stats(self):
         """Search controller since this process started: how each search
@@ -1911,10 +1821,6 @@ class Rescorer(object):
         console.out(" RESCORE ".center(LOG_WIDTH, "="))
         for line in self.trend_lines():
             console.out(line)
-        # blunder types report, silenced
-        # if self.games_processed % STATS_WINDOW_GAMES == 0:
-        #     console.out("")
-        #     self.print_blunder_stats()
         console.out(" THROUGHPUT ".center(LOG_WIDTH, "="))
 
         if self.start_time is not None:
@@ -1983,7 +1889,6 @@ class Rescorer(object):
         self.sf_compute_count = 0
         self.sf_call_count = 0
         self.sf_rerun_count = 0
-        self.sf_skipped = 0
         self.sf_depth_sum = 0
         self.sf_depth_count = 0
         self.sample_counts_window = zero_sample_counts()

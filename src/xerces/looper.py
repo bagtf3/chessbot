@@ -13,7 +13,7 @@ from pyfastchess import (
 
 from xerces import CTRL_MODEL
 
-from xerces.infer_ort_trt import make_ort_trt_infer
+from xerces.inference.infer_ort_trt import make_ort_trt_infer
 
 from xerces.mcts_utils import ChessGame, micro_batch_for
 from xerces.utils import RateMeter, ema_step, next_model_epoch
@@ -190,7 +190,7 @@ class GameLooper(object):
                               else self.forest.get_all_leaf_rows)
 
         if self.remote is not None:
-            from xerces.infer_server import make_remote_infer
+            from xerces.inference.infer_server import make_remote_infer
             self.model, self.infer = None, make_remote_infer(self.remote)
 
         elif cfg.inference_backend == "ort_trt":

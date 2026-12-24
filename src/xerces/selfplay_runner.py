@@ -23,9 +23,9 @@ from collections import deque
 
 from xerces import PX_DIR, SP_DIR, console
 from xerces.config import Config
-from xerces.infer_ort_trt import prepare_trt, selfplay_trt_paths
+from xerces.inference.infer_ort_trt import prepare_trt, selfplay_trt_paths
 from xerces.game_utils import GameGenerator
-from xerces.infer_server import server_main
+from xerces.inference.infer_server import server_main
 from xerces.layout import LineageLayout
 from xerces.looper import child_looper
 

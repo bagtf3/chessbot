@@ -592,7 +592,7 @@ def worker_main(wid, cfg, coll, remote, job_q, res_q, out_dir):
     waiting only on teacher labels have released their trees and do not,
     so the GPU stays fed while SF catches up. Records go straight to this
     worker's shards; the main process only gets their summaries."""
-    from xerces.infer_server import make_remote_infer
+    from xerces.inference.infer_server import make_remote_infer
     if cfg.ctrl_enable and CTRL_MODEL:
         load_search_controller(CTRL_MODEL)
     infer = make_remote_infer(remote)

@@ -87,7 +87,7 @@ def position_boards(pos):
 def start_server(ctx, onnx_path, cfg, n_slots, n_threads):
     """One xc0 inference server on onnx_path, its TRT engine cached beside
     it, with n_slots worker slots. Mirrors SelfplayRunner.start_xc0_server."""
-    from xerces.infer_server import server_main
+    from xerces.inference.infer_server import server_main
 
     trt_dir = os.path.dirname(onnx_path)
     model_name = os.path.splitext(os.path.basename(onnx_path))[0]

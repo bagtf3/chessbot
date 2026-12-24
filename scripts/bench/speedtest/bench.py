@@ -101,7 +101,7 @@ def make_pt_infer(model):
 
 def build_real_infer(cfg):
     if cfg.inference_backend == "ort_trt":
-        from xerces.infer_ort_trt import make_ort_trt_infer, selfplay_trt_paths
+        from xerces.inference.infer_ort_trt import make_ort_trt_infer, selfplay_trt_paths
         trt_dir, model_name, onnx_path = selfplay_trt_paths(cfg)
         _, infer = make_ort_trt_infer(
             onnx_path, model_name, trt_dir, cfg.macro_batch)

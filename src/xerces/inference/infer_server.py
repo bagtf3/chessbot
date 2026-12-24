@@ -27,7 +27,7 @@ from multiprocessing.connection import wait
 
 import numpy as np
 
-from xerces.infer_ort_trt import ENC_DTYPE, enc_dummy, make_trt_session
+from xerces.inference.infer_ort_trt import ENC_DTYPE, enc_dummy, make_trt_session
 from xerces.pretrain_data import XC0BPA_WIDTH
 
 OUT_NAMES = ["policy_logits", "value_out"]

@@ -38,7 +38,7 @@ from xerces.eval_metrics import (
     MCH_W, POLICY_W, VALUE_W, _combine_slices, _metrics_block,
     last_total_samples, report_validation,
 )
-from xerces.infer_server import make_remote_infer
+from xerces.inference.infer_server import make_remote_infer
 from xerces.replay_buffer import (
     D_SAMPLE_PER_BUFFER, HISTORIC_VAL_DRAW_SHARDS, RETRAIN_HOLDOUT_SHARDS,
     RETRAIN_LAST_CHANCE_SHARDS, RETRAIN_PRIMARY_SHARDS, RETRAIN_REPLAY_SHARDS,

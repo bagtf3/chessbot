@@ -462,7 +462,7 @@ def test_muon_and_adamw_opt_state_roundtrip_cpu():
 
 def test_xc0bpa_mcts_leaf_encoding_and_infer_shapes():
     import pyfastchess
-    from xerces.infer_ort_trt import ENC_DTYPE, enc_dummy
+    from xerces.inference.infer_ort_trt import ENC_DTYPE, enc_dummy
     from xerces.mcts_utils import MCTSTree
     from xerces.opening_counts import OpeningCounts
 

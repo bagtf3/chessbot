@@ -1920,7 +1920,7 @@ class RecordKeeper(object):
             return f"{label:<16}{value:<10}"
 
         def lane(label, vs, checks, per_check=""):
-            return f"  {label:<22}{vs:>10}{checks:>18}{per_check:>10}"
+            return f"  {label:<22}{vs:>10}{checks:>18}{per_check:>13}"
 
         lines = [
             " LC0 ".center(LOG_WIDTH, "="),
@@ -1931,7 +1931,7 @@ class RecordKeeper(object):
             + pair("net evals/sec", f"{pps:.0f}")
             + pair("cache hits", hit),
             "  " + pair("sims/move", f"{spm:.0f}") + pair("batch size", f"{batch:.0f}"),
-            f"{'REQUESTS':<24}{'vs_leela':>10}{'blunder checks':>18}{'pos/check':>10}",
+            f"{'REQUESTS':<24}{'vs_leela':>10}{'blunder checks':>18}{'pos/check':>13}",
             lane("done / wait", f"{compact_count(v_done)} / {v_out}",
                  f"{compact_count(c_done)} / {c_out}", avg),
             "  " + pair("held by runner", f"{self.lc0_held}")

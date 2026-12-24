@@ -458,6 +458,219 @@ def plot_source_comparison(sources, title=None):
     plt.show()
 
 
+SOURCE_LINE_COLORS = {"xc0": "tab:blue", "lc0": "tab:orange", "sf": "tab:green",
+                      "historic": "tab:red"}
+BUFFER_LINE_COLORS = {"historic": "tab:red", "holdout": "black",
+                      "primary": "tab:blue", "replay": "tab:orange",
+                      "last_chance": "tab:green"}
+# (column, weight): val_loss with the target entropy taken out of each head
+TOTAL_KL_PARTS = (("policy_kl", 1.0), ("value_wdl_kl", 1.0), ("mch_kl", 0.5))
+# (panel title, eval_historic column, eval_overall column suffix)
+BUFFER_PANELS = (
+    ("overall loss", "val_loss", "loss"), ("policy CE", "policy_ce", "policy"),
+    ("value CE", "value_ce", "value"), ("mch CE", "mch_ce", "mch"),
+)
+# tier_tracking names, by how well the model predicted the position beforehand
+TIER_LABELS = {"bot10": "best 10%", "mid": "middle", "15-25": "worst 15-25%",
+               "10-15": "worst 10-15%", "5-10": "worst 5-10%", "top5": "worst 5%"}
+
+
+def report_span(overall):
+    """Moving average span shared by a retrain figure; grows with the epochs."""
+    return max(3, len(overall) // 5)
+
+
+def draw_trend(ax, x, y, color, span, label=None):
+    """Pale data under a solid backward-looking MA. Fewer rows than span: the
+    data alone, solid; a single row is a short dash. Returns the solid line."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if not len(y):
+        return None
+    if len(y) < span:
+        line, = ax.plot(x, y, color=color, lw=1.8, label=label, ms=16, mew=1.8,
+                        marker="_" if len(y) == 1 else None)
+        return line
+    ax.plot(x, y, color=color, lw=1.2, alpha=0.35)
+    line, = ax.plot(x, pd.Series(y).rolling(span).mean(), color=color, lw=2.2,
+                    label=label)
+    return line
+
+
+def plot_head_grid(panels, colors, span, title):
+    """2x2 with one legend above it. panels: [(name, {label: (x, y)})]."""
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9), sharex=True)
+    handles = {}
+    for ax, (name, lines) in zip(axes.flat, panels):
+        for label, color in colors.items():
+            if label in lines:
+                line = draw_trend(ax, *lines[label], color, span)
+                if line is not None:
+                    handles[label] = line
+        ax.set_title(name)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    for ax in axes[-1]:
+        ax.set_xlabel("model epoch")
+    fig.suptitle(f"{title}  (MA{span})", fontsize=12, y=0.99)
+    fig.legend(handles.values(), handles.keys(), loc="upper center",
+               ncol=len(colors), bbox_to_anchor=(0.5, 0.965), frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    plt.show()
+
+
+def plot_source_kl(overall, sources, title="KL by source"):
+    """2x2 of KL going into each retrain, total and by head, one line per
+    source, historic left out. overall: eval_overall frame, for the MA span.
+    sources: {name: eval frame}."""
+    colors = {k: c for k, c in SOURCE_LINE_COLORS.items() if k != "historic"}
+    frames = {k: d.sort_values("model_epoch") for k, d in sources.items()
+              if k in colors}
+    panels = [("total KL", {
+        k: (d["model_epoch"], sum(w * d[c] for c, w in TOTAL_KL_PARTS))
+        for k, d in frames.items() if all(c in d for c, _ in TOTAL_KL_PARTS)})]
+    for name, col in (("policy KL", "policy_kl"), ("value KL", "value_wdl_kl"),
+                      ("mch KL", "mch_kl")):
+        panels.append((name, {k: (d["model_epoch"], d[col])
+                              for k, d in frames.items() if col in d}))
+    plot_head_grid(panels, colors, report_span(overall), title)
+
+
+def plot_buffer_ce(overall, historic=None, title="CE by buffer"):
+    """2x2 of the loss going into each retrain, overall and by head, one line
+    per buffer. overall: eval_overall frame. historic: eval_historic frame."""
+    panels = []
+    for name, hist_col, suffix in BUFFER_PANELS:
+        lines = {}
+        for label in BUFFER_LINE_COLORS:
+            if label == "historic":
+                d, col = historic, hist_col
+            else:
+                prefix = label if label == "holdout" else f"d_{label}"
+                d, col = overall, f"{prefix}_before_{suffix}"
+            if d is not None and col in d:
+                d = d.sort_values("model_epoch")
+                lines[label] = (d["model_epoch"], d[col])
+        panels.append((name, lines))
+    plot_head_grid(panels, BUFFER_LINE_COLORS, report_span(overall), title)
+
+
+def plot_retrain_report(overall, sources, tiers=None, title=None):
+    """3x3: did the retrain help, win/draw/loss bias by source, and policy and
+    training health. overall: eval_overall frame. sources: {name: eval frame}.
+    tiers: tier_tracking frame."""
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
+
+    overall = overall.sort_values("model_epoch")
+    sources = {k: d.sort_values("model_epoch") for k, d in sources.items()}
+    epochs = overall["model_epoch"]
+    span = report_span(overall)
+    fig, axes = plt.subplots(3, 3, figsize=(16, 11), sharex=True)
+    fig.suptitle(f"{title or 'retrain report'}  (MA{span})", fontsize=12)
+
+    def change(ax, prefix, key, label, color):
+        before, after = f"{prefix}_before_{key}", f"{prefix}_after_{key}"
+        if before in overall and after in overall:
+            draw_trend(ax, epochs, overall[after] - overall[before], color, span,
+                       label)
+
+    def column(ax, col, label, color):
+        if col in overall:
+            draw_trend(ax, epochs, overall[col], color, span, label)
+
+    ax = axes[0, 0]
+    for prefix, label, color in (
+            ("holdout", "holdout (unseen)", "black"),
+            ("d_primary", "primary", "tab:blue"),
+            ("d_replay", "replay", "tab:orange"),
+            ("d_last_chance", "last_chance", "tab:green")):
+        change(ax, prefix, "loss", label, color)
+    ax.set_title("loss change per retrain (below 0 = better)")
+
+    ax = axes[0, 1]
+    for key, color in (("policy", "tab:blue"), ("value", "tab:orange"),
+                       ("mch", "tab:green")):
+        change(ax, "holdout", key, key, color)
+    ax.set_title("holdout: change by head (below 0 = better)")
+
+    ax = axes[0, 2]
+    if tiers is not None and len(tiers):
+        pol = tiers[tiers["head"] == "policy"].sort_values("epoch", kind="stable")
+        names = list(dict.fromkeys(pol["tier"]))
+        shades = plt.cm.viridis(np.linspace(0, 0.9, len(names)))
+        for name, color in zip(names, shades):
+            d = pol[pol["tier"] == name]
+            draw_trend(ax, d["epoch"], d["kl_after"] - d["kl_before"], color, span,
+                       TIER_LABELS.get(name, name))
+    ax.set_title("trained: policy KL change (below 0 = better)")
+    for ax in axes[0]:
+        ax.axhline(0, color="gray", lw=0.8, ls="--")
+
+    # the three biases sum to 0 and win - loss is value_bias, so win and loss
+    # follow from the two saved columns
+    top = 0.0
+    for name, d in sources.items():
+        if "draw_bias" not in d or "value_bias" not in d:
+            continue
+        draw, value = d["draw_bias"], d["value_bias"]
+        for ax, y in zip(axes[1], (50 * (value - draw), 100 * draw,
+                                   -50 * (value + draw))):
+            draw_trend(ax, d["model_epoch"], y, SOURCE_LINE_COLORS[name], span, name)
+            top = max(top, y.abs().max())
+    # one scale for all three, 0 in the middle: the half a line sits in is its meaning
+    top = 1.35 * top or 1.0
+    for ax, one, many in zip(axes[1], ("win", "draw", "loss"),
+                             ("WINS", "DRAWS", "LOSSES")):
+        ax.set_title(f"{one} %: model minus data (side to move)")
+        ax.set_ylim(-top, top)
+        ax.axhline(0, color="gray", lw=0.8, ls="--")
+        for y, va, amount in ((0.97, "top", "MANY"), (0.03, "bottom", "FEW")):
+            ax.text(0.02, y, f"model predicts TOO {amount} {many}", ha="left", va=va,
+                    transform=ax.transAxes, fontsize=9, fontweight="bold",
+                    color="dimgray")
+
+    ax = axes[2, 0]
+    for name, d in sources.items():
+        if "top1_exact" in d:
+            draw_trend(ax, d["model_epoch"], 100 * d["top1_exact"],
+                       SOURCE_LINE_COLORS[name], span, name)
+    ax.set_title("% model's top move = data's top move")
+
+    ax = axes[2, 1]
+    column(ax, "avg_max_prob", "model", "tab:blue")
+    column(ax, "avg_top_prob_target", "data", "black")
+    ax.set_title("top-move confidence")
+
+    ax = axes[2, 2]
+    column(ax, "grad_norm_max", "grad norm max", "tab:blue")
+    right = ax.twinx()
+    column(right, "act_trunk_max", "trunk max", "tab:red")
+    right.set_ylabel("trunk max", color="tab:red")
+    right.tick_params(axis="y", labelcolor="tab:red")
+    ax.set_title("grad norm / trunk max")
+
+    for ax in axes.flat:
+        handles, labels = ax.get_legend_handles_labels()
+        if ax is axes[2, 2]:
+            more = right.get_legend_handles_labels()
+            handles, labels = handles + more[0], labels + more[1]
+        if handles:
+            ax.legend(handles, labels, fontsize=8,
+                      loc="upper right" if ax in axes[1] else "best")
+        else:
+            ax.text(0.5, 0.5, "no data yet", ha="center", va="center",
+                    transform=ax.transAxes)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    for ax in axes[-1]:
+        ax.set_xlabel("model epoch")
+    plt.tight_layout()
+    plt.show()
+
+
 def plot_validation(
     epoch,
     plot_path,

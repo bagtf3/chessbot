@@ -1,6 +1,6 @@
 # Rename to xerces and restructure
 
-Status: plan, nothing started. Written 2026-12-23 against `c996733`.
+Status: plan, nothing started. Written 2026-12-23.
 
 ## Goals
 - `chessbot` becomes `xerces`: GitHub repo, local folder and Python package.
@@ -15,20 +15,12 @@ Status: plan, nothing started. Written 2026-12-23 against `c996733`.
 - Selfplay and every other agent are stopped during the work. Workers are
   spawned fresh and would load half-moved code.
 
-## Decisions needed
-
-1. **License.** `pyproject.toml` says MIT. `xerces_training` is GPL-3.0, and its
-   move tables come from GPL code that `lc0_utils.py` already imports.
-   - Simplest: make xerces GPL-3.0 and keep the file headers.
-   - Or stay MIT: replace the tables with our own, built from pyfastchess's
-     move indexing and checked against the old ones.
-   - Only matters if the code is shared. Not legal advice.
-2. **`scripts/data/migrate_lc0_games.py`.** It writes xc0h data, which nothing
-   trains on. Deleting it means three fewer `xerces_training` imports to move.
-3. **`m13-7-8c8t-d256`.** Wanted, but its builder is not in the tree. It is in
-   `ad5d520`. Restore it before the rename (load and run only), or leave it.
-4. **`scripts/run_selfplay_loop.py`.** It calls `init_new_run.py`, which was
-   deleted, so it halts between runs. Fix or delete.
+## Decisions made
+- **License:** xerces becomes GPL-3.0, because the lc0 move tables come from GPL
+  code. Their file headers stay.
+- **`m13-7-8c8t-d256`** stays, with its no-gate variant `-ng`, which is what the
+  `m137_8c8t` `player.pt` uses. Both load and run in PyTorch only, not selfplay.
+- **Models** get one file per family and `PT_BUILDERS` goes away (step 4).
 
 ## New layout
 
@@ -40,7 +32,8 @@ src/xerces/
                    request_router  ctrl_data  effort_scale
   lc0/             server  confirm  replay  utils  uci_tables
   inference/       infer_server  infer_ort_trt
-  training/        model  muon  train_pytorch  retrain_worker  replay_buffer
+  models/          registry  blocks  stems  franken  m13_7
+  training/        muon  train_pytorch  retrain_worker  replay_buffer
                    pretrain_data  opening_counts  eval_metrics
   analysis/        rescore  review  sf_server  move_scoring  validation  engines
   experimentation/ unchanged
@@ -67,7 +60,6 @@ files stay empty.
 
 ### 0. Before starting
 - Selfplay stopped, other agents done, working tree clean.
-- Decisions above answered.
 - Final pass on the current code: full tests and a CPU selfplay check.
 - Tag it `pre-rename`, push the branch and the tag.
 - Work on a new branch, `rename-xerces`.
@@ -109,13 +101,41 @@ These files need a second edit as their modules move in step 3.
 5. `selfplay/`
 
 `lc0/` goes first because it is small and shows whether the pattern feels right.
+`model.py` stays put until step 4.
 
-### 4. Merge xerces_training
+### 4. Split up model.py
+`PT_BUILDERS` and `VARIANTS` list every model name twice, and all but the two
+m13-7 names point at the same builder.
+
+- `models/franken.py`: `build_pt_m137_franken` and its configs
+- `models/m13_7.py`: `build_pt_expandy_swiglu`, its two configs, the xc0h stem
+- `models/blocks.py`: the shared norms; `models/stems.py`: the xc0-bpa stem and
+  the spatial planes both stems use
+- `models/registry.py`: `build_model(name)`, which finds the family holding that
+  name and builds it
+
+```python
+model = PT_BUILDERS[name](VARIANTS[name])   # before
+model = build_model(name)                   # after
+```
+
+- A new variant is one config in its family's file. A new kind of model is one
+  new file. Retiring a family is deleting its file.
+- Model names do not change: checkpoints store them as `arch`.
+- A duplicate name raises an error when the registry loads.
+- Callers to update: `train_pytorch.py` (3 places), `pretrain_v2.py`, and the
+  bench and tools scripts that import `PT_BUILDERS`.
+- Two commits: move the code first, then switch the callers.
+- Check: old and new code give identical outputs on real checkpoints
+  (`m137_4g10t_d256s` and both `m137_8c8t` files), and every config builds with
+  the same parameter names and shapes.
+
+### 5. Merge xerces_training
 It lives at `D:\repos\xerces_training` and is still needed: `lc0_utils.py`
 imports it, so lc0 play and the lc0 server depend on it.
 
-- **Commit its uncommitted work first.** `parse_utils.py`, which live code uses,
-  has changes that are not in its git.
+- Its work is committed locally (`4cc98e9`) but not pushed. Push it before
+  archiving the GitHub repo.
 - Move in:
   - `uci_to_idx.py` -> `xerces/lc0/uci_tables.py`, header kept
   - `uci_to_xerces_index` and its three small helpers -> `xerces/lc0/utils.py`
@@ -123,11 +143,12 @@ imports it, so lc0 play and the lc0 server depend on it.
   `test_lc0_xc0_maps.py`.
 - Leave behind the tfrecord-era code: `chunkparser`, `shufflebuffer`,
   `jsonparser`, `pretrain`, the rest of `parse_utils`, and `train_model.py`.
+- Set the license to GPL-3.0 in `pyproject.toml` and add the `LICENSE` file.
 - Check that old and new tables match on all 4 x 1858 entries.
 - `pip uninstall xerces_training`, then archive its GitHub repo. Archiving keeps
   the history; deleting does not.
 
-### 5. Rename the repo and folder
+### 6. Rename the repo and folder
 - GitHub: Settings, rename to `xerces`. History, issues and PRs stay, and the old
   git URL redirects while the old name stays unused.
 - `git remote set-url origin https://github.com/bagtf3/xerces.git`
@@ -144,7 +165,7 @@ imports it, so lc0 play and the lc0 server depend on it.
   - Claude's memory: copy `C--Users-bryan-repos-chessbot` to
     `C--Users-bryan-repos-xerces` under `~/.claude/projects/`
 
-### 6. Docs
+### 7. Docs
 Update names and paths in `CLAUDE.md`, `XERCES.md`, `README.md`, the roadmaps and
 the bench README. `docs/` is due to be replaced, so leave it.
 

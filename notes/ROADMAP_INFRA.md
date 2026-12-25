@@ -114,6 +114,17 @@ engines and the legacy `SFRescoreThread` pool:
 - Save the model via `.tmp` + `os.replace` so a crash mid-save cannot
   leave a half-written model.
 
+### Legal moves come from the sparse encoding
+- Legal = present in the sparse policy, whatever its value. Today
+  `legal_log_softmax` reads legal as `target > 0`, so a legal move whose target
+  is 0 is masked out of the policy loss.
+- `sparsify_policy` drops zeros on the way in, and `densify_policy` /
+  `stack_policies` lose which moves were present. The dense form in between
+  (`dense_policy`) loses it too.
+- Shards store the values as float16, where a very small target rounds to 0.
+- The fix carries a legal mask, or the sparse indices, to all three
+  `legal_log_softmax` callers. Needed before the 1-visit floor can go.
+
 ## Resumable games (soft shutdown)
 
 - A soft shutdown mode: each looper worker records, for every game in

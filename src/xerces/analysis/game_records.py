@@ -20,6 +20,10 @@ from xerces.selfplay.ctrl_data import (
 # not recorded.
 MATE_COLS = ('mate_distance', 'xc0_mate_distance')
 
+# Stored as float16. A float16 sum overflows in pandas, so load_analysis_df
+# widens them to float32. root_mch is STM-POV, after search.
+HALF_COLS = ('parentQ_white', 'parent_p_draw', 'kl', 'ce', 'root_mch')
+
 
 def write_lean_record(layout, game_state, cpl_by_ply, reviewable):
     """Transform the fat {header, plies} into the on-disk retrain-ready
@@ -250,8 +254,11 @@ def combine_analysis_staging(run_dir):
         for col in MATE_COLS:
             if col in merged:
                 merged[col] = merged[col].astype("Int8")
+        for col in HALF_COLS:
+            if col in merged:
+                merged[col] = merged[col].astype("float16")
         tmp_pq = out_pq + ".tmp"
-        merged.to_parquet(tmp_pq, index=False)
+        merged.to_parquet(tmp_pq, index=False, compression="zstd")
         os.replace(tmp_pq, out_pq)
         touched_runs.append(rnum)
         total_games += int(merged['game_id'].nunique())

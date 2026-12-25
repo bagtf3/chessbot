@@ -1469,6 +1469,12 @@ def load_game_index(path=None, run_num=None):
     return [rows] if isinstance(rows, dict) else rows
 
 
+def read_analysis_parquet(path, columns=None):
+    """One analysis table, its float16 columns widened to float32."""
+    df = pd.read_parquet(path, columns=columns)
+    return df.astype(dict.fromkeys(df.select_dtypes("float16").columns, "float32"))
+
+
 def load_analysis_df(run_dir, run_num=None, columns=None):
     """Load move-level SF analysis DataFrame from:
       - a lineage directory + run_num (analysis/df_run{run_num}.parquet),
@@ -1480,11 +1486,11 @@ def load_analysis_df(run_dir, run_num=None, columns=None):
     layout = LineageLayout(run_dir)
     if run_num is not None:
         p = layout.analysis_run_file(run_num)
-        return pd.read_parquet(p, columns=columns) if os.path.exists(p) else pd.DataFrame()
+        return read_analysis_parquet(p, columns) if os.path.exists(p) else pd.DataFrame()
 
     run_files = layout.all_analysis_files()
     if run_files:
-        parts = [pd.read_parquet(p, columns=columns) for p in run_files]
+        parts = [read_analysis_parquet(p, columns) for p in run_files]
         return pd.concat(parts, ignore_index=True) if len(parts) > 1 else parts[0]
 
     legacy_pq = os.path.join(run_dir, "df_all.parquet")

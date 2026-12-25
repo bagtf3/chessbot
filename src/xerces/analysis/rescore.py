@@ -52,7 +52,8 @@ REVIEW_RATE = 0.005
 ANALYSIS_COLS = (
     'move_num', 'played_move', 'most_visited_move', 'best_move', 'best_cp', 'delta',
     'played_cp', 'best_absolute', 'played_absolute', 'stm', 'loss', 'stop_reason',
-    'sims', 'parentQ_white', 'parent_p_draw', 'esl', 'kl', 'ce', *MATE_COLS)
+    'sims', 'parentQ_white', 'parent_p_draw', 'esl', 'kl', 'ce', 'root_mch',
+    *MATE_COLS)
 
 # SF time tier of a position (budgets in sf_server): "decided" when the
 # search's |Q| or D is above DECIDED_QD, else "busy" from BUSY_MIN_PLY on
@@ -539,7 +540,7 @@ class Rescorer:
             'played_absolute': ply['played_abs'], 'stm': ply['turn'], 'loss': ms.loss,
             'stop_reason': tr.get('stop_reason', ''), 'sims': tr.get('sims', 0),
             'parentQ_white': ply['parentQ_white'], 'parent_p_draw': ply['parent_p_draw'],
-            'esl': esl, 'kl': kl, 'ce': np.nan,
+            'esl': esl, 'kl': kl, 'ce': np.nan, 'root_mch': tr.get('root_mch'),
             **{k: clip_mate(tr.get(k)) for k in MATE_COLS},
         }
 
@@ -642,7 +643,7 @@ class Rescorer:
         its on-disk record; prints the reports when they are due."""
         header = game['header']
         df = pd.DataFrame(rows, columns=ANALYSIS_COLS).astype(
-            dict.fromkeys(MATE_COLS, 'Int8'))
+            {'root_mch': 'float32', **dict.fromkeys(MATE_COLS, 'Int8')})
         df['played_best_move'] = df['delta'] <= 0
         for key in ('game_id', 'scenario', 'stockfish_color'):
             df[key] = header.get(key)

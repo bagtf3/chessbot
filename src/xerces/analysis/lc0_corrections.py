@@ -9,10 +9,9 @@ from pyfastchess import Board
 from xerces.analysis.admission import ACCEPT_ONE_LEGAL_P, ACCEPT_TSL_GOOD
 from xerces.analysis.mates import ply_md
 from xerces.analysis.move_scoring import make_scorer
-from xerces.analysis.targets import dense_policy, floor_visits, visit_policy
+from xerces.analysis.targets import sparse_policy, visit_policy
 from xerces.lc0.replay import lc0_replay_spec
 from xerces.training.opening_counts import REWEIGHT_INELIGIBLE
-from xerces.training.replay_buffer import sparsify_policy
 from xerces.utils import ema_step, expected_score_loss
 
 # lc0 audit smoothing, counted in scored positions
@@ -112,7 +111,7 @@ class Lc0Corrections:
         self.pending = []
         return out
 
-    def ingest(self, meta, prior_clip_max):
+    def ingest(self, meta):
         """Turn a returned teacher probe into live_buffer samples.
 
         One per ply actually played -- syzygy or a terminal can end the probe
@@ -133,7 +132,7 @@ class Lc0Corrections:
             # search at moves_played[k] is stored under k, not k + 1
             tr = tree_data.get(k, tree_data.get(str(k)))
             if tr:
-                n += self.add_example(board, tr, prior_clip_max)
+                n += self.add_example(board, tr)
                 # only ply 0 is audited; the continuations go in untested
                 cm = tr.get('candidate_moves') or [] if k == 0 else []
                 if cm:
@@ -194,7 +193,7 @@ class Lc0Corrections:
                     self.confirm_n += 1
                     self.confirm_ok += ok
 
-    def add_example(self, board, tr, prior_clip_max):
+    def add_example(self, board, tr):
         """One teacher ply into live_buffer: its visits as the policy, its WDL as
         the value. Returns whether it was added."""
         cm = tr.get('candidate_moves') or []
@@ -206,10 +205,10 @@ class Lc0Corrections:
         if len(legal) <= 1 and random.random() >= ACCEPT_ONE_LEGAL_P:
             return False
 
-        vmap = floor_visits(cm, legal)
-        policy = dense_policy(board.moves_to_indices(list(vmap)),
-                              visit_policy(list(vmap.values()), prior_clip_max))
-        record = (board.encode("xc0-bpa"), None, sparsify_policy(policy),
+        vmap = {c['uci']: c['visits'] for c in cm}
+        policy = sparse_policy(board.moves_to_indices(legal),
+                               visit_policy([vmap.get(u, 0) for u in legal]))
+        record = (board.encode("xc0-bpa"), None, policy,
                   np.array(wdl, dtype=np.float32), 1.0, 1.0, 'lc0', ply_md(tr))
         self.admission.live_buffer.append(record, REWEIGHT_INELIGIBLE)
         return True

@@ -205,8 +205,8 @@ def validate_slice(samples, wdl_pred, logits, mch_pred=None):
         part = samples[i:i + VAL_CHUNK]
         w = wdl_pred[i:i + VAL_CHUNK]
         labels = stack_policies(part)
-        for k, v in policy_metric_rows(logits[i:i + VAL_CHUNK], labels,
-                                       labels > 0).items():
+        legal, labels = labels >= 0, np.maximum(labels, 0)
+        for k, v in policy_metric_rows(logits[i:i + VAL_CHUNK], labels, legal).items():
             policy[k].append(v)
         top_target.append(labels.max(axis=1))
         wdl.append(w)

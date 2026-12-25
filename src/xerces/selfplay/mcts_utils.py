@@ -16,7 +16,7 @@ from pyfastchess import CTRL_CHECK_EVERY, LEAF_XC0BPA, terminal_value_white_pov
 from pyfastchess import SearchParams
 
 from xerces import ENDGAME_LOC, EFFORT_SCALE_TABLE
-from xerces.utils import rnd, proven_mate, blend_to_uniform
+from xerces.utils import rnd, proven_mate
 
 # C++ search param names; the trailing-underscore entries are derived flags
 SEARCH_FIELDS = [k for k in SearchParams().to_dict() if not k.endswith("_")]
@@ -60,13 +60,13 @@ LC0_DROP_FIELDS = ("ctrl", "ctrl_sum", "ctrl_pick", "ctrl_min_stop",
                    "proven_pv", "proven_winner", "proven_by")
 
 
-def build_proven_pv_policy(board, co_mates, pv_uci, pv_plies, prior_clip_max):
+def build_proven_pv_policy(board, co_mates, pv_uci, pv_plies):
     """Build sparse [(policy_idx, prob), ...] for an attacker ply on a proven PV.
 
     Weights all proven winning moves in co_mates, and pv_uci at pv_plies from mate
     when it is not among them, by 1 / (1 + 0.5 * (plies - p_min)),
     allocates 0.95 total mass to proven mates (1.0 if all legal moves mate) and
-    0.05 uniformly over remaining legal moves, then clips via blend_to_uniform.
+    0.05 uniformly over remaining legal moves.
     """
     lms = board.legal_moves()
     if not lms:
@@ -95,8 +95,7 @@ def build_proven_pv_policy(board, co_mates, pv_uci, pv_plies, prior_clip_max):
             else:
                 probs[i] = other_prob
 
-    probs = blend_to_uniform(probs, 1e-6, float(prior_clip_max))
-    return [(int(idx_map[u]), float(p)) for u, p in zip(lms, probs) if p > 0.0]
+    return [(int(idx_map[u]), float(p)) for u, p in zip(lms, probs)]
 
 
 def build_uniform_legal_policy(board):
@@ -643,7 +642,7 @@ class ChessGame(object):
                     pwht = 1.0 if attacker else 0.0
                     sparse_pol = (
                         build_proven_pv_policy(
-                            self.board, step.get("co_mates"), mv, rem, cfg.prior_clip_max
+                            self.board, step.get("co_mates"), mv, rem
                         )
                         if attacker
                         else build_uniform_legal_policy(self.board)

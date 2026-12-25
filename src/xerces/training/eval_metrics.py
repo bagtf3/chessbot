@@ -115,7 +115,7 @@ def metrics_block(g):
     corr = float(np.corrcoef(pred_v, true_v)[0, 1]) if len(pred_v) > 1 else 0.0
 
     # Same metrics pretraining validates with, on the same target-support
-    # mask it uses (labels > 0), so every column lines up across the
+    # mask it uses (legal moves), so every column lines up across the
     # pretrain/selfplay seam.
     out = policy_metric_means(g['policy'])
     out.update({

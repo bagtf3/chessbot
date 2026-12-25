@@ -23,8 +23,8 @@ MAX_GRAD_SCALE = 3 * 2 ** 15
 # is not saved.
 INF_LOSS_DIR = "inf_loss_batches"
 
-# Policy CE is masked to legal moves (legal = policy target > 0; every legal
-# move carries a 1-visit floor).
+# Policy CE is masked to legal moves: the ones stack_policies did not mark
+# ILLEGAL, so a legal move with no visits counts.
 MASK_LOGIT = -1e4
 POLICY_W = 1.0
 VALUE_W  = 1.0
@@ -367,9 +367,17 @@ def write_csv_row(cfg, name, row):
         w.writerow(row)
 
 
-def legal_log_softmax(logits, target):
-    """log_softmax over the moves with target > 0."""
-    return F.log_softmax(logits.float().masked_fill(target <= 0, MASK_LOGIT), dim=-1)
+def policy_ce(logits, target):
+    """Per-position policy CE over the legal moves (target >= 0)."""
+    logp = F.log_softmax(logits.float().masked_fill(target < 0, MASK_LOGIT), dim=-1)
+    return -(target.clamp_min(0) * logp).sum(dim=-1)
+
+
+def np_legal_logp(logits, target):
+    """log_softmax over the legal moves (target >= 0), -inf elsewhere."""
+    z = np.where(target >= 0, np.asarray(logits, dtype=np.float64), -np.inf)
+    z -= z.max(axis=1, keepdims=True)
+    return z - np.log(np.exp(z).sum(axis=1, keepdims=True))
 
 
 def unpack_model_out(out):
@@ -454,9 +462,9 @@ def start_pass(model, X, P, Y, batch_size, keep=(), md=None, device=None):
             pb = torch.from_numpy(stack_policies(P[i:j], index=None)
                                   .astype(np.float16)).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
-            for k, t, logp in (("p", pb, legal_log_softmax(pol, pb)),
-                               ("v", yb, F.log_softmax(val, dim=-1))):
-                out["l" + k][i:j] = (-(t * logp).sum(dim=-1)).double().cpu().numpy()
+            for k, t, ce in (("p", pb.clamp_min(0), policy_ce(pol, pb)),
+                             ("v", yb, -(yb * F.log_softmax(val, dim=-1)).sum(dim=-1))):
+                out["l" + k][i:j] = ce.double().cpu().numpy()
                 out["h" + k][i:j] = (-(t * torch.log(t.clamp_min(1e-12))).sum(dim=-1)
                                      ).double().cpu().numpy()
             if z is not None and mch_t_all is not None:
@@ -511,8 +519,7 @@ def eval_set_ce(model, s, batch_size, device=None):
             pol, val, z = unpack_model_out(model(x_to_device(X[i:j], device)))
             pb = torch.from_numpy(P[i:j]).float().to(device)
             yb = torch.from_numpy(Y[i:j]).float().to(device)
-            lp[i:j] = (-(pb * legal_log_softmax(pol, pb)).sum(dim=-1)
-                       ).double().cpu().numpy()
+            lp[i:j] = policy_ce(pol, pb).double().cpu().numpy()
             lv[i:j] = (-(yb * F.log_softmax(val.float(), dim=-1)).sum(dim=-1)
                        ).double().cpu().numpy()
             if z is not None and mch_t_all is not None:
@@ -528,14 +535,11 @@ def tier_policy_rows(logits, tgt):
     """Per record, over legal moves: KL(target || net), the net's prob on the
     target's top move and on its top 3 (top1_mass / top3_mass in the
     validation csvs), and whether the net's top move is the target's."""
-    legal = tgt > 0
-    z = np.where(legal, logits.astype(np.float64), -np.inf)
-    z -= z.max(axis=1, keepdims=True)
-    logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    logp = np_legal_logp(logits, tgt)
     t1 = tgt.argmax(axis=1)
     rows = np.arange(len(tgt))
     with np.errstate(divide="ignore", invalid="ignore"):
-        kl = np.where(legal, tgt * (np.log(np.maximum(tgt, 1e-12)) - logp), 0).sum(1)
+        kl = np.where(tgt > 0, tgt * (np.log(np.maximum(tgt, 1e-12)) - logp), 0).sum(1)
     top3 = np.argpartition(-tgt, 2, axis=1)[:, :3]
     return (kl, np.exp(logp[rows, t1]),
             np.exp(np.take_along_axis(logp, top3, axis=1)).sum(axis=1),
@@ -554,14 +558,12 @@ def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
     pt = np.asarray(Y_wdl, dtype=np.float64)
     val_ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
 
-    legal = P_dense > 0
-    z = np.where(legal, np.asarray(logits, dtype=np.float64), -np.inf)
-    z -= z.max(axis=1, keepdims=True)
-    logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    logp = np_legal_logp(logits, P_dense)
+    visited = P_dense > 0
     with np.errstate(invalid="ignore"):
-        pol_ce = float(-np.mean(np.where(legal, P_dense * logp, 0.0).sum(axis=1)))
+        pol_ce = float(-np.mean(np.where(visited, P_dense * logp, 0.0).sum(axis=1)))
 
-    log_tgt = np.log(np.where(legal, P_dense, 1.0))
+    log_tgt = np.log(np.where(visited, P_dense, 1.0))
     pol_kl = pol_ce + float(np.mean((P_dense * log_tgt).sum(axis=1)))
     val_kl = val_ce + float(np.mean(np.sum(pt * np.log(np.clip(pt, eps, 1.0)), axis=1)))
 
@@ -623,12 +625,9 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
                 if need_logits:
                     logits1[i:j] = lg_chunk.astype(np.float16)
                 tgt = stack_policies(P_list[i:j], index=None).astype(np.float64)
-                legal = tgt > 0
-                z = np.where(legal, lg_chunk.astype(np.float64), -np.inf)
-                z -= z.max(axis=1, keepdims=True)
-                logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+                logp = np_legal_logp(lg_chunk, tgt)
                 with np.errstate(invalid="ignore"):
-                    pol_ce_sum += float(-np.where(legal, tgt * logp, 0.0).sum())
+                    pol_ce_sum += float(-np.where(tgt > 0, tgt * logp, 0.0).sum())
         eps = 1e-7
         pp = np.clip(wdl1.astype(np.float64), eps, 1.0 - eps)
         pp /= pp.sum(axis=1, keepdims=True)
@@ -894,8 +893,7 @@ def retrain_pt(model_path, X, P, Y_wdl, vwht, pwht, cfg, epoch, args,
         with autocast("cuda"):
             policy_logits, value_out, z = unpack_model_out(model(xb))
 
-            log_probs   = legal_log_softmax(policy_logits, pb)
-            policy_loss = (-(pb * log_probs).sum(dim=-1) * pwb).mean()
+            policy_loss = (policy_ce(policy_logits, pb) * pwb).mean()
 
             log_wdl    = F.log_softmax(value_out, dim=-1)
             value_loss = (-(yb * log_wdl).sum(dim=-1) * vwb).mean()

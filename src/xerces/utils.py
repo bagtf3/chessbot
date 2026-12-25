@@ -264,26 +264,6 @@ def kl_divergence(p_list, q_list):
     return np.sum(p * np.log(p / q))
 
 
-def blend_to_uniform(p, uniform_eps, prior_clip_max):
-    """Single-pass blend of a distribution toward uniform.
-
-    eps is the larger of uniform_eps and the amount needed to pull the max mass
-    down to prior_clip_max (only when len(p) >= 5). Sum is preserved.
-    """
-    n = len(p)
-    if n == 0:
-        return p
-    u = 1.0 / n
-    eps = uniform_eps
-    if prior_clip_max is not None and prior_clip_max < 1.0 and n >= 5:
-        top = float(p.max())
-        if top > prior_clip_max and top > u:
-            eps = max(eps, (top - prior_clip_max) / (top - u))
-    if eps <= 0.0:
-        return p
-    return (1.0 - eps) * p + eps * u
-
-
 def cross_entropy(p_list, q_list):
     # same p/q convention as kl_divergence: CE(p, q) = -sum(p * log(q))
     eps = 1e-12
@@ -458,7 +438,7 @@ def next_model_epoch(progress_csv_path):
 
 def policy_metric_rows(logits, labels, mask):
     """Per-row policy metrics, each a (B,) array; batch_policy_metrics is
-    their means. mask marks the legal (target-support) moves."""
+    their means. mask marks the legal moves."""
     eps = 1e-12
     mask = mask > 0.5
     rows = np.arange(labels.shape[0])
@@ -482,8 +462,7 @@ def policy_metric_rows(logits, labels, mask):
         # mass on label-defined top-1 / top-3
         "top1_mass": probs[rows, true_best],
         "top3_mass": np.take_along_axis(probs, top3_idx, axis=1).sum(axis=1),
-        # mass the target puts on its own top-3 -- the ceiling top3_mass can't
-        # meaningfully exceed, since labels are blended with uniform_eps/clipped
+        # mass the target puts on its own top-3
         "top3_mass_target":
             np.take_along_axis(labels, top3_idx, axis=1).sum(axis=1),
         # raw (unmasked) softmax mass on legal moves

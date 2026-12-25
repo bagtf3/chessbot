@@ -7,8 +7,9 @@ Record schema (used uniformly regardless of source file format):
 - mask: None. The slot keeps the other positions fixed; nothing reads it.
 - policy: a sparse (int16 indices, float32 values) pair, or a dense
   float32[1858]. One shard can hold both. Detect per record with
-  is_sparse_policy; densify at the point of use with densify_policy /
-  stack_policies, never inside read_shard.
+  is_sparse_policy; densify at the point of use with stack_policies, never
+  inside read_shard. Legal = present in the sparse pair, whatever its value;
+  0.0 is legal but unvisited.
 - Y: float32[3] WDL target
 - vwht, pwht: value/policy sample weights
 - source: provenance tag string for real selfplay data; None for old
@@ -64,6 +65,8 @@ D_SAMPLE_PER_BUFFER = 10_240
 GZIP_LEVEL = 6
 
 POLICY_DIM = 1858
+# stack_policies' value for a move that is not legal
+ILLEGAL = -1.0
 
 
 def new_shard_path(out_dir, suffix=".pkl.zst", prefix=""):
@@ -206,19 +209,21 @@ def densify_policy(p, dim=POLICY_DIM):
 
 def stack_policies(records, index=2, dim=POLICY_DIM):
     """(N, dim) dense stack from a list of records in either format, or of
-    bare policies when index is None.
+    bare policies when index is None. Moves absent from a sparse pair are
+    ILLEGAL. A dense policy does not say which moves are legal, so its zeros
+    are ILLEGAL too.
 
     The single densify point. Scatters straight into one preallocated array
     rather than building N intermediates and stacking them.
     """
-    out = np.zeros((len(records), dim), dtype=np.float32)
+    out = np.full((len(records), dim), ILLEGAL, dtype=np.float32)
     for i, r in enumerate(records):
         p = r if index is None else r[index]
         if is_sparse_policy(p):
             idx, vals = p
             out[i, idx.astype(np.int32)] = vals
         else:
-            out[i] = p
+            out[i] = np.where(np.asarray(p) > 0, p, ILLEGAL)
     return out
 
 

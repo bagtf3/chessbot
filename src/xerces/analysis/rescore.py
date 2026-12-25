@@ -29,16 +29,15 @@ from xerces.analysis.move_scoring import make_scorer
 from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
 from xerces.analysis.targets import (
-    Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, dense_policy,
-    deviation_outcomes, floor_visits, ply_x, policy_from_raw_visits, target_kl,
-    training_data_from_lc0, training_data_from_proven_pv, training_data_from_sf,
-    visit_kl, z_to_wdl,
+    Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, deviation_outcomes,
+    ply_x, policy_from_raw_visits, sparse_policy, target_kl, training_data_from_lc0,
+    training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
 )
 from xerces.layout import LineageLayout, run_for_epoch
 from xerces.selfplay.ctrl_data import select_kept
 from xerces.selfplay.game_utils import reconcile_game_boards
 from xerces.training.opening_counts import OpeningCounts
-from xerces.training.replay_buffer import SF_SOURCE, LiveBuffer, sparsify_policy
+from xerces.training.replay_buffer import SF_SOURCE, LiveBuffer
 from xerces.utils import (
     cp_to_value_tanh, cross_entropy, expected_score_loss, kl_divergence,
     load_json, rnd, scalar_to_wdl, stm_to_white_wdl,
@@ -103,13 +102,13 @@ def parent_eval(plies, i):
     return np.nan, np.nan
 
 
-def set_ply_targets(tr, outcome, prior_clip_max):
+def set_ply_targets(tr, outcome):
     """Value target, policy target and their KLs against the net, on the ply."""
     wdl, nn_wdl, cm = tr.get('best_wdl'), tr.get('root_wdl_nn'), tr.get('candidate_moves')
     tr['wdl_target'] = blend_wdl_stm(outcome, wdl)
     tr['policy'], tr['kl'] = [], 0.0
     if cm:
-        tr['policy'] = policy_from_raw_visits(tr['raw_visits'], prior_clip_max)
+        tr['policy'] = policy_from_raw_visits(tr['raw_visits'])
         tr['kl'] = float(kl_divergence([c['visits'] for c in cm],
                                        [c.get('P_raw', c['P']) for c in cm]))
     tr['kl_value'] = (float(kl_divergence(wdl, nn_wdl))
@@ -295,7 +294,7 @@ class Rescorer:
         self.stats.written_this_round = 0
 
     def ingest_lc0_replay(self, meta):
-        return self.lc0.ingest(meta, self.config.prior_clip_max)
+        return self.lc0.ingest(meta)
 
     def start_game(self, pkl_file):
         """Read a finished game, build its targets and send its xc0 plies to SF."""
@@ -359,8 +358,7 @@ class Rescorer:
             'pkl_path': path,
             'is_validation': 'validation' in header.get('scenario', '').lower(),
             # snapshot, so a hot reload doesn't change the rules of an in-flight
-            # game. prior_clip_max is read live instead: a reload applies to
-            # every target built from then on.
+            # game
             'cfg': SimpleNamespace(
                 rescore_esl_inaccuracy=cfg.rescore_esl_inaccuracy,
                 rescore_esl_blunder=cfg.rescore_esl_blunder,
@@ -399,9 +397,8 @@ class Rescorer:
                     (i, turn, training_data_from_proven_pv(b_fast, tr, self.opening_counts)))
             return None
 
-        clip = self.config.prior_clip_max
         outcome = outcome if turn else outcome[::-1].copy()
-        set_ply_targets(tr, outcome, clip)
+        set_ply_targets(tr, outcome)
         cm = tr.get('candidate_moves', [])
         is_sf = header.get('vs_stockfish', False) and turn == header.get('stockfish_color')
         if not cm or (is_sf and not training):
@@ -418,9 +415,8 @@ class Rescorer:
         if is_sf:
             # the value target waits for finalize_game, which knows the blunder cuts
             sf_won = result != 0 and (result > 0) == bool(turn)
-            sample = training_data_from_sf(b_fast, mv, tr, sf_won, self.opening_counts, clip)
-            tr['policy'] = [(int(j), float(sample.policy[j]))
-                            for j in np.flatnonzero(sample.policy)]
+            sample = training_data_from_sf(b_fast, mv, tr, sf_won, self.opening_counts)
+            tr['policy'] = [(int(j), float(p)) for j, p in zip(*sample.policy)]
             game['sf_examples'].append((i, turn, outcome, sample))
             return None
 
@@ -511,13 +507,12 @@ class Rescorer:
         """CPL, ESL, KL and routing of one SF-scored ply, kept on the ply.
         Returns its analysis row; ce is filled in only if the ply trains."""
         cfg, tr, cm = game['cfg'], ply['tr'], ply['cm']
+        kl = tr['kl']
         ms = self.scorer.score(ply['best_uci'], ply['best_cp'], ply['xerces_uci'],
                                ply['played_cp'], z_stm=ply['Z_stm'])
         esl = expected_score_loss(ms.best_cp, ms.best_cp - ms.loss)
         # KLp is logged for every scored ply, validation included; only
         # training plies move the quantile trackers
-        vmap = floor_visits(cm, ply['lms'])
-        kl = visit_kl(dict(sorted(vmap.items(), key=lambda v: v[1], reverse=True)), cm)
         ply.update(score=ms, esl=esl, kl=kl, blunder=not ms.missed_mate and is_esl_candidate(
             ms.best_cp, ply['played_cp'], esl, ply['Z_stm'], cfg.rescore_esl_blunder)[0])
         self.stats.add_ctrl_ply(ply, self.config.rescore_esl_blunder)
@@ -556,7 +551,7 @@ class Rescorer:
         """Offer ply i to admission with value target Y. weight scales both
         heads. Returns whether it was taken."""
         node = game['plies'][i]
-        entry = (sample.x, None, sparsify_policy(sample.policy), Y, weight,
+        entry = (sample.x, None, sample.policy, Y, weight,
                  sample.pwht * weight, source, ply_md(node))
         ok = self.admission.admit(
             entry, sample.okey, tsl, target_kl(Y, node), sample.kl, ctrl_shaky(node),
@@ -631,7 +626,7 @@ class Rescorer:
                 console.out(f"{RS} lc0 queue refused blunder {game['gid']} ply {i}, "
                             f"left to the training path")
 
-            sample = Sample(ply['x'], dense_policy(*zip(*node['policy'])), 1.0, ply['okey'],
+            sample = Sample(ply['x'], sparse_policy(*zip(*node['policy'])), 1.0, ply['okey'],
                             ply['kl'], len(ply['lms']))
             tsl = 1000 * ply['esl']
             if self.offer(game, i, 'xc0', 'xc0', sample, Y, tsl,

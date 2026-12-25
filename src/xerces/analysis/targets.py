@@ -98,6 +98,11 @@ def cut_target(node, cut, stm):
     return blend_wdl_stm(stm_to_white_wdl(cut, stm), node.get('best_wdl'))
 
 
+def hard_wdl(md):
+    """A known mate as a WDL target: won when mating, lost when mated."""
+    return np.array([1, 0, 0] if md > 0 else [0, 0, 1], dtype=np.float32)
+
+
 def target_kl(Y, node):
     nn = node.get('root_wdl_nn')
     return float(kl_divergence(Y, nn)) if nn is not None else 0.0

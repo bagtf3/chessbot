@@ -30,7 +30,7 @@ from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
 from xerces.analysis.targets import (
     Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, deviation_outcomes,
-    ply_x, policy_from_raw_visits, sparse_policy, target_kl, training_data_from_lc0,
+    hard_wdl, ply_x, policy_from_raw_visits, sparse_policy, target_kl, training_data_from_lc0,
     training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
 )
 from xerces.layout import LineageLayout, run_for_epoch
@@ -559,6 +559,14 @@ class Rescorer:
         self.admission.count_offer(kind, ok)
         return ok
 
+    @staticmethod
+    def set_value_target(node, Y):
+        """Y as the ply's value target, or the mate's own result when its mate
+        distance is known."""
+        md = ply_md(node)
+        node['wdl_target'] = hard_wdl(md) if md else Y
+        return node['wdl_target']
+
     def offer_sf_plies(self, game, cuts):
         """SF plies: the outcome, cut at a later blunder, half blended with SF's
         WDL head (tanh(cp) for logs without it)."""
@@ -571,7 +579,7 @@ class Rescorer:
                 sf_w = scalar_to_wdl(sf_v)
             Y = outcome if sf_w is None else (
                 0.5 * outcome + 0.5 * np.asarray(sf_w, dtype=np.float32)).astype(np.float32)
-            node['wdl_target'] = Y
+            Y = self.set_value_target(node, Y)
             self.opening_counts.bump(sample.okey)
             self.offer(game, i, 'sf', SF_SOURCE, sample, Y)
 
@@ -579,7 +587,7 @@ class Rescorer:
         """lc0 plies: valued as an xc0 ply is."""
         for i, stm, sample in game['lc0_examples']:
             node = game['plies'][i]
-            node['wdl_target'] = Y = cut_target(node, cuts.get(i), stm)
+            Y = self.set_value_target(node, cut_target(node, cuts.get(i), stm))
             self.opening_counts.bump(sample.okey)
             self.offer(game, i, 'vsl', 'lc0', sample, Y)
 
@@ -604,7 +612,7 @@ class Rescorer:
         teacher plies go to both, at LC0_SENT_XC0_WEIGHT here."""
         for ply in states:
             i, node = ply['ply_idx'], ply['tr']
-            node['wdl_target'] = Y = cut_target(node, cuts.get(i), ply['turn'])
+            Y = self.set_value_target(node, cut_target(node, cuts.get(i), ply['turn']))
             klv = target_kl(Y, node)
             self.admission.track_klv(klv, self.config.kl_quantile_lr)
             if node.get('best_wdl') is not None:

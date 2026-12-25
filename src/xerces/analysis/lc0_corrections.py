@@ -9,7 +9,7 @@ from pyfastchess import Board
 from xerces.analysis.admission import ACCEPT_ONE_LEGAL_P, ACCEPT_TSL_GOOD
 from xerces.analysis.mates import ply_md
 from xerces.analysis.move_scoring import make_scorer
-from xerces.analysis.targets import sparse_policy, visit_policy
+from xerces.analysis.targets import hard_wdl, sparse_policy, visit_policy
 from xerces.lc0.replay import lc0_replay_spec
 from xerces.training.opening_counts import REWEIGHT_INELIGIBLE
 from xerces.utils import ema_step, expected_score_loss
@@ -208,7 +208,9 @@ class Lc0Corrections:
         vmap = {c['uci']: c['visits'] for c in cm}
         policy = sparse_policy(board.moves_to_indices(legal),
                                visit_policy([vmap.get(u, 0) for u in legal]))
+        md = ply_md(tr)
         record = (board.encode("xc0-bpa"), None, policy,
-                  np.array(wdl, dtype=np.float32), 1.0, 1.0, 'lc0', ply_md(tr))
+                  hard_wdl(md) if md else np.array(wdl, dtype=np.float32),
+                  1.0, 1.0, 'lc0', md)
         self.admission.live_buffer.append(record, REWEIGHT_INELIGIBLE)
         return True

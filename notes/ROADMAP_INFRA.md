@@ -114,22 +114,6 @@ engines and the legacy `SFRescoreThread` pool:
 - Save the model via `.tmp` + `os.replace` so a crash mid-save cannot
   leave a half-written model.
 
-### Legal moves come from the sparse encoding
-- Legal = present in the sparse policy, whatever its value. Today
-  `legal_log_softmax` reads legal as `target > 0`, so a legal move whose target
-  is 0 is masked out of the policy loss.
-- `sparsify_policy` drops zeros on the way in, and `densify_policy` /
-  `stack_policies` lose which moves were present. The dense form in between
-  (`dense_policy`) loses it too.
-- Shards store the values as float16, where a very small target rounds to 0.
-- The v2 pretrain code already works this way, and rescore and retrain must
-  match it. The builder (`scripts/data/build_pretrain_shards_v2.py`) writes
-  every legal move, with 0.0 = legal but unvisited (`pretrain_data.py`).
-  `scripts/train/pretrain_v2.py` builds the `legal` mask from the stored
-  indices and masks the policy CE with it.
-- The fix keeps the zeros in the sparse policy and carries that mask to all
-  three `legal_log_softmax` callers. Needed before the 1-visit floor can go.
-
 ## Resumable games (soft shutdown)
 
 - A soft shutdown mode: each looper worker records, for every game in

@@ -44,10 +44,11 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
 ## Training Loop
 - Workers play N games concurrently, batch NN inference centrally
 - Finished games -> `Rescorer.analyze_and_rescore()` (post-hoc SF analysis per ply)
-- Policy target: the ply's visits over its legal moves, `POLICY_DIM` wide. A
-  blunder is not trained on directly; it goes to the lc0 teacher instead
+- Policy target: the ply's raw visits over its legal moves, as the pretrain
+  shards store it. A move is legal when it is in the sparse policy; 0.0 is legal
+  but unvisited. `prior_clip_max` flattens search priors only. A blunder is not trained on directly; it goes to the lc0 teacher instead
 - Value target: half game result, half search WDL. A later blunder or sampled
-  move can replace the result half
+  move can replace the result half. A known mate is a flat win or loss
 - `Rescorer.admit()` samples which plies enter the live buffer, which writes
   `SHARD_SIZE` record shards into `primary_buffer`
 - Buffer and draw constants are at the top of `replay_buffer.py`

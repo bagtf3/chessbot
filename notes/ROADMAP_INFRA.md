@@ -122,8 +122,13 @@ engines and the legacy `SFRescoreThread` pool:
   `stack_policies` lose which moves were present. The dense form in between
   (`dense_policy`) loses it too.
 - Shards store the values as float16, where a very small target rounds to 0.
-- The fix carries a legal mask, or the sparse indices, to all three
-  `legal_log_softmax` callers. Needed before the 1-visit floor can go.
+- The v2 pretrain code already works this way, and rescore and retrain must
+  match it. The builder (`scripts/data/build_pretrain_shards_v2.py`) writes
+  every legal move, with 0.0 = legal but unvisited (`pretrain_data.py`).
+  `scripts/train/pretrain_v2.py` builds the `legal` mask from the stored
+  indices and masks the policy CE with it.
+- The fix keeps the zeros in the sparse policy and carries that mask to all
+  three `legal_log_softmax` callers. Needed before the 1-visit floor can go.
 
 ## Resumable games (soft shutdown)
 

@@ -219,7 +219,9 @@ def run(root):
     df = pd.concat([pd.read_parquet(os.path.join(layout.analysis_dir, f))
                     for f in sorted(os.listdir(layout.analysis_dir)) if f.endswith(".parquet")])
     df = df.sort_values(["game_id", "move_num"], kind="stable")
-    out["analysis"] = {c: digest([str(df[c].dtype), df[c].tolist()]) for c in df.columns}
+    out["analysis"] = {c: digest([str(df[c].dtype), df[c].astype(object).where(df[c].notna(), None).tolist()
+                                 if str(df[c].dtype) == "Int8" else df[c].tolist()])
+                       for c in df.columns}
     rs.close()
     return out
 

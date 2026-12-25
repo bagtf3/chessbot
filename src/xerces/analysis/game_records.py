@@ -15,6 +15,11 @@ from xerces.layout import LineageLayout, run_for_epoch, write_pkl_zst
 from xerces.selfplay.ctrl_data import (
     CTRL_SHARD_SIZE, Output, ensure_buffer, selfplay_record)
 
+# STM-POV mate distances (fullmoves, 0 = no mate) in the analysis table: the
+# best known from SF and the game line, and xc0's own proof. Int8, null when
+# not recorded.
+MATE_COLS = ('mate_distance', 'xc0_mate_distance')
+
 
 def write_lean_record(layout, game_state, cpl_by_ply, reviewable):
     """Transform the fat {header, plies} into the on-disk retrain-ready
@@ -242,6 +247,9 @@ def combine_analysis_staging(run_dir):
             merged[col] = merged[col].astype("float32")
         for col in merged.select_dtypes("int64").columns:
             merged[col] = merged[col].astype("int32")
+        for col in MATE_COLS:
+            if col in merged:
+                merged[col] = merged[col].astype("Int8")
         tmp_pq = out_pq + ".tmp"
         merged.to_parquet(tmp_pq, index=False)
         os.replace(tmp_pq, out_pq)

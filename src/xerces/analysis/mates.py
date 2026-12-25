@@ -24,12 +24,15 @@ def merge_mate(own, proof):
     return own
 
 
+def clip_mate(md):
+    """A mate distance held to int8; None stays None."""
+    return None if md is None else max(-127, min(127, int(md)))
+
+
 def ply_md(node):
     """Best-known STM-POV mate distance (fullmoves, int8, 0 = none) for MCH."""
     m = merge_mate(node.get('mate_distance'), node.get('xc0_mate_distance'))
-    if not m:
-        return 0
-    return max(-127, min(127, int(m)))
+    return clip_mate(m) or 0
 
 
 def consolidate_mates(game_state):

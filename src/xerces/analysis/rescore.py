@@ -17,13 +17,14 @@ import pandas as pd
 from xerces import console
 from xerces.analysis.admission import Admission, ctrl_shaky
 from xerces.analysis.game_records import (
-    CtrlDataWriter, combine_analysis_staging, save_analysis_chunk_simple,
+    MATE_COLS, CtrlDataWriter, combine_analysis_staging, save_analysis_chunk_simple,
     write_lean_record,
 )
 from xerces.analysis.lc0_corrections import (
     LC0_SENT_XC0_WEIGHT, Lc0Corrections, is_esl_candidate, policy_value_miss,
 )
-from xerces.analysis.mates import consolidate_mates, ply_md, set_mate_distance
+from xerces.analysis.mates import (
+    clip_mate, consolidate_mates, ply_md, set_mate_distance)
 from xerces.analysis.move_scoring import make_scorer
 from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
@@ -51,7 +52,7 @@ REVIEW_RATE = 0.005
 ANALYSIS_COLS = (
     'move_num', 'played_move', 'most_visited_move', 'best_move', 'best_cp', 'delta',
     'played_cp', 'best_absolute', 'played_absolute', 'stm', 'loss', 'stop_reason',
-    'sims', 'parentQ_white', 'parent_p_draw', 'esl', 'kl', 'ce')
+    'sims', 'parentQ_white', 'parent_p_draw', 'esl', 'kl', 'ce', *MATE_COLS)
 
 # SF time tier of a position (budgets in sf_server): "decided" when the
 # search's |Q| or D is above DECIDED_QD, else "busy" from BUSY_MIN_PLY on
@@ -539,6 +540,7 @@ class Rescorer:
             'stop_reason': tr.get('stop_reason', ''), 'sims': tr.get('sims', 0),
             'parentQ_white': ply['parentQ_white'], 'parent_p_draw': ply['parent_p_draw'],
             'esl': esl, 'kl': kl, 'ce': np.nan,
+            **{k: clip_mate(tr.get(k)) for k in MATE_COLS},
         }
 
     @staticmethod
@@ -639,7 +641,8 @@ class Rescorer:
         """The finished game into the analysis table, stats, controller data and
         its on-disk record; prints the reports when they are due."""
         header = game['header']
-        df = pd.DataFrame(rows, columns=ANALYSIS_COLS)
+        df = pd.DataFrame(rows, columns=ANALYSIS_COLS).astype(
+            dict.fromkeys(MATE_COLS, 'Int8'))
         df['played_best_move'] = df['delta'] <= 0
         for key in ('game_id', 'scenario', 'stockfish_color'):
             df[key] = header.get(key)

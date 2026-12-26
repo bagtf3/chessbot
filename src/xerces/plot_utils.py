@@ -465,10 +465,10 @@ BUFFER_LINE_COLORS = {"historic": "tab:red", "holdout": "black",
                       "last_chance": "tab:green"}
 # (column, weight): val_loss with the target entropy taken out of each head
 TOTAL_KL_PARTS = (("policy_kl", 1.0), ("value_wdl_kl", 1.0), ("mch_kl", 0.5))
-# (panel title, eval_historic column, eval_overall column suffix)
+# (panel title, eval_historic column or None for total KL, eval_overall suffix)
 BUFFER_PANELS = (
-    ("overall loss", "val_loss", "loss"), ("policy CE", "policy_ce", "policy"),
-    ("value CE", "value_ce", "value"), ("mch CE", "mch_ce", "mch"),
+    ("total KL", None, "kl"), ("policy KL", "policy_kl", "policy_kl"),
+    ("value KL", "value_wdl_kl", "value_kl"), ("mch KL", "mch_kl", "mch_kl"),
 )
 # tier_tracking names, by how well the model predicted the position beforehand
 TIER_LABELS = {"bot10": "best 10%", "mid": "middle", "15-25": "worst 15-25%",
@@ -539,21 +539,29 @@ def plot_source_kl(overall, sources, title="KL by source"):
     plot_head_grid(panels, colors, report_span(overall), title)
 
 
-def plot_buffer_ce(overall, historic=None, title="CE by buffer"):
-    """2x2 of the loss going into each retrain, overall and by head, one line
-    per buffer. overall: eval_overall frame. historic: eval_historic frame."""
+def plot_buffer_kl(overall, historic=None, title="KL by buffer"):
+    """2x2 of KL going into each retrain, total and by head, one line per
+    buffer. overall: eval_overall frame. historic: eval_historic frame."""
     panels = []
+    hist = historic.sort_values("model_epoch") if historic is not None else None
+    ov = overall.sort_values("model_epoch")
     for name, hist_col, suffix in BUFFER_PANELS:
         lines = {}
         for label in BUFFER_LINE_COLORS:
             if label == "historic":
-                d, col = historic, hist_col
+                if hist is None:
+                    continue
+                if hist_col is None:
+                    if all(c in hist for c, _ in TOTAL_KL_PARTS):
+                        y = sum(w * hist[c] for c, w in TOTAL_KL_PARTS)
+                        lines[label] = (hist["model_epoch"], y)
+                elif hist_col in hist:
+                    lines[label] = (hist["model_epoch"], hist[hist_col])
             else:
                 prefix = label if label == "holdout" else f"d_{label}"
-                d, col = overall, f"{prefix}_before_{suffix}"
-            if d is not None and col in d:
-                d = d.sort_values("model_epoch")
-                lines[label] = (d["model_epoch"], d[col])
+                col = f"{prefix}_before_{suffix}"
+                if col in ov:
+                    lines[label] = (ov["model_epoch"], ov[col])
         panels.append((name, lines))
     plot_head_grid(panels, BUFFER_LINE_COLORS, report_span(overall), title)
 

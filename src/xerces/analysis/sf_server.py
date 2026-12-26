@@ -452,7 +452,8 @@ class SFServer:
         self.sf_res_q = sf_res_q
         self.base_workers = max(1, int(n_workers if n_workers is not None else cfg.rescore_n_sf_workers))
         self.n_workers = self.base_workers
-        self.sf_config = dict(cfg.sf_config)
+        # SF's WDL head is a value target, so it is on whatever the run's yaml has
+        self.sf_config = {**cfg.sf_config, 'UCI_ShowWDL': True}
         self.movetime_ms = int(cfg.rescore_movetime_ms)
         self.ctrl_depth = int(cfg.ctrl_data_depth)
         self.max_depth = 24
@@ -977,9 +978,7 @@ class SFServer:
                 return None
             _, chosen_move, chosen_info = random.choice(close)
             val = score_to_value_stm_pov_tanh(chosen_info["score"])
-            wdl = chosen_info.get("wdl")
-            wdl_t = tuple(wdl.relative) if wdl is not None else None
-            return (val, chosen_move.uci(), wdl_t, 0)
+            return (val, chosen_move.uci(), sf_wdl_stm(chosen_info), 0)
         except Exception:
             return None
 

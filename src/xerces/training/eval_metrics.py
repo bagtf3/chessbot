@@ -116,8 +116,21 @@ def metrics_block(g):
 
     # Same metrics pretraining validates with, on the same target-support
     # mask it uses (legal moves), so every column lines up across the
-    # pretrain/selfplay seam.
-    out = policy_metric_means(g['policy'])
+    # pretrain/selfplay seam. Exclude zero-policy-weight rows (proven-mate
+    # defender plies) from policy metrics while keeping them in value/MCH.
+    pm = g.get('policy_valid')
+    if pm is not None:
+        pm = np.asarray(pm, dtype=bool)
+        if pm.any():
+            out = policy_metric_means({k: v[pm] for k, v in g['policy'].items()})
+            avg_top_prob_t = float(np.mean(g['top_prob_target'][pm]))
+        else:
+            out = {k: float('nan') for k in (
+                *g['policy'].keys(), 'ce_gain', 'policy_kl', 'ce_gain_frac')}
+            avg_top_prob_t = float('nan')
+    else:
+        out = policy_metric_means(g['policy'])
+        avg_top_prob_t = float(np.mean(g['top_prob_target']))
     out.update({
         'value_ce': ce,
         'value_q_mse': mse,
@@ -127,7 +140,7 @@ def metrics_block(g):
         'draw_bias': float(np.mean(pp[:, 1] - pt[:, 1])),
         'value_bias': float(np.mean(pred_v - true_v)),
         'n_val': int(len(g['wdl_pred'])),
-        'avg_top_prob_target': float(np.mean(g['top_prob_target'])),
+        'avg_top_prob_target': avg_top_prob_t,
     })
 
     mch_pred = g.get('mch_pred')
@@ -153,6 +166,12 @@ def combine_slices(parts):
         },
         'top_prob_target': np.concatenate([g['top_prob_target'] for g in parts]),
     }
+    if any('policy_valid' in g for g in parts):
+        combined['policy_valid'] = np.concatenate([
+            np.asarray(g['policy_valid'], dtype=bool)
+            if 'policy_valid' in g else np.ones(len(g['wdl_pred']), dtype=bool)
+            for g in parts
+        ])
     if all(g.get('mch_pred') is not None and g.get('md_true') is not None for g in parts):
         combined['mch_pred'] = np.concatenate([g['mch_pred'] for g in parts])
         combined['md_true'] = np.concatenate([g['md_true'] for g in parts])
@@ -279,6 +298,7 @@ def report_validation(epoch, csv_dir, slices, train_stats=None, samples=None,
             'source': plot_src['source'],
             'top1_mass': plot_src['policy']['top1_mass'],
             'top3_mass': plot_src['policy']['top3_mass'],
+            'policy_valid': plot_src.get('policy_valid'),
         }
         save_validation_plots(
             epoch, os.path.join(csv_dir, 'validation_latest.png'), plot_g)
@@ -366,8 +386,14 @@ def save_validation_plots(epoch, out_path, g):
                  for s in present],
         loc='upper left', fontsize=8, framealpha=0.9)
 
-    masses = {s: [float(np.mean(g[f'top{k}_mass'][src == s])) for k in (1, 3)]
-              for s in present}
+    pm = g.get('policy_valid')
+    pm = np.ones(n, dtype=bool) if pm is None else np.asarray(pm, dtype=bool)
+    masses = {
+        s: [float(np.mean(g[f'top{k}_mass'][(src == s) & pm]))
+            if np.any((src == s) & pm) else 0.0
+            for k in (1, 3)]
+        for s in present
+    }
     grouped(axes[0, 1], ['top1', 'top3'], masses, '{:.3f}',
             'policy top-k mass by source', 'mass', ylim=(0, 1.0))
 

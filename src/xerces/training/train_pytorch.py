@@ -547,24 +547,36 @@ def tier_policy_rows(logits, tgt):
 
 
 def loss_summary_from_preds(wdl_pred, logits, mch_pred, Y_wdl, P_dense, md,
-                            policy_lw=POLICY_W, value_lw=VALUE_W, mch_lw=MCH_W):
+                            policy_lw=POLICY_W, value_lw=VALUE_W, mch_lw=MCH_W,
+                            policy_valid=None):
     """Unweighted (loss, policy, value, mch) summary from predictions, and the
     same four as KL: each CE less its target entropy.
     Uses identical math for before-training (TRT/start_pass) and after-training
-    (SWA model with mch_logit=False)."""
+    (SWA model with mch_logit=False). Rows with policy_valid == False (pwht == 0)
+    are excluded from policy CE/KL while kept in value and MCH."""
     eps = 1e-7
     pp = np.clip(np.asarray(wdl_pred, dtype=np.float64), eps, 1.0 - eps)
     pp /= pp.sum(axis=1, keepdims=True)
     pt = np.asarray(Y_wdl, dtype=np.float64)
     val_ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
 
-    logp = np_legal_logp(logits, P_dense)
-    visited = P_dense > 0
-    with np.errstate(invalid="ignore"):
-        pol_ce = float(-np.mean(np.where(visited, P_dense * logp, 0.0).sum(axis=1)))
+    if policy_valid is not None:
+        pm = np.asarray(policy_valid, dtype=bool)
+        pol_logits = logits[pm]
+        pol_dense = P_dense[pm]
+    else:
+        pol_logits = logits
+        pol_dense = P_dense
 
-    log_tgt = np.log(np.where(visited, P_dense, 1.0))
-    pol_kl = pol_ce + float(np.mean((P_dense * log_tgt).sum(axis=1)))
+    if len(pol_dense):
+        logp = np_legal_logp(pol_logits, pol_dense)
+        visited = pol_dense > 0
+        with np.errstate(invalid="ignore"):
+            pol_ce = float(-np.mean(np.where(visited, pol_dense * logp, 0.0).sum(axis=1)))
+        log_tgt = np.log(np.where(visited, pol_dense, 1.0))
+        pol_kl = pol_ce + float(np.mean((pol_dense * log_tgt).sum(axis=1)))
+    else:
+        pol_ce = pol_kl = float("nan")
     val_kl = val_ce + float(np.mean(np.sum(pt * np.log(np.clip(pt, eps, 1.0)), axis=1)))
 
     mch_ce = mch_kl = float("nan")
@@ -598,13 +610,15 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
     stats = {}
     tier_rows = []
 
-    def predict_subset(X_arr, P_list, Y_arr, md_arr, need_logits=False):
+    def predict_subset(X_arr, P_list, Y_arr, md_arr, need_logits=False, policy_valid=None):
         n = len(X_arr)
         wdl1 = np.zeros((n, 3), dtype=np.float32)
         mch1 = np.zeros(n, dtype=np.float32)
         logits1 = np.zeros((n, POLICY_DIM), dtype=np.float16) if need_logits else None
         has_mch_out = False
         pol_ce_sum = 0.0
+        pol_n = 0
+        pm_all = None if policy_valid is None else np.asarray(policy_valid, dtype=bool)
         with torch.no_grad():
             for i in range(0, n, TIER_CHUNK):
                 j = min(i + TIER_CHUNK, n)
@@ -625,15 +639,24 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
                 if need_logits:
                     logits1[i:j] = lg_chunk.astype(np.float16)
                 tgt = stack_policies(P_list[i:j], index=None).astype(np.float64)
-                logp = np_legal_logp(lg_chunk, tgt)
-                with np.errstate(invalid="ignore"):
-                    pol_ce_sum += float(-np.where(tgt > 0, tgt * logp, 0.0).sum())
+                if pm_all is not None:
+                    pm_c = pm_all[i:j]
+                    if pm_c.any():
+                        logp = np_legal_logp(lg_chunk[pm_c], tgt[pm_c])
+                        with np.errstate(invalid="ignore"):
+                            pol_ce_sum += float(-np.where(tgt[pm_c] > 0, tgt[pm_c] * logp, 0.0).sum())
+                        pol_n += int(pm_c.sum())
+                else:
+                    logp = np_legal_logp(lg_chunk, tgt)
+                    with np.errstate(invalid="ignore"):
+                        pol_ce_sum += float(-np.where(tgt > 0, tgt * logp, 0.0).sum())
+                    pol_n += j - i
         eps = 1e-7
         pp = np.clip(wdl1.astype(np.float64), eps, 1.0 - eps)
         pp /= pp.sum(axis=1, keepdims=True)
         pt = np.asarray(Y_arr, dtype=np.float64)
         val_ce = float(-np.mean(np.sum(pt * np.log(pp), axis=1)))
-        pol_ce = pol_ce_sum / max(1, n)
+        pol_ce = pol_ce_sum / pol_n if pol_n > 0 else float("nan")
         mch_ce = float("nan")
         total = policy_lw * pol_ce + value_lw * val_ce
         if has_mch_out and md_arr is not None and mch_lw > 0.0:
@@ -661,7 +684,8 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
     hold = post_eval.get("holdout")
     if hold is not None and len(hold["X"]):
         h_after, _, _, _ = predict_subset(
-            hold["X"], hold["P"], hold["Y"], hold["md"], need_logits=False)
+            hold["X"], hold["P"], hold["Y"], hold["md"], need_logits=False,
+            policy_valid=hold.get("policy_valid"))
         h_before = hold.get("before")
         record_pair("holdout", h_before, h_after)
 
@@ -671,6 +695,7 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
         _, d_wdl1, d_logits1, d_mch1 = predict_subset(
             d_set["X"], d_set["P"], d_set["Y"], d_set["md"], need_logits=True)
         # Per-buffer before -> after summaries
+        d_pv = d_set.get("policy_valid")
         for buf_name, sl in d_set["slices"].items():
             a, b = sl
             if b <= a:
@@ -682,6 +707,7 @@ def score_post_eval(cfg, epoch, model, post_eval, batch_size,
                 d_set["Y"][a:b], p_sub,
                 d_set["md"][a:b] if d_set.get("md") is not None else None,
                 policy_lw=policy_lw, value_lw=value_lw, mch_lw=mch_lw,
+                policy_valid=d_pv[a:b] if d_pv is not None else None,
             )
             bef = d_set["before"].get(buf_name)
             record_pair(f"d_{buf_name}", bef, aft)

@@ -181,20 +181,33 @@ def shuffle_rewrite_primary(paths, records):
     return all_records
 
 
-def miss_tiers(miss):
-    """Each record's tier_names index from its start-weight miss."""
-    tier = np.ones(len(miss), dtype=np.int8)
-    tier[miss <= np.quantile(miss, MISS_FLOOR[0])] = 0
+def miss_tiers(miss, active=None):
+    """Each record's tier_names index from its start-weight miss.
+    Records with active == False get -1 and are excluded from quantiles."""
+    miss = np.asarray(miss)
+    n = len(miss)
+    mask = np.ones(n, dtype=bool) if active is None else np.asarray(active, dtype=bool)
+    tier = np.full(n, -1, dtype=np.int8)
+    if not np.any(mask):
+        return tier
+    m = miss[mask]
+    t = np.ones(len(m), dtype=np.int8)
+    t[m <= np.quantile(m, MISS_FLOOR[0])] = 0
     for k, (frac, _) in enumerate(MISS_TIERS):
-        tier[miss >= np.quantile(miss, 1.0 - frac)] = k + 2
+        t[m >= np.quantile(m, 1.0 - frac)] = k + 2
+    tier[mask] = t
     return tier
 
 
 def miss_weights(tier, stored):
     """One head's training weights from its miss tiers (MISS_TIERS,
-    MISS_FLOOR)."""
-    mult = np.array([MISS_FLOOR[1], 1.0] + [m for _, m in MISS_TIERS])[tier]
-    return np.where(stored <= KEEP_WEIGHT_MAX, stored * mult, mult).astype(np.float32)
+    MISS_FLOOR). Inactive rows (tier < 0) always get 0.0."""
+    tier = np.asarray(tier)
+    stored = np.asarray(stored, dtype=np.float32)
+    table = np.array([MISS_FLOOR[1], 1.0] + [m for _, m in MISS_TIERS])
+    mult = table[np.clip(tier, 0, len(table) - 1)]
+    w = np.where(stored <= KEEP_WEIGHT_MAX, stored * mult, mult)
+    return np.where(tier < 0, 0.0, w).astype(np.float32)
 
 
 def validate_slice(samples, wdl_pred, logits, mch_pred=None):
@@ -217,6 +230,7 @@ def validate_slice(samples, wdl_pred, logits, mch_pred=None):
         "source": [r[6] for r in samples],
         "policy": {k: np.concatenate(v) for k, v in policy.items()},
         "top_prob_target": np.concatenate(top_target) if top_target else np.zeros(0),
+        "policy_valid": np.array([r[5] > 0 for r in samples], dtype=bool),
         "md_true": np.array([r[7] if len(r) > 7 and r[7] is not None else 0
                              for r in samples], dtype=np.int8),
     }
@@ -238,6 +252,8 @@ def slice_eval_dict(d, mask):
         "top_prob_target": d["top_prob_target"][idx],
         "md_true": d["md_true"][idx],
     }
+    if "policy_valid" in d:
+        out["policy_valid"] = d["policy_valid"][idx]
     if "mch_pred" in d:
         out["mch_pred"] = d["mch_pred"][idx]
     return out
@@ -438,7 +454,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
 
     b_slices, c_slices, a1_slices = [], [], []
     b_X = []
-    c_X, c_P, c_Y, c_md = [], [], [], []
+    c_X, c_P, c_Y, c_pw, c_md = [], [], [], [], []
     primary_records, replay_records = [], []
     train_X, train_P, train_Y, train_vw, train_pw, train_md = [], [], [], [], [], []
     lp_parts, lv_parts, hp_parts, hv_parts = [], [], [], []
@@ -446,7 +462,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     # Per-buffer D accumulators: D.1 (primary), D.2 (replay), D.3 (last_chance)
     buf_map = {"A1": "primary", "A2": "replay", "A3": "last_chance"}
     d_buf = {
-        name: {"X": [], "P": [], "Y": [], "md": [], "wdl0": [], "logits0": [],
+        name: {"X": [], "P": [], "Y": [], "pw": [], "md": [], "wdl0": [], "logits0": [],
                "mch0": [], "gidx": []}
         for name in ("primary", "replay", "last_chance")
     }
@@ -470,6 +486,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
             c_X.append(sX)
             c_P.extend(sP)
             c_Y.append(sY)
+            c_pw.append(spw)
             c_md.append(smd)
         else:
             bname = buf_map[tag]
@@ -494,6 +511,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
                 db["X"].append(sX[d_local])
                 db["P"].extend(sP[i] for i in d_local)
                 db["Y"].append(sY[d_local])
+                db["pw"].append(spw[d_local])
                 db["md"].append(smd[d_local])
                 db["wdl0"].append(sp["wdl"][d_rows].astype(np.float32))
                 db["logits0"].append(sp["logits"][d_rows].astype(np.float16))
@@ -544,6 +562,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
             "X": np.concatenate(c_X),
             "P": c_P,
             "Y": np.concatenate(c_Y),
+            "policy_valid": np.concatenate(c_pw) > 0,
             "md": np.concatenate(c_md),
             "before": {
                 "loss": c_blk["val_loss"],
@@ -557,7 +576,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
                 "mch_kl": c_blk.get("mch_kl", float("nan")),
             },
         }
-    del c_slices, c_combined, c_X, c_P, c_Y, c_md
+    del c_slices, c_combined, c_X, c_P, c_Y, c_pw, c_md
 
     # Combine training arrays and compute global miss-tier weights
     X = np.concatenate(train_X)
@@ -572,14 +591,14 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
     hv_all = np.concatenate(hv_parts)
     del train_X, train_Y, train_vw, train_pw, train_md, lp_parts, lv_parts, hp_parts, hv_parts
 
-    tier_p = miss_tiers(lp_all - hp_all)
-    tier_v = miss_tiers(lv_all - hv_all)
+    tier_p = miss_tiers(lp_all - hp_all, active=pwht > 0)
+    tier_v = miss_tiers(lv_all - hv_all, active=vwht > 0)
     pwht = miss_weights(tier_p, pwht)
     vwht = miss_weights(tier_v, vwht)
     del lp_all, lv_all, hp_all, hv_all
 
     # Pack D.1 / D.2 / D.3 for post-train SWA scoring + free tier_tracking
-    d_X_parts, d_P_all, d_Y_parts, d_md_parts = [], [], [], []
+    d_X_parts, d_P_all, d_Y_parts, d_pv_parts, d_md_parts = [], [], [], [], []
     d_w0_parts, d_l0_parts, d_gidx = [], [], []
     d_slices = {}
     d_before = {}
@@ -592,6 +611,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
         bx = np.concatenate(db["X"])
         bp = db["P"]
         by = np.concatenate(db["Y"])
+        bpv = np.concatenate(db["pw"]) > 0
         bmd = np.concatenate(db["md"])
         bw0 = np.concatenate(db["wdl0"])
         bl0 = np.concatenate(db["logits0"])
@@ -601,10 +621,12 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
         cursor += nb
         d_before[bname] = loss_summary_from_preds(
             bw0, bl0, bm0, by, stack_policies(bp, index=None).astype(np.float64), bmd,
+            policy_valid=bpv,
         )
         d_X_parts.append(bx)
         d_P_all.extend(bp)
         d_Y_parts.append(by)
+        d_pv_parts.append(bpv)
         d_md_parts.append(bmd)
         d_w0_parts.append(bw0)
         d_l0_parts.append(bl0)
@@ -618,6 +640,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
             "X": np.concatenate(d_X_parts),
             "P": d_P_all,
             "Y": np.concatenate(d_Y_parts),
+            "policy_valid": np.concatenate(d_pv_parts),
             "md": np.concatenate(d_md_parts),
             "wdl0": np.concatenate(d_w0_parts),
             "logits0": np.concatenate(d_l0_parts),
@@ -627,7 +650,7 @@ def retrain_worker_body(run_dir, msg_q, result_q, epoch, remote):
             "slices": d_slices,
             "before": d_before,
         }
-    del d_X_parts, d_Y_parts, d_md_parts, d_w0_parts, d_l0_parts, tier_p, tier_v
+    del d_X_parts, d_Y_parts, d_pv_parts, d_md_parts, d_w0_parts, d_l0_parts, tier_p, tier_v
 
     # Shards keep their stored weights on disk; miss weights live only in RAM
     shuffle_rewrite_primary(a1_paths, primary_records)

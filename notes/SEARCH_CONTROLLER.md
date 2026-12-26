@@ -68,8 +68,10 @@ Switch back to the current commits and rebuild afterwards.
   rebuild threw away, and the root visits of the dropped trees. Rescore
   splits stops into `rb ctrl` / `rb lock` for moves played after a rebuild.
 - Lean game logs keep `ctrl_stab`, `ctrl_qual`, `ctrl_ext`, `ctrl_rej`.
-- `ctrl_record` (off by default) keeps every check-in (features, heads,
-  root N, leader, root Q, rule code) as `ply["ctrl"]`, for retraining data.
+- Selfplay trajectory collection is driven by `ctrl_data_probe`,
+  `ctrl_data_sample`, `ctrl_data_keep`, and `ctrl_data_depth` (see
+  `notes/CTRL_SELFPLAY_DATA.md`); recording follows the controller on xc0's
+  moves rather than an all-or-nothing switch.
 
 ## Model: K5L6
 
@@ -89,8 +91,9 @@ Switch back to the current commits and rebuild afterwards.
   export. Board features clip at `[0, 2]`; check-in features at `[-2, 2]`,
   except check-in number and leader run, which clip at 8.
 
-Production model: `controller_M_two_head_1024`, trained by
-`experimentation/train_controller.py`, exported by
+Production model: `controller_M_two_head_1024_noqmm.ctrl` (59-feature interim
+model loaded by column name against the 64-feature `context48-v1/checkin64-v3`
+layout), trained by `experimentation/train_controller.py`, exported by
 `experimentation/export_controller.py` to a `.ctrl` dir (`init.onnx`,
 `step.onnx`, `meta.json`, `parity.npz`).
 
@@ -131,26 +134,27 @@ counts and sharp tags). FEN-only starts give last capture and repetitions
 
 ## Check-in vector (64)
 
-Built every check-in. STM-POV. Slots are the top 4 root children by visits.
+Built every check-in (`context48-v1/checkin64-v3`). STM-POV. Slots are the top 4 root children by visits.
 
 - Progress: check-in number.
 - Root value: backed-up W, D, L.
 - Top-4 slots (slots 3-4 add an `exists` flag): visit share, recency share,
-  visits since the last check-in, Q (W / n_done), Qema, Qmm, Qdelta_sign,
-  raw prior, prior rank, is check, is capture.
+  visits since the last check-in, Q (W / n_done), Qema, child draw rate d
+  (D / n_done), Qdelta_sign, raw prior, prior rank, is check, is capture.
 - Leader stats: leader run, Q gap to slot 2, Q gap to best Q, Q - Qema,
-  Q - Qmm, Qema gap to best Qema, visit gap, leader changes, unique leaders.
+  contender count (`lead_contenders`), Qema gap to best Qema, visit gap,
+  leader changes, unique leaders.
 - Visit distribution: entropy, effective visited moves, visited / legal,
   top-3 share, KL(visits || raw priors).
 
 No budget features, so the controller generalizes beyond the sims schedule.
 Linear gaps (Q1 - Q2, visit gap, Q - Qema) are kept on purpose.
 
-## Selection value: Q + MCH
+## Selection value: Q + mch_lambda * MCH
 
-PUCT's value term is `select_q = (W_sum + M_sum - k * D) / n`: the backed-up
-value plus the backed-up mate closeness (MCH), with contempt `k` on the draw
-mass. Both parts are white-POV in [-1, 1], so the sum spans +-2, flipped to
+PUCT's value term is `select_q = (W_sum + mch_lambda * M_sum - k * D) / n`:
+the backed-up value plus the scaled backed-up mate closeness (MCH), with
+contempt `k` on the draw mass. Both parts are white-POV in [-1, 1], flipped to
 the side to move at selection. FPU uses the parent's `select_q` minus
 `fpu_reduction`. Proven nodes back up exact values: +-1 WDL and +-1 MCH for
 a mate, 0 MCH for a draw. Stored stats stay separate (Q = W / n,

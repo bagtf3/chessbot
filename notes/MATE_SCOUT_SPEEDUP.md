@@ -1,5 +1,11 @@
 # Mate Scout Speedup Ideas
 
+**Status (2026-12-26):** Core per-node and TT wins shipped in `pyfastchess`
+(`519f1cd` -> `a420e63`): ~4x node-rate speedup (~1,260 nodes in 101 us live),
+history-free `kAnyHistory` disproofs, single-pass `mate_in_one`, and stored-win
+/ long-mate reporting. Still open / parked: checks-only deepening, defender
+killers/TT refutation move, and L2 scratch TT. df-pn is cancelled.
+
 Written 2026-12-24 (read-only analysis of `pyfastchess/src/{scout,fast_checks,mate_tt,backend,mcts}.*` and `bench/scout/results/`).
 Baseline: **~3.4M nps (~285 ns/node)** on i7-9700K, ~231–361 nodes in 60–103 µs, reaching mean depth 3.4–3.9 plies and 394/703 mates on `run91_mate_positions.txt` at 60 µs.
 
@@ -136,7 +142,7 @@ Since 70–85% of all nodes are `left == 1 -> left == 0`, speeding up mate-in-1 
 
 - **Avoid scouting doomed-to-timeout positions without `side`:** At non-root leaves, `mcts.cpp:2500` already sets `leaf_lim.side` from `pmch`, which is great. At the root (`node->parent == nullptr`), `side` is `0` (two-sided); once root has its own NN `mch` (or after 1st visit), you could bias the root too if `|mch|` is strong.
 - **Pass `tom.moves` into `scout_leaf`:** `mcts.cpp:738,764` already generated `tom.moves` right before calling `scout_leaf`; passing it avoids redundant root movegen.
-- **High-`|mch|` budget scaling (from `ROADMAP_SEARCH.md`):** Once per-node speed is 4x–5x faster and checks-only deepening is in, 60 µs will already reach ~depth 5–7 full-width / depth 9–13 checks-only. Giving high-`|mch|` leaves (e.g. `|mch| >= 0.5`) 150–250 µs becomes much more attractive because the deeper search won't blow up like unbounded `finish_depth` did.
+- **High-`|mch|` budget scaling (from `ROADMAP.md`):** Once per-node speed is 4x–5x faster and checks-only deepening is in, 60 µs will already reach ~depth 5–7 full-width / depth 9–13 checks-only. Giving high-`|mch|` leaves (e.g. `|mch| >= 0.5`) 150–250 µs becomes much more attractive because the deeper search won't blow up like unbounded `finish_depth` did.
 - **Quick check on `kClockEvery`:** Once NPS jumps from 3.5M to 15M+ nps, `kClockEvery = 32` reads `steady_clock::now()` every **~2 µs** (~30 syscalls/call instead of ~7). Re-test `kClockEvery = 64` or `128` *after* the per-node speedups land (it'll correspond to ~4–8 µs intervals then, not 18–36 µs).
 
 ---

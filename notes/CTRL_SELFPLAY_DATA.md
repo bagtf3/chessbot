@@ -73,8 +73,8 @@ keeps it out of controller data.
 A kept ply goes to the game's SF thread inside the game's normal job (same
 engine, warm TT), with its move set attached:
 `{xc0_move} | {every check-in leader} | {rejected extension / rebuild leaders}`.
-For that ply the thread runs, at fixed depth `ctrl_data_depth` (18), no time
-limit:
+For that ply the thread runs, at fixed depth `ctrl_data_depth` (18), capped
+at `MAX_MOVETIME_RESCORE` (2.5 s):
 
 1. the unrestricted search: SF best, PV, WDL, mate, as today
 2. one MultiPV search restricted to the move set; any move MultiPV does not
@@ -146,14 +146,8 @@ changes them. Any rate at 0 switches its part off; `ctrl_data_keep` 0 switches
 off the whole thing. The old `ctrl_record`
 config switch goes: recording follows the controller on xc0's moves.
 
-## 9. Verification
+## 9. Status
 
-CPU checks on the parts (probe gate, pick rules, label building, record
-validation through `train_controller.validate_record`), then one end-to-end
-pass: a few short selfplay games through the looper and rescore, checked for
-picked plies in the raw logs, none in the lean logs, SF results on kept plies
-with depth 18 and the controller fields, and valid shards in
-`buffers/ctrl/`. The end-to-end pass needs the GPU and waits for permission.
-
-Out of scope: retraining the controller on these shards, its reload, console
-stats for the new data.
+Live and collecting in `m137_4g10t_d256s/buffers/ctrl/`. Retraining the
+controller on these shards, its reload, and console stats for the new data
+remain out of scope here.

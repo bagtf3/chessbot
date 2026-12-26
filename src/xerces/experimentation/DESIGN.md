@@ -1,9 +1,8 @@
 # Experimentation
 
-Offline tools around xc0 search: a position corpus mined from selfplay, the
-search-controller data collector and trainer, and a retrain simulator. They
-share the xc0 inference server with selfplay's launch code; each worker owns
-its own NN caches.
+Offline tools around xc0 search: a position corpus mined from selfplay, and
+the search-controller data collector and trainer. They share the xc0 inference
+server with selfplay's launch code; each worker owns its own NN caches.
 
 ## Modules
 
@@ -68,8 +67,8 @@ Records hold `fen`, `uci_path` (full history for xc0h), SF evals and best
 move, plus source fields (run tag, game id, ply, model epoch, scenario) and
 stored stats (CPL, KL, CE, played move).
 
-Mined from `game_index.json` + `analyze_results_combined.pkl` (rebuilt first),
-opening only sampled game logs. Stratified:
+Mined from per-run `game_index_runN.json` + `analysis/df_runN.parquet`
+(`load_analysis_df` in `analysis/review.py`), opening only sampled game logs. Stratified:
 - high KL, high CE, high CPL, critical positions, random baseline
 - each record keeps its stratum and sampling weight, so results can be
   reweighted to representative while hard positions are overrepresented
@@ -80,7 +79,7 @@ Built once per corpus, saved, reused.
 
 - Tree purity: search to N, then rebuild a bare root to the same N on the
   warm cache; compare cost (cold vs warm) and the result (pick agreement,
-  root Q / Qmm delta, visit KL, PV agreement).
+  root Q delta, visit KL, PV agreement).
 - Refutation -> cache correction -> rebuild: label refutation events offline
   (a PV move that led, lost the lead, and SF says was bad), overwrite the
   cache WDL of the refuted line's nodes, rebuild and compare to the
@@ -88,7 +87,7 @@ Built once per corpus, saved, reused.
   `raw_cache_bulk_insert`; `priors_cache` entries for corrected keys must be
   invalidated or updated to match.
 - Refutation signals: refuted leaders show Qema and Qdelta_sign separating
-  leader from pick while Q and Qmm barely do; the open question is lead time.
+  leader from pick while Q barely does; the open question is lead time.
 - policy blind vs value blind misses; forced-visit probes into the SF-good
   move; lc0 on the same corpus as a reference; a standing benchmark corpus
   across model checkpoints; wall time and nps per setting.

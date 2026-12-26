@@ -27,7 +27,7 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
   for when a task needs them, not an instruction to go look)
 
 ## MCTS
-- `MCTSTree` extends C++ `fasttree`, adds Python-side noise, sampling and per-move params
+- `MCTSTree` extends C++ `fasttree`, adds Python-side move sampling, effort-scaled per-move params, and game-state helpers (Dirichlet root noise runs in C++ via `apply_root_noise`)
 - `best()` returns 3-tuple: `(move_uci, method, xerces_top_if_sampled_diff)`
 - Stopping: the search controller (C++, two-head ONNX model, a check-in every
   `CTRL_CHECK_EVERY` root visits). Stops are `ctrl` (heads agree) or `lock`
@@ -43,13 +43,13 @@ input; lc0 planes exist only for the lc0 workers. Layout in pyfastchess
 
 ## Training Loop
 - Workers play N games concurrently, batch NN inference centrally
-- Finished games -> `Rescorer.analyze_and_rescore()` (post-hoc SF analysis per ply)
+- Finished games -> `Rescorer.start_game()` -> `SFServer` -> `Rescorer.finalize_game()` (post-hoc SF analysis per ply; split across `analysis/{rescore,targets,mates,admission,lc0_corrections,game_records,rescore_report}.py`)
 - Policy target: the ply's raw visits over its legal moves, as the pretrain
   shards store it. A move is legal when it is in the sparse policy; 0.0 is legal
   but unvisited. `prior_clip_max` flattens search priors only. A blunder is not trained on directly; it goes to the lc0 teacher instead
 - Value target: half game result, half search WDL. A later blunder or sampled
   move can replace the result half. A known mate is a flat win or loss
-- `Rescorer.admit()` samples which plies enter the live buffer, which writes
+- `Admission.admit()` (`analysis/admission.py`, called via `Rescorer.offer()`) samples which plies enter the live buffer, which writes
   `SHARD_SIZE` record shards into `primary_buffer`
 - Buffer and draw constants are at the top of `replay_buffer.py`
 
@@ -85,9 +85,12 @@ Code: `src/xerces/training/retrain_worker.py`; launch and polling in
 4. Reweight: all training records are ranked by miss, KL(target || net),
    separately for policy and value, and weighted by `MISS_TIERS` / `MISS_FLOOR`.
    A stored weight at or under `KEEP_WEIGHT_MAX` is multiplied; any other is
-   replaced. Miss weights are not written to disk; `pwht`, `vwht`, and `mch_w`
-   are mean-1 normalized. Shards store the raw mate distance; the MCH target is
-   built from it here with `MCH_K` and `MCH_P` (`config.py`).
+   replaced. A stored `pwht == 0.0` (losing side's plies on a proven-mate PV)
+   stays `0.0` through miss weighting and bounded-mean normalization, and is
+   excluded from policy miss tiers and policy eval metrics. Miss weights are
+   not written to disk; `pwht`, `vwht`, and `mch_w` are mean-1 normalized.
+   Shards store the raw mate distance; the MCH target is built from it here
+   with `MCH_K` and `MCH_P` (`config.py`).
 5. Pause: `A.1` and `A.2` shards are shuffled and rewritten, the worker sends
    `retrain_ready`, selfplay drops the GPU, main sends `go`.
 6. Train & post-eval: `retrain_pt` trains 1 pass from `trainer.pt` (Muon +

@@ -43,7 +43,7 @@ shards, 107.9M positions). Built as a new script, renamed later. Reference:
 - Hill function, k = 7, p = 3:
   `target = sign(md) / (1 + (|md| / 7) ^ 3)`
   (M1 1.00, M3 0.93, M5 0.73, M7 0.50, M10 0.26, M15 0.09)
-- k and p are `MCH_K` and `MCH_P` in `chessbot/config.py`.
+- k and p are `MCH_K` and `MCH_P` in `xerces/config.py`.
 - Signs checked: shard md and WDL are both STM-POV; the head is
   `tanh(V_SCALE * sum of gated per-square logits)`, no bias, no flip, so +1 =
   STM mates.
@@ -138,8 +138,8 @@ Not restored: pool contents.
 - loading checkpoints from a changed architecture
 
 ## Lineage layout
-`--lineage NAME` creates the new lineage folder (`XERCES_DECEMBER_UPGRADE.md`
-item 9) under `SP_DIR`. The path logic lives in the pretrain script.
+`--lineage NAME` creates the new lineage folder (`LineageLayout` in `layout.py`)
+under `SP_DIR`. The path logic lives in the pretrain script.
 ```
 selfplay_dir/<lineage>/
     config.yaml          copied from m137_8c8t_selfplay17 for now

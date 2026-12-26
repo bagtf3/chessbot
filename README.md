@@ -8,8 +8,8 @@ self-play with Stockfish rescoring and lc0 teacher corrections.
   (`notes/SEARCH_CONTROLLER.md`)
 - Neural network: convolution + transformer hybrid (m137_4g10t_d256s) with
   WDL, mate and 1858-move policy heads, run with ONNX Runtime + TensorRT fp16
-- Stockfish post-hoc rescoring for blunder detection and visit
-  redistribution
+- Stockfish post-hoc rescoring for blunder detection, controller labeling,
+  and SF-ply visit swaps
 - Retrain loop that pauses self-play only for the training pass
 
 ## Project files
@@ -25,8 +25,7 @@ self-play with Stockfish rescoring and lc0 teacher corrections.
 - `notes/XERCES.md`: how the engine works.
 - `notes/CHANGELOG.md`: brief notes on finished features. Entries are added once a
   feature is done developing and tuning, not on every change.
-- `notes/ROADMAP_SEARCH.md`, `notes/ROADMAP_MODEL.md`, `notes/ROADMAP_INFRA.md`: planned work.
-  `notes/ROADMAP_IDEAS.md`: ideas not on the agenda.
+- `notes/ROADMAP.md`: planned work and parked ideas.
 - `docs/` is out of date and will be replaced.
 
 # Telemetry

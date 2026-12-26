@@ -1,7 +1,7 @@
 # MCTS speed testing
 
 Barebones fixed-work bench for the pyfastchess C++ search. Built to support
-the C++ performance items in `ROADMAP_SEARCH.md`.
+the C++ performance items in `notes/ROADMAP.md`.
 
 **YAGNI. Start small, add gear when a decision needs it.** An earlier version
 of this rig had three stub policy modes, a play-through mode, and a multiproc

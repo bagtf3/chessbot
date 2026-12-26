@@ -52,12 +52,12 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
   than copying their values
 - `notes/CHANGELOG.md`: brief entries for finished features only. Do NOT update it per
   turn or while a feature is still being developed or tuned; the user says when.
-- Roadmaps: `notes/ROADMAP_SEARCH.md`, `notes/ROADMAP_MODEL.md`, `notes/ROADMAP_INFRA.md`
-  (workers, rescore, retrain, housekeeping), `notes/ROADMAP_IDEAS.md` (not on the agenda)
+- `notes/ROADMAP.md`: open work (search, model/data, infra, parked ideas)
+- `notes/HOW_TO_REQUEST_REVIEW.md`: neutral review-request template (facts only, no steering)
 - `docs/` is stale and due to be replaced; don't spend effort on it
-- `.claude/notes/` (git-ignored, agent-only): `PARAM_RENAMES.md` maps old config
-  keys, stop reasons and log fields for analysis of pre-sp10 or older runs. Read it
-  only when working with old data.
+- `.claude/notes/PARAM_RENAMES.md` (git-ignored, agent-only): maps old config keys,
+  stop reasons and log fields for analysis of pre-sp10 or older runs. Read it only
+  when working with old data.
 
 ## Coding Conventions
 - All Q values are white-POV in C++; Python flips with `sign = 1 if white_to_move else -1`
@@ -76,7 +76,7 @@ validation: `notes/XERCES.md`. Read it when a task needs it.
 - No comment dividers with dashes or box-drawing characters
 - Minimal comments and code — avoid verbosity, prefer clean readable code over explanation
 - Comments/docstrings describe the current state of the code only — never reference what it used to do, what changed, or "now"/"anymore" framing. A reader with zero history should never hit a comment that only makes sense if they know the prior version. Changelog-type info goes in the commit message or chat, not inline.
-- No Unicode characters outside ASCII in print statements or log output — Windows subprocesses use cp1252 and will crash on characters like arrows or other non-ASCII symbols. Use ASCII equivalents (e.g. `->` not `->`).
+- No Unicode characters outside ASCII in print statements or log output — Windows subprocesses use cp1252 and will crash on characters like arrows or other non-ASCII symbols. Use ASCII equivalents (e.g. `->` instead of Unicode arrows).
 
 ## Working Rules
 - **No GPU usage:** AI agents are NOT allowed to use the GPU unless explicitly told to do so by the human user. Implicit permission is insufficient for GPU use. Do not run training scripts, GPU evaluations, inference, TRT builds, or GPU smoke tests without explicit permission — verify changes via static inspection or CPU-only tests (`CUDA_VISIBLE_DEVICES=-1`; an empty string does not hide the GPU on Windows).

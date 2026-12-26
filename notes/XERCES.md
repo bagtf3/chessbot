@@ -123,6 +123,10 @@ train pool carry the `no-swap-` prefix, which keeps them out of set C and the
 - SF searches are time-based, with decided / busy / normal time tiers (constants
   at the top of `rescore.py`)
 - Also writes the search controller's training shards to `buffers/ctrl`
+- SF plies of `vs_stockfish` games train on xc0's visits. Where SF played another
+  move, SF scores both at its game depth + `SF_CHECK_EXTRA_DEPTH`: the two moves'
+  shares swap by what SF's move gains (fully at `rescore_esl_blunder`), a bad SF move
+  cuts the value target as an xc0 blunder does, and xc0's proofs override SF
 
 ## Validation Ladder
 - Paired games from UHO positions (each played as both colors)

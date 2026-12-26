@@ -31,8 +31,7 @@ import numpy as np
 from xerces import SF_LOC, SP_DIR
 from xerces.training.pretrain_data import XC0BPA_WIDTH, new_shard_path, write_shard
 from xerces.analysis.targets import (
-    SF_POLICY_W_OTHER, SF_POLICY_W_WON, blend_wdl_stm, blunder_cut_outcomes,
-    deviation_outcomes, sf_move_target,
+    blend_wdl_stm, blunder_cut_outcomes, deviation_outcomes,
 )
 from xerces.utils import (
     cp_to_value_tanh, expected_score_loss, scalar_to_wdl, stm_to_white_wdl)
@@ -130,6 +129,25 @@ CASTLE_SWAP = np.array([99, 97, 103, 102])
 CASTLE_SLOTS = np.array([97, 99, 102, 103])
 STARTPOS = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 TEACHER_SOURCE = "xc0_lc0"
+
+
+# SF-ply policy: SF's share of the blend when SF's move is not the search's
+# top move, by game outcome from SF's side
+SF_POLICY_W_WON = 0.8
+SF_POLICY_W_OTHER = 0.5
+# SF's move as a policy target: this share on SF's move, the rest flat
+SF_MOVE_SHARE = 0.8
+
+
+def sf_move_target(ucis, mv):
+    """SF_MOVE_SHARE on mv, the rest spread evenly over the other moves in
+    ucis; 1.0 when mv is the only move. Aligned to ucis."""
+    n = len(ucis)
+    if n == 1:
+        return np.ones(1)
+    p = np.full(n, (1.0 - SF_MOVE_SHARE) / (n - 1))
+    p[ucis.index(mv)] = SF_MOVE_SHARE
+    return p
 
 
 def wdl_from_qd(q, d):

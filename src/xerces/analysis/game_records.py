@@ -57,8 +57,9 @@ def write_lean_record(layout, game_state, cpl_by_ply, reviewable):
             entry['ctrl_rb_rej'] = cs.get('rb_rejected', '')
             entry['ctrl_rb_sims'] = cs.get('rb_sims', 0)
             entry['policy_writes'] = cs.get('policy_writes', 0)
-        # (TSL, CPL) the move played gained over a thrown-away leader
-        for k in ('ext_gain', 'rb_gain'):
+        # (TSL, CPL) the move played gained over a thrown-away leader, and an
+        # SF ply's (SF move's cp, xc0 pick's cp, swap weight, SF blundered)
+        for k in ('ext_gain', 'rb_gain', 'sf_check'):
             if k in node:
                 entry[k] = node[k]
 

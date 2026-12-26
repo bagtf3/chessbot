@@ -116,6 +116,20 @@ def sf_reply(gid, pos):
     return r
 
 
+def sf_check_reply(gid, check):
+    """A stand-in for SFRescoreThread.search_check."""
+    i, board = check[:2]
+    rng = random.Random(f"{gid}:{i}:check")
+    cp = int(rng.gauss(0, 150))
+    evals = []
+    for c in (cp, cp + rng.choice([-300, -40, 0, 40, 300])):
+        pov = chess.engine.PovScore(chess.engine.Cp(c), board.turn)
+        stm = score_cp_stm_pov(pov)
+        evals.append((stm, score_cp_white_pov(pov),
+                      tuple(float(v) for v in scalar_to_wdl(cp_to_value_tanh(stm)))))
+    return {"ply_idx": i, "sf_check": evals}
+
+
 def lc0_reply(spec, plies, n):
     """A probe's result, played out with the source game's own searches."""
     i = spec.meta["ply_i"]
@@ -143,9 +157,13 @@ def run(root):
     def drain():
         while not sf_q.empty():
             gid, positions, info = sf_q.get()
+            checks = info.get("sf_checks", [])
+            if checks:
+                info = {**info, "sf_checks": [(c[0], c[1].fen(), *c[2:]) for c in checks]}
             out["sent"].append(digest([gid, info, [
                 (p[0], p[1].fen(), *p[2:]) for p in positions]]))
-            rs.handle_game_results(gid, [sf_reply(gid, p) for p in positions])
+            rs.handle_game_results(gid, [sf_reply(gid, p) for p in positions]
+                                   + [sf_check_reply(gid, c) for c in checks])
 
     for n, game in enumerate(games):
         # one game with no teacher, so its blunders take the training path

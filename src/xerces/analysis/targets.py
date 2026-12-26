@@ -9,13 +9,6 @@ from xerces.utils import kl_divergence, stm_to_white_wdl
 # kl is KL(visits || priors)
 Sample = namedtuple("Sample", "x policy pwht okey kl n_legal")
 
-# SF-ply policy: SF's share of the blend when SF's move is not the search's
-# top move, by game outcome from SF's side
-SF_POLICY_W_WON = 0.8
-SF_POLICY_W_OTHER = 0.5
-# SF's move as a policy target: this share on SF's move, the rest flat
-SF_MOVE_SHARE = 0.8
-
 
 def z_to_wdl(z_stm):
     if z_stm > 0:
@@ -125,15 +118,36 @@ def policy_from_raw_visits(raw_visits):
     return list(zip(np.asarray(indices).tolist(), visit_policy(visits).tolist()))
 
 
-def sf_move_target(ucis, mv):
-    """SF_MOVE_SHARE on mv, the rest spread evenly over the other moves in
-    ucis; 1.0 when mv is the only move. Aligned to ucis."""
-    n = len(ucis)
-    if n == 1:
-        return np.ones(1)
-    p = np.full(n, (1.0 - SF_MOVE_SHARE) / (n - 1))
-    p[ucis.index(mv)] = SF_MOVE_SHARE
-    return p
+def sf_rival(tr, mv):
+    """xc0's pick on an SF ply where SF played another move, else None; None
+    too when xc0 has proven the position lost, where no move is better."""
+    pick = tr.get('xc0_move')
+    if not pick or pick == mv or (tr.get('xc0_mate_distance') or 0) < 0:
+        return None
+    return pick
+
+
+def sf_proof(tr, mv):
+    """What xc0's proofs say of an SF ply where it picked another move:
+    'mate' when it has a mate that mv is not known to keep, 'loses' when mv
+    is proven lost and the position is not, else None."""
+    if sf_rival(tr, mv) is None:
+        return None
+    played = tr.get('xc0_played_mate_distance') or 0
+    if (tr.get('xc0_mate_distance') or 0) > 0:
+        return None if played > 0 else 'mate'
+    return 'loses' if played < 0 else None
+
+
+def swap_toward(pi, sf_i, xc0_i, w):
+    """pi with SF's move and xc0's pick w of the way to trading shares; the
+    other moves keep theirs. Unchanged when SF's move already has the larger
+    share."""
+    pi = pi.copy()
+    d = w * max(pi[xc0_i] - pi[sf_i], 0.0)
+    pi[sf_i] += d
+    pi[xc0_i] -= d
+    return pi
 
 
 def ply_x(tr, board):
@@ -144,19 +158,22 @@ def ply_x(tr, board):
     return board.encode("xc0-bpa")
 
 
-def training_data_from_sf(board, mv, tr, sf_won, counts):
-    """One SF ply. Policy: Xerces's search when SF played the search's top move;
-    otherwise sf_move_target on SF's move blended with the search, SF weight
-    SF_POLICY_W_WON if SF won the game else SF_POLICY_W_OTHER."""
+def training_data_from_sf(board, mv, tr, counts):
+    """One SF ply. Policy: xc0's visits; all on its mate when it has one SF's
+    move is not known to keep, none on a move of SF's it has proven lost, and
+    all on SF's move when nothing was visited."""
     lms = board.legal_moves()
     indices = board.moves_to_indices(lms)
     vmap = {int(idx): int(v) for idx, v in zip(*tr['raw_visits'])}
     pi = visit_policy([vmap.get(int(idx), 0) for idx in indices])
-    if not pi.any():
-        pi = sf_move_target(lms, mv)
-    elif mv != lms[int(np.argmax(pi))]:
-        w = SF_POLICY_W_WON if sf_won else SF_POLICY_W_OTHER
-        pi = w * sf_move_target(lms, mv) + (1 - w) * pi
+    proof = sf_proof(tr, mv)
+    if proof == 'loses':
+        pi[lms.index(mv)] = 0.0
+    if proof == 'mate' or (proof and not pi.any()):
+        pi = np.eye(len(lms))[lms.index(tr['xc0_move'])]
+    elif not pi.any():
+        pi = np.eye(len(lms))[lms.index(mv)]
+    pi = pi / pi.sum()
 
     x = board.encode("xc0-bpa")
     return Sample(x, sparse_policy(indices, pi), 1.0, counts.key(board, x),

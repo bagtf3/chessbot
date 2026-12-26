@@ -24,14 +24,15 @@ from xerces.analysis.lc0_corrections import (
     LC0_SENT_XC0_WEIGHT, Lc0Corrections, is_esl_candidate, policy_value_miss,
 )
 from xerces.analysis.mates import (
-    clip_mate, consolidate_mates, ply_md, set_mate_distance)
+    clip_mate, consolidate_mates, mate_evals, ply_md, set_mate_distance)
 from xerces.analysis.move_scoring import make_scorer
 from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
 from xerces.analysis.targets import (
     Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, deviation_outcomes,
-    hard_wdl, ply_x, policy_from_raw_visits, sparse_policy, target_kl, training_data_from_lc0,
-    training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
+    hard_wdl, ply_x, policy_from_raw_visits, sf_proof, sf_rival, sparse_policy, swap_toward,
+    target_kl, training_data_from_lc0, training_data_from_proven_pv, training_data_from_sf,
+    z_to_wdl,
 )
 from xerces.layout import LineageLayout, run_for_epoch
 from xerces.selfplay.ctrl_data import select_kept
@@ -62,6 +63,9 @@ DECIDED_QD = 0.9
 BUSY_MIN_PLY = 10
 BUSY_LEGAL = 30
 BUSY_MATERIAL = 60
+# where SF and xc0 pick different moves on an SF ply, rescore scores both this
+# much deeper than SF played
+SF_CHECK_EXTRA_DEPTH = 2
 PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5,
                 chess.QUEEN: 9}
 
@@ -327,13 +331,15 @@ class Rescorer:
         # the last move mated: its mate distance is 1
         game['mated'] = board_ch.is_checkmate()
 
-        if not to_sf:
+        if not to_sf and not game['sf_checks']:
             self.finalize_game(game)
             return
         self.pending[gid] = game
         self.stats.n_sf_submitted += len(to_sf)
         # the moves let the SF thread follow PVs across plies
         info = {"moves": moves}
+        if game['sf_checks']:
+            info["sf_checks"] = [c['args'] for c in game['sf_checks'].values()]
         # validation games are the cleanest quality signal there is -- high
         # sims, no training use -- so they buy a deeper SF pass
         if game['is_validation'] and cfg.rescore_movetime_validation_ms:
@@ -372,6 +378,9 @@ class Rescorer:
             'ply_states': [],
             # (ply_i, stm, outcome, Sample) and (ply_i, stm, Sample)
             'sf_examples': [],
+            # ply_i -> SFRescoreThread.search_check's arguments, the policy
+            # indices of the two moves and, once searched, their evals
+            'sf_checks': {},
             'lc0_examples': [],
             'proven_pv_examples': [],
         }
@@ -413,11 +422,15 @@ class Rescorer:
             return None
 
         if is_sf:
-            # the value target waits for finalize_game, which knows the blunder cuts
-            sf_won = result != 0 and (result > 0) == bool(turn)
-            sample = training_data_from_sf(b_fast, mv, tr, sf_won, self.opening_counts)
-            tr['policy'] = [(int(j), float(p)) for j, p in zip(*sample.policy)]
+            # targets wait for finalize_game, which knows the blunder cuts and
+            # which move SF scores higher
+            sample = training_data_from_sf(b_fast, mv, tr, self.opening_counts)
             game['sf_examples'].append((i, turn, outcome, sample))
+            rival, depth = sf_rival(tr, mv), header.get('sf_depth')
+            if rival and depth:
+                game['sf_checks'][i] = {
+                    'args': (i, board_ch.copy(), mv, rival, int(depth) + SF_CHECK_EXTRA_DEPTH),
+                    'idx': b_fast.moves_to_indices([mv, rival])}
             return None
 
         xerces_uci = tr.get('xc0_move') or mv
@@ -455,6 +468,10 @@ class Rescorer:
             return
 
         game = self.pending.pop(gid)
+        for r in results:
+            if 'sf_check' in r:
+                game['sf_checks'][r['ply_idx']]['evals'] = r['sf_check']
+        results = [r for r in results if 'sf_check' not in r]
         self.stats.add_sf(results)
         ply_map = {p['ply_idx']: p for p in game['ply_states']}
         for r in results:
@@ -493,6 +510,7 @@ class Rescorer:
                                  rnd(p['esl'], 4)) for p in states}
         # white-POV SF WDL of the position at each blunder ply
         cut_white = {p['ply_idx']: self.blunder_wdl(p) for p in states if p['blunder']}
+        cut_white.update(self.settle_sf_plies(game))
         cuts = blunder_cut_outcomes(
             game['plies'], cut_white, self.config.value_bootstrap_at_sample)
 
@@ -538,6 +556,41 @@ class Rescorer:
             'esl': esl, 'kl': kl, 'ce': np.nan, 'root_mch': tr.get('root_mch'),
             **{k: clip_mate(tr.get(k)) for k in MATE_COLS},
         }
+
+    def settle_sf_plies(self, game):
+        """Finish the policy of SF's plies: swapped toward SF's move by what it
+        gains over xc0's pick, fully at rescore_esl_blunder, unless xc0's
+        proofs settled it. Returns {ply_i: white-POV SF WDL} of the plies SF
+        blundered, by the rule for xc0's own blunders."""
+        cuts = {}
+        full, result = game['cfg'].rescore_esl_blunder, game['header']['result']
+        for n, (i, stm, outcome, sample) in enumerate(game['sf_examples']):
+            tr, check = game['plies'][i], game['sf_checks'].get(i, {})
+            if 'evals' in check:
+                _, _, mv, rival, _ = check['args']
+                # a proven move is worth its mate, whatever SF saw
+                mates = tr.get('xc0_played_mate_distance'), tr.get('xc0_mate_distance')
+                sf, xc0 = (mate_evals(m, stm) if m else e
+                           for m, e in zip(mates, check['evals']))
+                w = 0.0
+                if sf_proof(tr, mv) is None:
+                    w = min(1.0, expected_score_loss(sf[0], xc0[0]) / full)
+                    indices, pi = sample.policy
+                    at = [int(np.flatnonzero(indices == j)[0]) for j in check['idx']]
+                    sample = sample._replace(policy=(indices, swap_toward(pi, *at, w)))
+                    game['sf_examples'][n] = (i, stm, outcome, sample)
+
+                z_stm = result if stm else -result
+                ms = self.scorer.score(rival, xc0[0], mv, sf[0], z_stm=z_stm)
+                esl = expected_score_loss(ms.best_cp, ms.best_cp - ms.loss)
+                blunder = not ms.missed_mate and is_esl_candidate(
+                    ms.best_cp, sf[0], esl, z_stm, full)[0]
+                if blunder:
+                    cuts[i] = self.blunder_wdl({
+                        'score': ms, 'turn': stm, 'sf_best_wdl': xc0[2], 'sf_played_wdl': sf[2]})
+                tr['sf_check'] = (sf[0], xc0[0], rnd(w, 4), blunder)
+            tr['policy'] = [(int(j), float(p)) for j, p in zip(*sample.policy)]
+        return cuts
 
     @staticmethod
     def blunder_wdl(ply):

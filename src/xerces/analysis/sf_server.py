@@ -267,6 +267,16 @@ class SFRescoreThread:
             'ctrl_evals': sf_ctrl_evals(infos, depth),
         }
 
+    def search_check(self, ply_idx, board, sf_uci, xc0_uci, depth):
+        """SF's move and xc0's pick on an SF ply, scored in one search at a
+        fixed depth: (STM cp, white cp, STM WDL) of each, SF's first."""
+        infos = restricted_infos(self.eng, board, [sf_uci, xc0_uci],
+                                 chess.engine.Limit(depth=depth),
+                                 info=chess.engine.INFO_ALL)
+        return {'ply_idx': ply_idx, 'sf_check': [
+            (score_cp_stm_pov(i['score']), score_cp_white_pov(i['score']), sf_wdl_stm(i))
+            for i in (infos[sf_uci], infos[xc0_uci])]}
+
     def search_pos(self, pos, tiers):
         """One queued position: the controller form when it carries
         controller moves, else search() at its tier."""
@@ -297,7 +307,7 @@ class SFRescoreThread:
             'depths': [], 'rerun': False, 'skipped': why,
         }
 
-    def rescore_game(self, positions, moves, tiers):
+    def rescore_game(self, positions, moves, tiers, checks=()):
         """One game's positions in ply order. Forced moves are not searched;
         they take the last searched eval. A position the game reaches along
         the PV of the last searched position, where xc0's move and the move
@@ -308,8 +318,12 @@ class SFRescoreThread:
         they are searched. With no such position (the game ends) the last
         skipped position is searched as the bookend. The ends must also
         agree on which side, if either, has a mate, and the bookend's mate
-        may be no slower than the origin's counted forward to it."""
+        may be no slower than the origin's counted forward to it.
+
+        checks: search_check's arguments for SF's plies, in ply order, each
+        searched ahead of the positions after it; their results come last."""
         out = {}
+        checks, checked = deque(checks), []
         origin = None   # (ply, result) whose PV the game is following
         chain = []      # positions on origin's PV, not searched yet
         last = None     # the last searched result
@@ -356,6 +370,8 @@ class SFRescoreThread:
 
         for pos in positions:
             k, board, xerces_uci, tier, side, ctrl = pos
+            while checks and checks[0][0] < k:
+                checked.append(self.search_check(*checks.popleft()))
             if board.legal_moves.count() == 1:
                 out[k] = (self.unsearched(k, board, xerces_uci, last, [], "forced")
                           if last is not None else
@@ -373,7 +389,8 @@ class SFRescoreThread:
             last = r
             origin = (k, r) if r['pv'] else None
         settle()
-        return [out[k] for k in sorted(out)]
+        checked += [self.search_check(*c) for c in checks]
+        return [out[k] for k in sorted(out)] + checked
 
     def run(self):
         self.eng = chess.engine.SimpleEngine.popen_uci(SF_LOC, timeout=180)
@@ -405,7 +422,8 @@ class SFRescoreThread:
                     results = [self.search(pos[0], pos[1], pos[2], tiers[None])
                                for pos in positions]
                 else:
-                    results = self.rescore_game(positions, info["moves"], tiers)
+                    results = self.rescore_game(
+                        positions, info["moves"], tiers, info.get("sf_checks", ()))
             except Exception as e:
                 self.res_q.put(('__error__', e))
                 self.stop_ev.set()
@@ -1030,7 +1048,8 @@ class SFServer:
             results = [helper.search(pos[0], pos[1], pos[2], tiers[None])
                        for pos in positions]
         else:
-            results = helper.rescore_game(positions, info["moves"], tiers)
+            results = helper.rescore_game(
+                positions, info["moves"], tiers, info.get("sf_checks", ()))
         return (gid, results)
 
     def make_rescore_helper(self, wid):
@@ -1063,6 +1082,12 @@ class SFServer:
             def search(self_h, ply_idx, board, xerces_uci, limits, side=None):
                 self_h.serve_val()
                 res = super().search(ply_idx, board, xerces_uci, limits, side=side)
+                self_h.touch()
+                return res
+
+            def search_check(self_h, *args):
+                self_h.serve_val()
+                res = super().search_check(*args)
                 self_h.touch()
                 return res
 

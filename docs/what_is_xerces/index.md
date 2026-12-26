@@ -7,7 +7,7 @@ Xerces is an open-source, neural-network powered chess engine, trained on multip
 - Stockfish post-hoc rescoring for blunder detection and visit redistribution
 - Async retrain loop running between self-play rounds
 
-The [Python package](https://github.com/bagtf3/chessbot) handles training, search orchestration, and inference in PyTorch, served through ONNX Runtime with TensorRT. It sits on top of a high-performance [C++ backend](https://github.com/bagtf3/pyfastchess) built on [Disservin's chess-library](https://github.com/Disservin/chess-library), which provides the core board representation, move generation, and MCTS tree.
+The [Python package](https://github.com/bagtf3/xerces) handles training, search orchestration, and inference in PyTorch, served through ONNX Runtime with TensorRT. It sits on top of a high-performance [C++ backend](https://github.com/bagtf3/pyfastchess) built on [Disservin's chess-library](https://github.com/Disservin/chess-library), which provides the core board representation, move generation, and MCTS tree.
 
 ## Design Philosophy
 

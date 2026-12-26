@@ -65,8 +65,6 @@ history.
 ## Infra & Finish-Up
 
 ### Rename leftovers
-- Rename GitHub repo `chessbot` -> `xerces`, update `origin` remote and
-  `mkdocs.yml` URLs.
 - Spyder `save_dir` / `PYTHONPATH` still to check; `repos\chessbot` is a plain
   leftover folder.
 - Push and archive `xerces_training` (`4cc98e9`), then `pip uninstall

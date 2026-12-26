@@ -6,7 +6,7 @@ import numpy as np
 from xerces.utils import kl_divergence, stm_to_white_wdl
 
 # one ply's inputs to admission; policy is sparse with every legal move in it,
-# kl is KL(visits || priors)
+# kl is KL(policy || priors)
 Sample = namedtuple("Sample", "x policy pwht okey kl n_legal")
 
 
@@ -139,6 +139,12 @@ def sf_proof(tr, mv):
     return 'loses' if played < 0 else None
 
 
+def legal_priors(tr, lms):
+    """The net's raw priors in the order of lms."""
+    p = {c['uci']: c.get('P_raw', c['P']) for c in tr['candidate_moves']}
+    return [p.get(m, 0.0) for m in lms]
+
+
 def swap_toward(pi, sf_i, xc0_i, w):
     """pi with SF's move and xc0's pick w of the way to trading shares; the
     other moves keep theirs. Unchanged when SF's move already has the larger
@@ -177,7 +183,7 @@ def training_data_from_sf(board, mv, tr, counts):
 
     x = board.encode("xc0-bpa")
     return Sample(x, sparse_policy(indices, pi), 1.0, counts.key(board, x),
-                  tr['kl'], len(lms))
+                  float(kl_divergence(pi, legal_priors(tr, lms))), len(lms))
 
 
 def training_data_from_lc0(board, tr, counts):

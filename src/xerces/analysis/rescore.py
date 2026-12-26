@@ -30,9 +30,9 @@ from xerces.analysis.rescore_report import REPORT_EVERY, RescoreStats
 from xerces.analysis.review import load_game_index
 from xerces.analysis.targets import (
     Sample, blend_wdl_stm, blunder_cut_outcomes, cut_target, deviation_outcomes,
-    hard_wdl, ply_x, policy_from_raw_visits, sf_proof, sf_rival, sparse_policy, swap_toward,
-    target_kl, training_data_from_lc0, training_data_from_proven_pv, training_data_from_sf,
-    z_to_wdl,
+    hard_wdl, legal_priors, ply_x, policy_from_raw_visits, sf_proof, sf_rival,
+    sparse_policy, swap_toward, target_kl, training_data_from_lc0,
+    training_data_from_proven_pv, training_data_from_sf, z_to_wdl,
 )
 from xerces.layout import LineageLayout, run_for_epoch
 from xerces.selfplay.ctrl_data import select_kept
@@ -430,7 +430,8 @@ class Rescorer:
             if rival and depth:
                 game['sf_checks'][i] = {
                     'args': (i, board_ch.copy(), mv, rival, int(depth) + SF_CHECK_EXTRA_DEPTH),
-                    'idx': b_fast.moves_to_indices([mv, rival])}
+                    'idx': b_fast.moves_to_indices([mv, rival]),
+                    'priors': legal_priors(tr, b_fast.legal_moves())}
             return None
 
         xerces_uci = tr.get('xc0_move') or mv
@@ -558,9 +559,9 @@ class Rescorer:
         }
 
     def settle_sf_plies(self, game):
-        """Finish the policy of SF's plies: swapped toward SF's move by what it
-        gains over xc0's pick, fully at rescore_esl_blunder, unless xc0's
-        proofs settled it. Returns {ply_i: white-POV SF WDL} of the plies SF
+        """Finish the policy of SF's plies, and its KL: swapped toward SF's
+        move by what it gains over xc0's pick, fully at rescore_esl_blunder,
+        unless xc0's proofs settled it. Returns {ply_i: white-POV SF WDL} of the plies SF
         blundered, by the rule for xc0's own blunders."""
         cuts = {}
         full, result = game['cfg'].rescore_esl_blunder, game['header']['result']
@@ -577,7 +578,9 @@ class Rescorer:
                     w = min(1.0, expected_score_loss(sf[0], xc0[0]) / full)
                     indices, pi = sample.policy
                     at = [int(np.flatnonzero(indices == j)[0]) for j in check['idx']]
-                    sample = sample._replace(policy=(indices, swap_toward(pi, *at, w)))
+                    pi = swap_toward(pi, *at, w)
+                    sample = sample._replace(
+                        policy=(indices, pi), kl=float(kl_divergence(pi, check['priors'])))
                     game['sf_examples'][n] = (i, stm, outcome, sample)
 
                 z_stm = result if stm else -result
@@ -590,6 +593,7 @@ class Rescorer:
                         'score': ms, 'turn': stm, 'sf_best_wdl': xc0[2], 'sf_played_wdl': sf[2]})
                 tr['sf_check'] = (sf[0], xc0[0], rnd(w, 4), blunder)
             tr['policy'] = [(int(j), float(p)) for j, p in zip(*sample.policy)]
+            tr['kl'] = sample.kl
         return cuts
 
     @staticmethod

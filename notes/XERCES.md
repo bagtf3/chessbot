@@ -121,7 +121,8 @@ train pool carry the `no-swap-` prefix, which keeps them out of set C and the
 ## Rescore
 - Move quality is TSL (1000 x expected-score loss vs SF's best); CPL is secondary
 - SF searches are time-based, with decided / busy / normal time tiers (constants
-  at the top of `rescore.py`)
+  at the top of `rescore.py`); its fixed-depth searches (controller plies, SF-ply
+  checks) stop at `MAX_MOVETIME_RESCORE`. The moves SF plays have no time limit
 - Also writes the search controller's training shards to `buffers/ctrl`
 - SF plies of `vs_stockfish` games train on xc0's visits. Where SF played another
   move, SF scores both at its game depth + `SF_CHECK_EXTRA_DEPTH`: the two moves'

@@ -56,13 +56,16 @@ from xerces.utils import (
 # always searched. Rescore's "decided" tier gets DECIDED_TIME_FRAC of the
 # movetime and its "busy" tier BUSY_EXTRA_MS more. An extended controller
 # search that changed its leader has both moves scored in one multipv search
-# at PAIR_TIME_MULT of the movetime. A controller ply searches at the fixed
-# ctrl_data_depth instead.
+# at PAIR_TIME_MULT of the movetime. A controller ply searches to
+# ctrl_data_depth instead, within MAX_MOVETIME_RESCORE.
 PV_CONFIRM_ES = 0.02
 PV_SKIP_MAX = 3
 DECIDED_TIME_FRAC = 0.8
 BUSY_EXTRA_MS = 20
 PAIR_TIME_MULT = 2.25
+# seconds: the cap on rescore's fixed-depth searches. The moves SF plays, in
+# vs_stockfish and paired validation games, never have a time limit.
+MAX_MOVETIME_RESCORE = 2.5
 
 
 def sf_wdl_stm(info):
@@ -225,13 +228,14 @@ class SFRescoreThread:
         }
 
     def search_ctrl(self, ply_idx, board, xerces_uci, side, ctrl_moves):
-        """A controller ply's search, at ctrl_depth with no time limit, in
-        place of search(): the unrestricted search, then one MultiPV search
-        restricted to xc0's move, the check-in leaders and the rejected
-        leaders. Fills every field search() does, plus ctrl_baseline
-        (best uci, SfEval) and ctrl_evals (uci -> SfEval) for the labels."""
+        """A controller ply's search, to ctrl_depth within
+        MAX_MOVETIME_RESCORE, in place of search(): the unrestricted search,
+        then one MultiPV search restricted to xc0's move, the check-in leaders
+        and the rejected leaders. Fills every field search() does, plus
+        ctrl_baseline (best uci, SfEval) and ctrl_evals (uci -> SfEval) for
+        the labels."""
         depth = self.ctrl_depth
-        limit = chess.engine.Limit(depth=depth)
+        limit = chess.engine.Limit(depth=depth, time=MAX_MOVETIME_RESCORE)
         t0 = time.time()
         info = self.eng.analyse(board, limit, info=chess.engine.INFO_ALL)
         pv = [str(m) for m in info.get('pv', [])]
@@ -268,10 +272,11 @@ class SFRescoreThread:
         }
 
     def search_check(self, ply_idx, board, sf_uci, xc0_uci, depth):
-        """SF's move and xc0's pick on an SF ply, scored in one search at a
-        fixed depth: (STM cp, white cp, STM WDL) of each, SF's first."""
+        """SF's move and xc0's pick on an SF ply, scored in one search to
+        depth within MAX_MOVETIME_RESCORE: (STM cp, white cp, STM WDL) of
+        each, SF's first."""
         infos = restricted_infos(self.eng, board, [sf_uci, xc0_uci],
-                                 chess.engine.Limit(depth=depth),
+                                 chess.engine.Limit(depth=depth, time=MAX_MOVETIME_RESCORE),
                                  info=chess.engine.INFO_ALL)
         return {'ply_idx': ply_idx, 'sf_check': [
             (score_cp_stm_pov(i['score']), score_cp_white_pov(i['score']), sf_wdl_stm(i))

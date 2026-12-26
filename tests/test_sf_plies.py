@@ -11,13 +11,15 @@ import chess
 import chess.engine
 import numpy as np
 import pytest
+from pyfastchess import Board
 
 from rescore_harness import GAMES, sf_reply
 from xerces.analysis.rescore import SF_CHECK_EXTRA_DEPTH, Rescorer
-from xerces.analysis.sf_server import SFRescoreThread, SFServer
+from xerces.analysis.sf_server import MAX_MOVETIME_RESCORE, SFRescoreThread, SFServer
 from xerces.analysis.targets import sf_proof, sf_rival, swap_toward
 from xerces.config import Config
 from xerces.layout import LineageLayout, read_pkl_zst
+from xerces.utils import kl_divergence
 
 
 def info(cp, uci, wdl):
@@ -46,9 +48,23 @@ def test_play_wdl_is_a_probability(explore):
     server.explore_move = lambda *a: SFServer.explore_move(server, *a)
     reply = SFServer.run_move(server, eng, {
         "rid": 1, "fen": chess.STARTING_FEN, "depth": 12, "explore": explore})
+    assert [c[1].time for c in eng.calls] == [None] and eng.calls[0][1].depth == 12
     _, mv, wdl, mate = reply["res_tup"]
     assert mv in ("e2e4", "d2d4") and mate == 0
     np.testing.assert_allclose(wdl, (0.2, 0.7, 0.1))
+
+
+def test_fixed_depth_rescore_searches_are_capped():
+    b = chess.Board()
+    eng = FakeEngine([info(30, "e2e4", (200, 700, 100)), info(-5, "d2d4", (100, 700, 200))])
+    t = SimpleNamespace(eng=eng, ctrl_depth=18)
+    res = SFRescoreThread.search_check(t, 4, b, "d2d4", "e2e4", 19)
+    assert res["ply_idx"] == 4 and [e[0] for e in res["sf_check"]] == [-5, 30]
+    np.testing.assert_allclose(res["sf_check"][0][2], (0.1, 0.7, 0.2))
+    assert [(c[1].depth, c[1].time) for c in eng.calls] == [(19, MAX_MOVETIME_RESCORE)]
+    eng.calls.clear()
+    SFRescoreThread.search_ctrl(t, 4, b, "e2e4", None, ["d2d4"])
+    assert {(c[1].depth, c[1].time) for c in eng.calls} == {(18, MAX_MOVETIME_RESCORE)}
 
 
 @pytest.mark.parametrize("w, want", [
@@ -158,6 +174,22 @@ def test_policy(tmp_path, gap, reply):
                 want[a], want[b] = want[b], want[a]
         assert dict(tr["policy"]) == pytest.approx(want, abs=1e-6)
         assert dict(zip(sample.policy[0].tolist(), sample.policy[1].tolist())) == pytest.approx(want, abs=1e-6)
+
+
+def test_admission_kl_is_of_the_trained_policy(tmp_path):
+    kls = {}
+    for gap in (0, 900):
+        kept, checks = rescore(tmp_path / str(gap), vs_sf_game(), gap)
+        samples = {i: s for i, _, _, s in kept["game"]["sf_examples"]}
+        for i, board, *_ in checks:
+            tr, s = kept["game"]["plies"][i], samples[i]
+            cm = tr["candidate_moves"]
+            at = Board(board.fen()).moves_to_indices([c["uci"] for c in cm])
+            pi = dict(zip(s.policy[0].tolist(), s.policy[1].tolist()))
+            want = kl_divergence([pi[int(j)] for j in at], [c["P_raw"] for c in cm])
+            assert s.kl == tr["kl"] == pytest.approx(want, abs=1e-6)
+            kls.setdefault(i, []).append(s.kl)
+    assert max(b - a for a, b in kls.values()) > 0.5
 
 
 def test_blunder_cuts_the_result(tmp_path):
